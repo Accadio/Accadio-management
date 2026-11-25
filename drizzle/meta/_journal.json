@@ -15,6 +15,13 @@
       "when": 1795605600000,
       "tag": "0002_tv_mode",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1795609800000,
+      "tag": "0003_ready_stock",
+      "breakpoints": true
     }
   ]
 }

@@ -46,16 +46,16 @@ const status = order => '<span class="status status-' + order.status + '">' + st
 const payStatus = order => '<span class="status status-' + (order.money.due ? 'due">Pending Payment' : 'paid">Paid') + '</span>';
 const initials = str => str.split(' ').slice(0, 2).map(part => part[0]).join('');
 const menu = {
-  admin: [['home','home','Overview'],['orders','board','Orders'],['delivery','truck','Delivery'],['cash','money','Receivables & Cash'],['reports','chart','Reports & Analytics'],['alerts','bell','Alerts'],['tv','tv','TV Mode'],['settings','gear','Business Settings']],
-  packing: [['home','home','Packing Home'],['orders','board','Order Queue'],['dispatch','truck','Dispatch'],['reports','chart','Packing Reports'],['alerts','bell','Alerts']],
-  production: [['home','home','Production Home'],['orders','calendar','Production Sheet'],['branch','box','Branch Orders'],['reports','chart','Production Reports'],['alerts','bell','Alerts']],
+  admin: [['home','home','Overview'],['orders','board','Orders'],['stock','box','Ready Stock'],['delivery','truck','Delivery'],['cash','money','Receivables & Cash'],['reports','chart','Reports & Analytics'],['alerts','bell','Alerts'],['tv','tv','TV Mode'],['settings','gear','Business Settings']],
+  packing: [['home','home','Packing Home'],['orders','board','Order Queue'],['dispatch','truck','Dispatch'],['stock','box','Ready Stock'],['reports','chart','Packing Reports'],['alerts','bell','Alerts']],
+  production: [['home','home','Production Home'],['orders','calendar','Production Sheet'],['branch','box','Branch Orders'],['stock','box','Ready Stock'],['reports','chart','Production Reports'],['alerts','bell','Alerts']],
   rider: [['home','home','Rider Home'],['delivery','truck','My Deliveries'],['shift','pin','Shift & GPS'],['cash','money','Cash Settlements'],['reports','chart','Reports & Analytics'],['alerts','bell','Alerts']]
 };
 const roleIcon = { admin: 'chart', packing: 'box', production: 'cake', rider: 'truck' };
 const alertIcon = { ready: 'check', overdue: 'clock', design: 'calendar', revision: 'board', failed: 'alert', cash: 'money' };
 const canPack = () => ['admin', 'packing'].includes(user.role);
 let user, context, demo, current = 'home', selectedBrand = '', selectedBranch = '', detailOrder = null, menuOpen = false;
-let filters = {}, refreshRunning = false, noticeTimer, sound = null;
+let stock, filters = {}, refreshRunning = false, noticeTimer, sound = null;
 let tvPending = false, tvExpired = false, accessEpoch = 0, checkingAccess = false, checkAgain = false;
 let lastActivity = Date.now(), renderQueued = false, readyMotion = [];
 const tvDraftStorage = 'accadio-tv-draft';
@@ -63,7 +63,7 @@ const tvSignal = 'accadio-tv-change';
 const credentialFields = () => text('Username','username','required autocomplete="username" maxlength="80"') +
   text('Password','password','required autocomplete="current-password" type="password" maxlength="160"');
 const tv = createTv({ app, api, brand: () => brand(), close: () => { if (dialog.open) dialog.close(); },
-  escape: esc, icon, statusNames, onUnlock: () => openUnlock(), onExpired: () => { tvExpired = true; } });
+  escape: esc, icon, statusNames, onExpired: () => { tvExpired = true; } });
 const rang = new Set();
 const handover = new URL(location.href).searchParams.get('handover');
 
@@ -296,6 +296,7 @@ function applyFilters(orders, range = false) {
 function view() {
   const orders = allOrders();
   const prod = user.role === 'production';
+  if (current === 'stock') return stockView();
   if (current === 'home') return home();
   if (current === 'orders' || current === 'branch' || current === 'dispatch') {
     const rows = current === 'branch' ? orders.filter(order => order.state.type === 'branch') :
@@ -363,6 +364,9 @@ function lineActions(order, line) {
   if (canMake && order.status === 'hold') actions.push(actionButton('Release for corrections','release_hold',line.id));
   if (canPack() && ['draft','submitted','preparing','ready','hold','verified'].includes(order.status))
     actions.push(actionButton('Revise inscription','revise',line.id));
+  if (user.role !== 'rider' && ['submitted','preparing','ready','verified','hold'].includes(order.status))
+    actions.push(button('Ready stock', 'stock-allocate:' + esc(line.id)));
+
   return actions.join('');
 }
 function orderActions(order) {
@@ -670,6 +674,7 @@ function nav(target) {
     filters = {};
     menuOpen = false;
     render({ slide:true });
+    if (target === 'stock') void loadStock();
     document.querySelector('#content h1')?.setAttribute('tabindex','-1');
     document.querySelector('#content h1')?.focus();
   }
@@ -679,7 +684,7 @@ document.addEventListener('click', async event => {
   if (!control) return;
   const { click, order, demo: demoLogin, tv: tvAction } = control.dataset;
   if (tvAction === 'fullscreen') return tv.fullscreen();
-  if (tvAction === 'unlock') return tv.onUnlock();
+  if (tvAction === 'unlock') return openUnlock();
   if (tv.isActive() || tvPending) {
     if (click === 'close' && dialog.open) dialog.close();
     return;
@@ -701,13 +706,15 @@ document.addEventListener('click', async event => {
       case 'clear-filters': filters = {}; render(); break;
       case 'order': await openOrder(params[0]); break;
       case 'new': newForm(); break;
+      case 'stock-new': stockLotForm(); break;
+      case 'stock-allocate': await stockAllocationForm(params[0]); break;
       case 'open-tv': await enterTv(true); break;
       case 'close': dialog.close(); break;
       case 'back-order': await openOrder(detailOrder.id); break;
       case 'action': actionForm(params[0],params[1]); break;
       case 'upload-design': uploadForm(); break;
       case 'menu': menuOpen = !menuOpen; render(); break;
-      case 'refresh': await refresh(); break;
+      case 'refresh': await refresh(); if (current === 'stock') await loadStock(); break;
       case 'signout':
         await api('/api/sign-out',{data:{}});
         await signedOut();
@@ -751,6 +758,10 @@ document.addEventListener('change', event => {
   if (field.id === 'brand-filter') { selectedBrand = field.value; selectedBranch = ''; render(); }
   if (field.id === 'branch-filter') { selectedBranch = field.value; render(); }
   if (field.form?.id === 'tv-settings') updateTvPreferences(field.form);
+  if (field.form?.id === 'stock-lot-form' && field.name === 'brandId') {
+    const options = context.scopes.filter(item => item.brand_id === field.value);
+    field.form.elements.branchId.replaceChildren(...options.map(item => new Option(item.branch,item.branch_id)));
+  }
   if (field.form?.id === 'new-form' && field.name === 'brand') {
     const options = context.scopes.filter(item => item.brand_id === field.value);
     for (const key of ['bookingBranch','branch']) field.form.elements[key].replaceChildren(...options.map(item => new Option(item.branch,item.branch_id)));
@@ -761,6 +772,8 @@ document.addEventListener('submit', event => {
   const form = event.target;
   if (form.id === 'login-form') return logInForm(event);
   event.preventDefault();
+  if (form.id === 'stock-lot-form') return runForm(form, () => saveStockLot(form));
+  if (form.id === 'stock-allocation-form') return runForm(form, () => saveStockAllocation(form));
   if (form.id === 'tv-unlock-form') return runForm(form, () => unlock(form));
   if (form.id === 'tv-settings') return enterTv(true).catch(error => toast(error.message));
   if (form.id === 'filter-form') { filters = Object.fromEntries(new FormData(form)); render(); }
@@ -775,6 +788,90 @@ document.addEventListener('submit', event => {
 document.addEventListener('keydown', event => {
   if (!dialog.open && menuOpen && event.key === 'Escape') { menuOpen = false; render(); }
 });
+function stockView() {
+  const scopes = headings('Ready Stock','Review released batches and the cakes already reserved against order lines.');
+  const action = user.role === 'production' ? button('Release finished batch','stock-new','primary','plus') : '';
+  const lots = stock?.lots.filter(lot => (!selectedBrand || lot.brand_id === selectedBrand) && (!selectedBranch || lot.branch_id === selectedBranch));
+  return scopes + `<section class="panel"><div class="panel-head"><h2>Finished cake lots</h2>${action}</div>
+    ${!stock ? empty('Loading ready stock…') : stock.error ? empty('Ready stock could not be loaded. Use Refresh to try again.') : !lots.length ? empty('No finished cake lots in this view.') :
+      `<div class="table-scroll"><table><thead><tr><th>Batch / cake</th><th>Brand / branch</th><th>Expiry</th><th>Ready</th><th>Reservations</th></tr></thead><tbody>
+      ${lots.map(lot => {
+        const reservations = stock.reservations.filter(item => item.lot_id === lot.id);
+        const expired = lot.expires_on < context.today;
+        return `<tr><td><strong>${esc(lot.batch_reference)}</strong><span class="row-secondary">${esc(lot.flavour)} · ${esc(lot.weight)} · ${esc(lot.maker)}</span></td>
+          <td>${esc(lot.brand)}<span class="row-secondary">${esc(lot.branch)}</span></td>
+          <td>${esc(lot.expires_on)}${expired ? '<span class="row-secondary">Expired</span>' : ''}</td>
+          <td><strong>${expired ? 0 : lot.quantity-lot.reserved}</strong><span class="row-secondary">${lot.quantity} released</span></td>
+          <td>${lot.reserved ? '<span class="status stock-reserved">Ordered/Reserved · ' + lot.reserved + '</span>' : '—'}${reservations.map(item =>
+            `<div class="stock-allocation"><button class="order-link" type="button" data-order="${esc(item.order_id)}">${esc(item.reference)}</button><span class="row-secondary">${item.quantity} × ${esc((item.current_inscription ?? item.inscription) || 'No inscription')}</span></div>`).join('')}</td></tr>`;
+      }).join('')}</tbody></table></div>`}</section>`;
+}
+async function loadStock() {
+  try { stock = await api('/api/ready-stock'); }
+  catch (error) {
+    if (error.status === 423 || error.name === 'AbortError') return;
+    stock = { lots:[],reservations:[],error:true };
+  }
+  if (current === 'stock' && !dialog.open) render({preserve:true});
+}
+function stockLotForm() {
+  const brands = uniqueBy(context.scopes,'brand_id').map(item => [item.brand_id,item.brand]);
+  const brand = selectedBrand || brands[0]?.[0];
+  const branches = context.scopes.filter(item => item.brand_id === brand).map(item => [item.branch_id,item.branch]);
+  openDialog('Release finished batch',`<form id="stock-lot-form" class="form" data-request="${crypto.randomUUID()}"><div class="field-grid">
+    ${select('Brand','brandId',brands,brand)}${select('Branch','branchId',branches,selectedBranch)}
+    ${text('Batch reference','batch','required maxlength="90"')}${text('Flavour','flavour','required maxlength="80"')}
+    ${text('Weight','weight','required maxlength="35" placeholder="e.g. 1 kg"')}${text('Quantity released','quantity','required type="number" min="1" max="500"')}
+    ${text('Expiry date (IST)','expiry','required type="date" min="' + esc(context.today) + '"')}
+    ${check('I recorded the actual batch and completed the quality check','qc','required')}</div>
+    <p class="feedback" aria-live="polite" hidden></p><div class="line-actions"><button class="btn primary" type="submit">Release to Ready Stock</button></div></form>`);
+}
+async function saveStockLot(form) {
+  const fields = Object.fromEntries(new FormData(form));
+  await api('/api/ready-stock',{data:{...fields,quantity:Number(fields.quantity),qc:fields.qc === 'on',requestId:form.dataset.request}});
+  dialog.close();
+  await loadStock();
+  toast('Finished batch released.');
+}
+async function stockAllocationForm(lineId) {
+  const order = detailOrder;
+  const line = order?.state.lines.find(item => item.id === lineId);
+  if (!line) return;
+  openDialog('Ready stock', '<p>Loading eligible lots…</p>');
+  try {
+    const {active,lots} = await api('/api/orders/' + order.id + '/ready-stock?line=' + encodeURIComponent(lineId));
+    const option = lots[0];
+    const details = `<div class="info-block"><strong>${esc(line.flavour)} · ${esc(line.weight)} × ${line.quantity}</strong><span>${esc(line.inscription || 'No inscription')}</span></div>`;
+    if (!(active || option)) {
+      openDialog('Ready stock', details + '<p>No eligible batch can cover this line.</p>' + button('Back to order','back-order','ghost'));
+      return;
+    }
+    const lot = active || option;
+    openDialog(active ? 'Release reservation' : 'Reserve ready cakes',
+      `<form id="stock-allocation-form" class="form" data-request="${crypto.randomUUID()}" data-version="${order.version}"
+        data-item="${esc(lineId)}" data-allocation="${esc(lot.id)}" data-release="${Boolean(active)}">${details}
+        ${rowBox('Batch',lot.batch_reference,active ? 'Ordered/Reserved' : 'First-expiring eligible batch · ' + option.expires_on)}
+        ${active ? area('Reason for release','reason','required maxlength="220"') : check('Confirm flavour, weight and quantity for this order line','confirmed','required')}
+        <p class="feedback" aria-live="polite" hidden></p><div class="line-actions">
+        <button type="submit" class="btn primary">${active ? 'Release reservation' : 'Reserve cakes'}</button>${button('Back to order','back-order','ghost')}</div></form>`);
+  } catch (error) {
+    if (!tv.isActive() && error.name !== 'AbortError') openDialog('Ready stock',`<p class="feedback">${esc(error.message)}</p>`);
+  }
+}
+async function saveStockAllocation(form) {
+  const data = Object.fromEntries(new FormData(form));
+  const { request,version,item,allocation,release } = form.dataset;
+  const releasing = release === 'true';
+  const orderId = detailOrder.id;
+  await api('/api/orders/' + orderId + (releasing ? '/release-stock' : '/ready-stock'),{data:{
+    ...data, confirmed:data.confirmed === 'on', requestId:request,version:Number(version),lineId:item,
+    [releasing ? 'reservationId' : 'lotId']:allocation
+  }});
+  await openOrder(orderId);
+  await refresh();
+  if (current === 'stock') await loadStock();
+  toast(releasing ? 'Reservation released.' : 'Cakes reserved.');
+}
 function riderTimeline(currentStatus, previous) {
   const steps = [['assigned','Assigned'],['picked_up','Picked up'],['out','Dispatched'],['arrived','Arrived'],['delivered','Delivered']];
   const index = currentStatus === 'completed' ? 4 : steps.findIndex(([key]) => key === currentStatus);
@@ -843,10 +940,11 @@ function updateTvPreferences(form) {
 }
 function snapshotDraft() {
   const form = dialog.querySelector('form');
-  if (!dialog.open || !['new-form','action-form','upload-form'].includes(form?.id)) return null;
+  if (!dialog.open || !['new-form','action-form','upload-form','stock-allocation-form'].includes(form?.id)) return null;
   return {
     form:form.id, fields:controls(form), version:Number(form.dataset.version) || null,
     request:form.dataset.request, uploaded:form.dataset.uploaded,
+    allocation:form.dataset.allocation, release:form.dataset.release,
     lines:form.querySelectorAll('.cake-line').length, action:form.dataset.action, item:form.dataset.item,
     duplicate:form.querySelector('#duplicate-confirm')?.hidden === false,
     hadFile:Array.from(form.querySelectorAll('input[type=file]')).some(input => input.files.length),
@@ -863,6 +961,7 @@ async function restoreDraft() {
     sessionStorage.removeItem(tvDraftStorage);
     if (!draft) return;
     if (menu.admin.some(([key]) => key === draft.current)) current = draft.current;
+    if (current === 'stock') void loadStock();
     selectedBrand = draft.selectedBrand;
     selectedBranch = draft.selectedBranch;
     filters = draft.filters;
@@ -877,9 +976,16 @@ async function restoreDraft() {
       if (!detailOrder || tv.isActive()) return;
       if (draft.form === 'action-form' && actions[draft.action]) actionForm(draft.action,draft.item);
       if (draft.form === 'upload-form') uploadForm();
+      if (draft.form === 'stock-allocation-form') await stockAllocationForm(draft.item);
     }
     const form = dialog.querySelector('form');
     if (!form || form.id !== draft.form) return;
+    if (draft.form === 'stock-allocation-form' && (form.dataset.allocation !== draft.allocation || form.dataset.release !== draft.release)) {
+      const feedback = form.querySelector('.feedback');
+      feedback.textContent = 'The eligible batch changed during TV Mode. Review the current batch before confirming.';
+      feedback.hidden = false;
+      return;
+    }
     fillControls(form,draft.fields);
     if (draft.request) form.dataset.request = draft.request;
     if (draft.uploaded) form.dataset.uploaded = draft.uploaded;
@@ -912,6 +1018,7 @@ function privacyShield(visible) {
 function clearWorkspace() {
   user = null;
   context = null;
+  stock = null;
   demo = null;
   detailOrder = null;
   selectedBrand = '';

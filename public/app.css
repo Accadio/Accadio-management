@@ -281,7 +281,7 @@ summary { cursor: pointer; font-weight: 650; }
 
 #privacy-shield { display: none; }
 .privacy-shielded #privacy-shield { position: fixed; inset: 0; z-index: 30; display: grid; place-items: center; padding: 20px; background: var(--pine); color: var(--ivory); }
-.privacy-shielded #app, .privacy-shielded dialog { visibility: hidden; }
+.privacy-shielded #app, .privacy-shielded dialog, .privacy-shielded .print-sheet { visibility: hidden; }
 dialog[open] { animation: panel-open var(--panel-motion) var(--ease-out) both; }
 @keyframes panel-open { from { opacity: 0; transform: translateY(9px); } to { opacity: 1; transform: none; } }
 .tv-settings { max-width: 640px; }
@@ -351,3 +351,8 @@ dialog[open] { animation: panel-open var(--panel-motion) var(--ease-out) both; }
 @media (prefers-reduced-motion: reduce) {
   .tv::before, .tv-inner, dialog[open], .rider-timeline .rider-step-change span { animation: none; }
 }
+
+.print-page #privacy-shield { align-content: center; gap: 1rem; }
+
+.stock-reserved { background: #f4ded8; color: #8d3028; }
+.stock-allocation { margin-top: .4rem; }

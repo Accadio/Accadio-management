@@ -197,6 +197,59 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     await db.prepare("UPDATE orders SET state=json_set(state,'$.delivery.at','2000-01-01T00:00:00Z') WHERE id=?").bind(order.id).run();
     assert.ok(verify(await request('/api/workspace','owner')).alerts.some(alert => alert.type === 'cash' && alert.orderId === order.id));
   });
+  await t.test('C: ready stock is scoped, matched and reserved atomically', async () => {
+    const flavour = 'Fictional Apple Spice';
+    const lotInput = { requestId:makeId(), brandId:'caramello', branchId:'central', flavour,
+      weight:'1 kg', batch:'FICTIONAL-READY-LOT', quantity:1, expiry:addBusinessDays(businessDate(),2), qc:true };
+    verify(await request('/api/ready-stock','packing',lotInput),403);
+    verify(await request('/api/ready-stock','rider1'),403);
+    verify(await request('/api/ready-stock','maker',{...lotInput,qc:false}),400);
+    const lot = verify(await request('/api/ready-stock','maker',lotInput),201);
+    verify(await request('/api/ready-stock','maker',lotInput),201);
+    const fresher = verify(await request('/api/ready-stock','maker',{
+      ...lotInput, requestId:makeId(), batch:'FICTIONAL-LATER-LOT', expiry:addBusinessDays(businessDate(),3)
+    }),201);
+    const baseLine = { flavour, weight:'1 kg', quantity:1, price:90000, inscription:'Fictional order text' };
+    const orders = [];
+    for (const customer of ['Fictional reserve A','Fictional reserve B']) {
+      const booked = verify(await request('/api/orders','packing',draft(customer,{lines:[baseLine]})),201);
+      orders.push(await act('packing',booked,'submit'));
+    }
+    const mismatch = verify(await request('/api/orders','packing',draft('Fictional other brand',{
+      brand:'accadio',bookingBranch:'central',lines:[baseLine]
+    })),201);
+    await act('packing',mismatch,'submit');
+    const path = candidate => '/api/orders/' + candidate.id + '/ready-stock';
+    const data = (candidate, lotId = lot.id) => ({ lotId, lineId:candidate.state.lines[0].id,
+      requestId:makeId(), confirmed:true, version:candidate.version });
+    assert.deepEqual(verify(await request(path(mismatch)+'?line='+mismatch.state.lines[0].id,'packing')).lots,[]);
+    verify(await request(path(orders[0]),'packing',data(orders[0],fresher.id)),409);
+    const candidates = verify(await request(path(orders[0])+'?line='+orders[0].state.lines[0].id,'packing'));
+    assert.equal(candidates.lots[0].id,lot.id);
+    const attempts = orders.map(candidate => data(candidate));
+    const race = await Promise.all([
+      request(path(orders[0]),'packing',attempts[0]),
+      request(path(orders[1]),'production',attempts[1])
+    ]);
+    assert.deepEqual(race.map(result => result.status).sort(),[201,409]);
+    const winner = race.findIndex(result => result.status === 201);
+    const account = winner === 0 ? 'packing' : 'production';
+    assert.equal(verify(await request(path(orders[winner]),account,attempts[winner])).id,attempts[winner].requestId);
+    const ledger = verify(await request('/api/ready-stock','packing'));
+    assert.equal(ledger.lots.find(row => row.id === lot.id).reserved,1);
+    assert.equal(ledger.lots.find(row => row.id === fresher.id).reserved,0);
+    const allocation = ledger.reservations.find(row => row.lot_id === lot.id);
+    assert.equal(allocation.reference,orders[winner].number);
+    assert.equal(allocation.inscription,baseLine.inscription);
+    const current = await read(account,orders[winner].id);
+    assert.ok(current.events.some(event => event.action === 'reserve_cake'));
+    verify(await request('/api/orders/'+current.id+'/release-stock',account,{
+      requestId:makeId(), reservationId:allocation.id, version:current.version, reason:'Fictional staff correction'
+    }));
+    const released = verify(await request('/api/ready-stock','packing'));
+    assert.equal(released.lots.find(row => row.id === lot.id).reserved,0);
+    assert.equal(released.reservations.some(row => row.lot_id === lot.id),false);
+  });
   await t.test('H: TV branch scope, display allowlist, concurrent sessions and authenticated return', async () => {
     const draftId = makeId();
     const form = { form:'new-form', fields:[{ name:'customer', value:'Private unsaved booking' }] };
@@ -210,7 +263,7 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     verify(await request('/api/tv/enter','owner',{branchId:'central',draftId,draft:form}));
     assert.equal((await request('/api/tv','owner')).headers.get('cache-control'),'no-store');
     for (const account of ['owner','oldOwner']) {
-      for (const path of ['/api/me','/api/workspace','/api/orders/demo-1044','/print/demo-1044/invoice','/api/fleet','/api/demo'])
+      for (const path of ['/api/me','/api/workspace','/api/orders/demo-1044','/print/demo-1044/invoice','/api/fleet','/api/demo','/api/ready-stock'])
         assert.equal(verify(await request(path,account,undefined),423).code,'tv_locked');
       verify(await request('/api/orders','owner',draft('Attempt while locked')),423);
       verify(await request('/api/sign-out',account,{}),423);

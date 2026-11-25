@@ -21,7 +21,7 @@ export function saveTvPreferences(preferences) {
   localStorage.setItem(idleKey, JSON.stringify(preferences));
 }
 
-export function createTv({ app, api, brand, close, escape, icon, statusNames, onUnlock, onExpired }) {
+export function createTv({ app, api, brand, close, escape, icon, statusNames, onExpired }) {
   let active = false;
   let interval, clock, request, generation = 0, latest = null;
   let earlyFullscreen = false;
@@ -139,6 +139,6 @@ export function createTv({ app, api, brand, close, escape, icon, statusNames, on
   });
   window.addEventListener('offline', () => { if (active) markStale('This device is offline.'); });
   window.addEventListener('online', () => { if (active) void refresh(); });
-  return { show, leave, fullscreen, setFullscreenIntent, cancelFullscreenIntent, onUnlock,
+  return { show, leave, fullscreen, setFullscreenIntent, cancelFullscreenIntent,
     isActive: () => active, refresh };
 }

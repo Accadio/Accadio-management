@@ -32,16 +32,16 @@ English interface labels accept Unicode values, including Malayalam inscriptions
 | --- | --- |
 | A | Automated checks cover the four staff roles, three rider accounts, branch/brand guards, order ownership and unauthenticated requests. Workspaces use polling for alerts. |
 | B | Tested concurrent acceptance, named makers, partial readiness, repeat-safe alert acknowledgement, the two-day reminder and re-verification after an inscription change. Audible alerts need a browser user gesture. Broader amendment workflows and a full ingredient stock ledger are pending. |
-| C | Ready-stock reservation, inventory lot traceability, wastage/photo enforcement and partial branch receipts are pending. |
+| C | Finished-cake recording and atomic order-line reservations are available. Wastage/photo enforcement and partial branch receipts are pending. |
 | D | Tested separate print documents, access to proof, reassignment before custody, repeated custody requests, failed delivery and inspected return. QR renders on the internal slip. Device camera scanning, physical printing, partial dispatch and OTP/signature proof are pending. |
 | E | Tested unpaid completion, verified advances, split UPI/cash receipts, an independently verified partial cash handover, duplicate retry and overdue settlement alerts. Payment provider matching, adjustments/refunds, credit and settlement exception review are pending. |
 | F | Tested Owner versus ordinary Admin, Packing, Production, rider and anonymous access at the fleet endpoint. Google Maps, live ingestion, routing history, device/shift registration, native Android foreground tracking and all physical-device tests are pending. |
 | G | The app has role-scoped report filters and browser print views. Purchasing, stock issues, counts, fuller QC, branch profitability, Tally mapping, PDF/XLSX exports, printer configuration and staging restore are pending. |
 
-**Next implementation task.** Add a branch-scoped finished-cake lot and unit ledger, atomically reserve the last available unit against an order line, and add an integration test running two concurrent reservations. Then add mandatory wastage evidence and partial branch receiving against the same ledger before moving to purchasing and broader financial reports.
+**Next implementation task.** Add mandatory wastage evidence and partial branch receiving against the finished-cake ledger. Track dispatched, received, extra, damaged and short quantities before moving to purchasing and broader financial reports.
 
 For live use, provision separate D1 and R2 resources, configure staff identity, privileged MFA, device/session management, recovery, business settings and payment policies, and keep demo mode disabled. The local Wrangler file uses local demo bindings. A hosted demo uses its own owner-only Sites access policy and demo environment. No customer messaging runs in this checkpoint.
 
-## TV Mode and visual update
+## TV Mode, visual update and Ready Stock
 
 See the [update review and laptop walkthrough](docs/update-verification.md) for the branch and IST scope, manual and idle entry, access lock, verification evidence and remaining work.

@@ -12,7 +12,7 @@ function handoverCode(origin, id) {
   return code.createSvgTag({ cellSize: 2, margin: 8, scalable: true, title: 'Staff handover QR code' });
 }
 
-export function printOrder(order, kind, format, origin) {
+export function printOrder(order, kind, format, origin, guard = false) {
   const invoice = kind === 'invoice';
   const state = order.state;
   const number = invoice ? order.invoice_number : order.packing_number;
@@ -21,9 +21,9 @@ export function printOrder(order, kind, format, origin) {
     ${invoice ? '' : '<small>' + [line.shape, line.design, line.inscription, line.accessories, line.packaging].filter(Boolean).map(safe).join(' · ') + '</small>'}
     </td><td>${line.quantity}</td><td>${invoice ? money(line.price * line.quantity) : safe(line.batch)}</td></tr>`).join('');
   const dates = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Kolkata' });
-  return `<!doctype html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-    <title>${safe(type)} ${safe(number)}</title><link rel="stylesheet" href="/app.css"></head>
-    <body class="print-page ${format === 'thermal' ? 'thermal' : ''}"><main class="print-sheet">
+  return `<!doctype html><html lang="en"${guard ? ' class="privacy-shielded"' : ''}><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>${safe(type)} ${safe(number)}</title><link rel="stylesheet" href="/app.css">${guard ? '<script type="module" src="/print-guard.js"></script>' : ''}</head>
+    <body class="print-page ${format === 'thermal' ? 'thermal' : ''}">${guard ? '<div id="privacy-shield" role="status">Checking document access…</div>' : ''}<main class="print-sheet" ${guard ? 'inert' : ''}>
     <h1>${safe(type)}</h1><p>${safe(order.brand_name)} · ${safe(order.booking_name)}</p>
     <dl><dt>Document</dt><dd>${safe(number)}</dd><dt>Order</dt><dd>${safe(order.number)}</dd><dt>Due</dt><dd>${dates.format(new Date(order.due_at))} IST</dd>
     <dt>${invoice ? 'Billed to' : 'Recipient'}</dt><dd>${safe(invoice ? state.customer : state.recipient)}</dd>

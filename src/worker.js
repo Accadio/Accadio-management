@@ -2,18 +2,21 @@ import page from '../public/index.html';
 import styles from '../public/app.css';
 import script from '../public/app.js';
 import tvScript from '../public/tv.js';
+import printGuard from '../public/print-guard.js';
 import { currentUser, identity, signIn, signOut, unlockTv } from './auth.js';
 import { demoPassword, demoUsers } from './demo.js';
 import { changeOrder, createOrder, detail, findOrder, workspace } from './orders.js';
 import { printOrder } from './print.js';
 import { enterTv, readTv, restoreTvDraft, tvLocked } from './tv.js';
+import { availableForLine, listReadyStock, recordCakeLot, releaseCake, reserveCake } from './stock.js';
 import { body, ensure, HttpError, limitedBytes, output, query } from './shared.js';
 
 const assets = new Map([
   ['/', [page, 'text/html; charset=utf-8']],
   ['/app.css', [styles, 'text/css; charset=utf-8']],
   ['/app.js', [script, 'application/javascript; charset=utf-8']],
-  ['/tv.js', [tvScript, 'application/javascript; charset=utf-8']]
+  ['/tv.js', [tvScript, 'application/javascript; charset=utf-8']],
+  ['/print-guard.js', [printGuard, 'application/javascript; charset=utf-8']]
 ]);
 const securityHeaders = {
   'Content-Security-Policy': "default-src 'self'; img-src 'self' blob:; style-src 'self'; script-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
@@ -55,6 +58,13 @@ async function handle(request, env) {
   if (method === 'GET' && path === '/api/me') return output(identity(user));
   if (method === 'POST' && path === '/api/tv/enter') return enterTv(request, env, user);
   if (method === 'POST' && path === '/api/tv/draft/restore') return restoreTvDraft(request, env, user);
+  if (path === '/api/ready-stock' && method === 'GET') return listReadyStock(env.DB,user);
+  if (path === '/api/ready-stock' && method === 'POST') return recordCakeLot(request,env.DB,user);
+  const stock = /^\/api\/orders\/([\w-]+)\/ready-stock$/.exec(path);
+  if (stock && method === 'GET') return availableForLine(env.DB,user,stock[1],url.searchParams.get('line'));
+  if (stock && method === 'POST') return reserveCake(request,env.DB,user,stock[1]);
+  const release = /^\/api\/orders\/([\w-]+)\/release-stock$/.exec(path);
+  if (release && method === 'POST') return releaseCake(request,env.DB,user,release[1]);
   if (method === 'GET' && path === '/api/workspace') return output(await workspace(env.DB, user));
   if (path === '/api/orders' && method === 'POST') return output(await createOrder(env.DB, user, await body(request)), 201);
   if (path === '/api/fleet' && method === 'GET') {
@@ -77,11 +87,11 @@ async function handle(request, env) {
     if (resource === 'evidence') return accessEvidence(request, env, user, id, evidenceId);
   }
   const print = /^\/print\/([\w-]+)\/(invoice|packing)$/.exec(path);
-  if (method === 'GET' && print) {
+  if ((method === 'GET' || method === 'HEAD') && print) {
     ensure(['admin', 'packing'].includes(user.role), 'Packing access is required.', 403);
     const order = await detail(env.DB, user, print[1]);
     ensure(order.state.check?.verifier && order.invoice_number && order.packing_number, 'Verify packing for the current revision first.', 409);
-    return new Response(printOrder(order, print[2], url.searchParams.get('format'), url.origin), {
+    return new Response(method === 'HEAD' ? null : printOrder(order, print[2], url.searchParams.get('format'), url.origin, user.role === 'admin'), {
       headers: { 'Content-Type': 'text/html; charset=utf-8', ...securityHeaders }
     });
   }
