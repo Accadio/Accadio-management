@@ -1,2 +1,43 @@
-# Accadio-management
-ACCADIO business management web application
+# ACCADIO Operations
+
+Staff software for ACCADIO – The Bake Cafe, Caramello Cakestry and Lavanya Bakery. The first review milestone covers cake order fulfilment. The Worker stores shared records in D1 and private design and delivery photos in R2. The demo branches, balances and people are fictional.
+
+## Run a private local demo
+
+Use Node.js 22.13 or later. Run these commands from the repository root.
+
+```sh
+npm ci
+npm run db:local
+npm test
+npm run dev
+```
+
+Open the localhost URL printed by Wrangler, choose a fictional account on the sign-in page and select **Sign in**. Use the app’s **Sign out** control when switching people. Each account has a separate server session and identity. The app seeds demo records on the first valid demo sign-in attempt. Wrangler persists local D1 and R2 in the ignored `.wrangler/state` directory. `npm test` uses a separate fresh database and bucket.
+
+## Walk through the milestone
+
+1. **Meera Nair · Packing.** Book a cake order, add two cake lines, choose a brand and the booking and fulfilment branches, add a due time and save the draft. Attach a design photo if needed, then submit to Production.
+2. **Devika Raj · Production.** Accept the order and assign the lines to Ishan. **Ishan Roy · Production** records each line’s actual batch, ingredient lots/usage and quality release. Releasing only the first line keeps the order in preparation. Releasing the second puts the order in the Packing queue and creates an alert.
+3. **Meera · Packing** records the packing checks. **Leena Paul · Packing** independently verifies them. Open the customer invoice and internal packing slip from Documents. The internal slip includes a staff handover QR. Scanning opens the order after sign-in for authorised staff. The receiving rider still has to confirm custody.
+4. **Meera · Packing** confirms the dispatch details and assigns one of the three demo riders. **Arun Varghese, Nila Thomas or Ravi Menon · Delivery Rider** opens an assigned delivery, accepts pickup, starts the delivery, marks arrival and records receiver confirmation and an optional photo.
+5. **Meera · Packing** marks the delivered order Completed. View the separate payment status and balance. Report a receipt under Payments & settlement and use a different authorised account to verify it. A rider with verified cash can report a partial handover, which also requires independent verification.
+6. **Anu George · Owner** can review all scoped orders, receipts, cash handovers and the owner-only tracking setup. **Kiran Joseph · Admin** has the same workspace name with an ordinary administrative sign-in. `AC-1045` illustrates a completed order with ₹1,000 due. `AC-1044` illustrates ₹0 due and ₹150 cash held after a verified ₹250 handover. `AC-1046` starts awaiting Arun’s pickup.
+
+English interface labels accept Unicode values, including Malayalam inscriptions. Dates and times use Asia/Kolkata. Amounts are stored in integer paise. Browser print views support A4 and a fixed-width thermal layout.
+
+## Acceptance and next work
+
+| Brief | Current checkpoint |
+| --- | --- |
+| A | Automated checks cover the four staff roles, three rider accounts, branch/brand guards, order ownership and unauthenticated requests. Workspaces use polling for alerts. |
+| B | Tested concurrent acceptance, named makers, partial readiness, repeat-safe alert acknowledgement, the two-day reminder and re-verification after an inscription change. Audible alerts need a browser user gesture. Broader amendment workflows and a full ingredient stock ledger are pending. |
+| C | Ready-stock reservation, inventory lot traceability, wastage/photo enforcement and partial branch receipts are pending. |
+| D | Tested separate print documents, access to proof, reassignment before custody, repeated custody requests, failed delivery and inspected return. QR renders on the internal slip. Device camera scanning, physical printing, partial dispatch and OTP/signature proof are pending. |
+| E | Tested unpaid completion, verified advances, split UPI/cash receipts, an independently verified partial cash handover, duplicate retry and overdue settlement alerts. Payment provider matching, adjustments/refunds, credit and settlement exception review are pending. |
+| F | Tested Owner versus ordinary Admin, Packing, Production, rider and anonymous access at the fleet endpoint. Google Maps, live ingestion, routing history, device/shift registration, native Android foreground tracking and all physical-device tests are pending. |
+| G | The app has role-scoped report filters and browser print views. Purchasing, stock issues, counts, fuller QC, branch profitability, Tally mapping, PDF/XLSX exports, printer configuration and staging restore are pending. |
+
+**Next implementation task.** Add a branch-scoped finished-cake lot and unit ledger, atomically reserve the last available unit against an order line, and add an integration test running two concurrent reservations. Then add mandatory wastage evidence and partial branch receiving against the same ledger before moving to purchasing and broader financial reports.
+
+For live use, provision separate D1 and R2 resources, configure staff identity, privileged MFA, device/session management, recovery, business settings and payment policies, and keep demo mode disabled. The local Wrangler file uses local demo bindings. A hosted demo uses its own owner-only Sites access policy and demo environment. No customer messaging runs in this checkpoint.

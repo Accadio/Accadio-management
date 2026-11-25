@@ -1,0 +1,162 @@
+import page from '../public/index.html';
+import styles from '../public/app.css';
+import script from '../public/app.js';
+import { currentUser, signIn, signOut } from './auth.js';
+import { demoPassword, demoUsers } from './demo.js';
+import { changeOrder, createOrder, detail, findOrder, workspace } from './orders.js';
+import { printOrder } from './print.js';
+import { body, ensure, HttpError, output, query } from './shared.js';
+
+const assets = new Map([
+  ['/', [page, 'text/html; charset=utf-8']],
+  ['/app.css', [styles, 'text/css; charset=utf-8']],
+  ['/app.js', [script, 'application/javascript; charset=utf-8']]
+]);
+const securityHeaders = {
+  'Content-Security-Policy': "default-src 'self'; img-src 'self' blob:; style-src 'self'; script-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+  'Permissions-Policy': 'geolocation=(), camera=(self)',
+  'Cache-Control': 'no-store'
+};
+
+async function handle(request, env) {
+  const url = new URL(request.url);
+  const path = url.pathname;
+  const { method } = request;
+  if ((method === 'GET' || method === 'HEAD') && assets.has(path)) {
+    const [content, type] = assets.get(path);
+    return new Response(method === 'HEAD' ? null : content, { headers: { 'Content-Type': type, ...securityHeaders } });
+  }
+  if (method === 'POST') {
+    const origin = request.headers.get('origin');
+    ensure(!origin || origin === url.origin, 'Request origin is not allowed.', 403);
+    ensure(request.headers.get('sec-fetch-site') !== 'cross-site', 'Request origin is not allowed.', 403);
+  }
+  if (method === 'GET' && path === '/api/demo') {
+    return output(env.DEMO_MODE === '1' ? {
+      enabled: true, password: demoPassword,
+      accounts: demoUsers.map(({ username, name, role, is_owner }) => ({ username, name, role, is_owner }))
+    } : { enabled: false });
+  }
+  if (method === 'POST' && path === '/api/sign-in') return signIn(request, env);
+  if (method === 'POST' && path === '/api/sign-out') return signOut(request, env);
+  ensure(path.startsWith('/api/') || path.startsWith('/print/'), 'Page not found.', 404);
+  const user = await currentUser(request, env);
+  ensure(user, 'Sign in to continue.', 401);
+  if (method === 'GET' && path === '/api/me') return output(user);
+  if (method === 'GET' && path === '/api/workspace') return output(await workspace(env.DB, user));
+  if (path === '/api/orders' && method === 'POST') return output(await createOrder(env.DB, user, await body(request)), 201);
+  if (path === '/api/fleet' && method === 'GET') {
+    ensure(user.role === 'admin' && user.is_owner, 'Owner designation is required for fleet access.', 403);
+    return output({ configured: false, message: 'Setup required. Connect an approved tracking service, rider devices and a restricted Google Maps key.' });
+  }
+  if (path === '/api/alerts/ack' && method === 'POST') {
+    const data = await body(request);
+    const alert = (await workspace(env.DB, user)).alerts.find(item => item.id === data.alertId);
+    ensure(alert, 'Alert not found.', 404);
+    await query(env.DB, 'INSERT OR IGNORE INTO alert_acknowledgements VALUES (?,?,?)',
+      user.id, alert.id, new Date().toISOString()).run();
+    return output({ ok: true });
+  }
+  const match = /^\/api\/orders\/([\w-]+)(?:\/(actions|evidence)(?:\/([\w-]+))?)?$/.exec(path);
+  if (match) {
+    const [, id, resource, evidenceId] = match;
+    if (method === 'GET' && !resource) return output(await detail(env.DB, user, id));
+    if (method === 'POST' && resource === 'actions' && !evidenceId) return output(await changeOrder(env.DB, user, id, await body(request)));
+    if (resource === 'evidence') return accessEvidence(request, env, user, id, evidenceId);
+  }
+  const print = /^\/print\/([\w-]+)\/(invoice|packing)$/.exec(path);
+  if (method === 'GET' && print) {
+    ensure(['admin', 'packing'].includes(user.role), 'Packing access is required.', 403);
+    const order = await detail(env.DB, user, print[1]);
+    ensure(order.state.check?.verifier && order.invoice_number && order.packing_number, 'Verify packing for the current revision first.', 409);
+    return new Response(printOrder(order, print[2], url.searchParams.get('format'), url.origin), {
+      headers: { 'Content-Type': 'text/html; charset=utf-8', ...securityHeaders }
+    });
+  }
+  throw new HttpError(404, 'Page not found.');
+}
+function canViewEvidence(user, kind) {
+  if (user.role === 'rider') return kind === 'delivery';
+  if (user.role === 'production') return kind === 'design';
+  return true;
+}
+function validImage(bytes, mime) {
+  if (mime === 'image/jpeg') return bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255;
+  if (mime === 'image/png') return [137,80,78,71,13,10,26,10].every((value, index) => bytes[index] === value);
+  if (mime === 'image/webp') {
+    const text = new TextDecoder();
+    return text.decode(bytes.slice(0,4)) === 'RIFF' && text.decode(bytes.slice(8,12)) === 'WEBP';
+  }
+  return false;
+}
+async function accessEvidence(request, env, user, id, evidenceId) {
+  const order = await findOrder(env.DB, user, id);
+  ensure(user.role !== 'production' || order.status !== 'draft', 'Order not found.', 404);
+  ensure(env.BUCKET, 'Private file storage requires setup.', 503);
+  if (request.method === 'GET' && evidenceId) {
+    const item = await query(env.DB, 'SELECT * FROM evidence WHERE id=? AND order_id=?', evidenceId, id).first();
+    ensure(item && canViewEvidence(user, item.kind), 'Evidence not found.', 404);
+    const object = await env.BUCKET.get(id + '/' + evidenceId);
+    ensure(object, 'Evidence file not found.', 404);
+    return new Response(object.body, { headers: { 'Content-Type': item.mime, ...securityHeaders } });
+  }
+  ensure(request.method === 'POST' && !evidenceId, 'Evidence not found.', 404);
+  const kind = new URL(request.url).searchParams.get('kind');
+  const design = kind === 'design' && ['packing', 'admin'].includes(user.role) && ['draft', 'submitted'].includes(order.status);
+  const proof = kind === 'delivery' && (user.role === 'rider' && order.status === 'arrived' ||
+    ['packing', 'admin'].includes(user.role) && order.status === 'verified' && order.state.type !== 'delivery');
+  ensure(design || proof, 'Evidence can only be attached during the relevant step.', 403);
+  const mime = request.headers.get('content-type');
+  ensure(['image/jpeg', 'image/png', 'image/webp'].includes(mime), 'Use a JPEG, PNG or WebP file.', 415);
+  const limit = 4_194_304;
+  ensure(Number(request.headers.get('content-length')) <= limit, 'The file exceeds 4 MB.', 413);
+  const reader = request.body?.getReader();
+  ensure(reader, 'Choose an image file.');
+  const chunks = [];
+  let length = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    length += value.byteLength;
+    if (length > limit) {
+      await reader.cancel();
+      throw new HttpError(413, 'The file exceeds 4 MB.');
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  ensure(validImage(bytes, mime), 'The file does not match the selected image format.', 415);
+  const newId = crypto.randomUUID();
+  const key = id + '/' + newId;
+  await env.BUCKET.put(key, bytes);
+  try {
+    const result = await query(env.DB, 'INSERT INTO evidence SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM orders WHERE id=? AND version=?)',
+      newId, id, user.id, kind, mime, new Date().toISOString(), id, order.version).run();
+    ensure(result.meta.changes === 1, 'Order changed. Reopen it before uploading.', 409);
+  } catch (error) {
+    await env.BUCKET.delete(key);
+    throw error;
+  }
+  return output({ id: newId }, 201);
+}
+
+export default {
+  async fetch(request, env) {
+    try {
+      return await handle(request, env);
+    } catch (error) {
+      if (error instanceof HttpError) return output({ error: error.message }, error.status);
+      const message = String(error.message ?? '');
+      if (/UNIQUE constraint failed/.test(message)) return output({ error: 'That action or payment reference was already recorded. Reopen the order.' }, 409);
+      console.error('ACCADIO request error', error.name, message.slice(0, 160));
+      return output({ error: 'The service could not finish the request. Try again.' }, 500);
+    }
+  }
+};

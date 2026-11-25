@@ -1,0 +1,32 @@
+{
+  "name": "accadio-operations",
+  "version": "0.1.0",
+  "description": "ACCADIO business management web application",
+  "scripts": {
+    "test": "npm run build && node --test",
+    "dev": "node scripts/dev.mjs",
+    "build": "node scripts/build.mjs",
+    "db:local": "wrangler d1 migrations apply accadio-demo --local"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Accadio/Accadio-management.git"
+  },
+  "type": "module",
+  "bugs": {
+    "url": "https://github.com/Accadio/Accadio-management/issues"
+  },
+  "homepage": "https://github.com/Accadio/Accadio-management#readme",
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "miniflare": "^5.20261123.1-beta",
+    "wrangler": "^4.168.0"
+  },
+  "private": true,
+  "engines": {
+    "node": ">=22.13"
+  },
+  "dependencies": {
+    "qrcode-generator": "^2.0.4"
+  }
+}
