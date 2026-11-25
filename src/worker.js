@@ -1,22 +1,28 @@
 import page from '../public/index.html';
 import styles from '../public/app.css';
 import script from '../public/app.js';
-import { currentUser, signIn, signOut } from './auth.js';
+import tvScript from '../public/tv.js';
+import printGuard from '../public/print-guard.js';
+import { currentUser, identity, signIn, signOut, unlockTv } from './auth.js';
 import { demoPassword, demoUsers } from './demo.js';
 import { changeOrder, createOrder, detail, findOrder, workspace } from './orders.js';
 import { printOrder } from './print.js';
-import { body, ensure, HttpError, output, query } from './shared.js';
+import { enterTv, readTv, restoreTvDraft, tvLocked } from './tv.js';
+import { availableForLine, listReadyStock, recordCakeLot, releaseCake, reserveCake } from './stock.js';
+import { body, ensure, HttpError, limitedBytes, output, query } from './shared.js';
 
 const assets = new Map([
   ['/', [page, 'text/html; charset=utf-8']],
   ['/app.css', [styles, 'text/css; charset=utf-8']],
-  ['/app.js', [script, 'application/javascript; charset=utf-8']]
+  ['/app.js', [script, 'application/javascript; charset=utf-8']],
+  ['/tv.js', [tvScript, 'application/javascript; charset=utf-8']],
+  ['/print-guard.js', [printGuard, 'application/javascript; charset=utf-8']]
 ]);
 const securityHeaders = {
   'Content-Security-Policy': "default-src 'self'; img-src 'self' blob:; style-src 'self'; script-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
-  'Permissions-Policy': 'geolocation=(), camera=(self)',
+  'Permissions-Policy': 'geolocation=(), camera=(self), fullscreen=(self)',
   'Cache-Control': 'no-store'
 };
 
@@ -33,6 +39,13 @@ async function handle(request, env) {
     ensure(!origin || origin === url.origin, 'Request origin is not allowed.', 403);
     ensure(request.headers.get('sec-fetch-site') !== 'cross-site', 'Request origin is not allowed.', 403);
   }
+  ensure(path.startsWith('/api/') || path.startsWith('/print/'), 'Page not found.', 404);
+  const user = await currentUser(request, env);
+  if (user?.tv_lock_id) {
+    if (method === 'GET' && path === '/api/tv') return readTv(env, user);
+    if (method === 'POST' && path === '/api/tv/unlock') return unlockTv(request, env, user);
+    return tvLocked();
+  }
   if (method === 'GET' && path === '/api/demo') {
     return output(env.DEMO_MODE === '1' ? {
       enabled: true, password: demoPassword,
@@ -41,10 +54,17 @@ async function handle(request, env) {
   }
   if (method === 'POST' && path === '/api/sign-in') return signIn(request, env);
   if (method === 'POST' && path === '/api/sign-out') return signOut(request, env);
-  ensure(path.startsWith('/api/') || path.startsWith('/print/'), 'Page not found.', 404);
-  const user = await currentUser(request, env);
   ensure(user, 'Sign in to continue.', 401);
-  if (method === 'GET' && path === '/api/me') return output(user);
+  if (method === 'GET' && path === '/api/me') return output(identity(user));
+  if (method === 'POST' && path === '/api/tv/enter') return enterTv(request, env, user);
+  if (method === 'POST' && path === '/api/tv/draft/restore') return restoreTvDraft(request, env, user);
+  if (path === '/api/ready-stock' && method === 'GET') return listReadyStock(env.DB,user);
+  if (path === '/api/ready-stock' && method === 'POST') return recordCakeLot(request,env.DB,user);
+  const stock = /^\/api\/orders\/([\w-]+)\/ready-stock$/.exec(path);
+  if (stock && method === 'GET') return availableForLine(env.DB,user,stock[1],url.searchParams.get('line'));
+  if (stock && method === 'POST') return reserveCake(request,env.DB,user,stock[1]);
+  const release = /^\/api\/orders\/([\w-]+)\/release-stock$/.exec(path);
+  if (release && method === 'POST') return releaseCake(request,env.DB,user,release[1]);
   if (method === 'GET' && path === '/api/workspace') return output(await workspace(env.DB, user));
   if (path === '/api/orders' && method === 'POST') return output(await createOrder(env.DB, user, await body(request)), 201);
   if (path === '/api/fleet' && method === 'GET') {
@@ -67,11 +87,11 @@ async function handle(request, env) {
     if (resource === 'evidence') return accessEvidence(request, env, user, id, evidenceId);
   }
   const print = /^\/print\/([\w-]+)\/(invoice|packing)$/.exec(path);
-  if (method === 'GET' && print) {
+  if ((method === 'GET' || method === 'HEAD') && print) {
     ensure(['admin', 'packing'].includes(user.role), 'Packing access is required.', 403);
     const order = await detail(env.DB, user, print[1]);
     ensure(order.state.check?.verifier && order.invoice_number && order.packing_number, 'Verify packing for the current revision first.', 409);
-    return new Response(printOrder(order, print[2], url.searchParams.get('format'), url.origin), {
+    return new Response(method === 'HEAD' ? null : printOrder(order, print[2], url.searchParams.get('format'), url.origin, user.role === 'admin'), {
       headers: { 'Content-Type': 'text/html; charset=utf-8', ...securityHeaders }
     });
   }
@@ -110,28 +130,7 @@ async function accessEvidence(request, env, user, id, evidenceId) {
   ensure(design || proof, 'Evidence can only be attached during the relevant step.', 403);
   const mime = request.headers.get('content-type');
   ensure(['image/jpeg', 'image/png', 'image/webp'].includes(mime), 'Use a JPEG, PNG or WebP file.', 415);
-  const limit = 4_194_304;
-  ensure(Number(request.headers.get('content-length')) <= limit, 'The file exceeds 4 MB.', 413);
-  const reader = request.body?.getReader();
-  ensure(reader, 'Choose an image file.');
-  const chunks = [];
-  let length = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    length += value.byteLength;
-    if (length > limit) {
-      await reader.cancel();
-      throw new HttpError(413, 'The file exceeds 4 MB.');
-    }
-    chunks.push(value);
-  }
-  const bytes = new Uint8Array(length);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
+  const bytes = await limitedBytes(request, 4_194_304);
   ensure(validImage(bytes, mime), 'The file does not match the selected image format.', 415);
   const newId = crypto.randomUUID();
   const key = id + '/' + newId;

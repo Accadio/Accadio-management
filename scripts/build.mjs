@@ -16,7 +16,7 @@ await build({
   plugins: [{
     name: 'embed-browser-script',
     setup(builder) {
-      builder.onLoad({ filter: /[\\/]public[\\/]app\.js$/ }, async ({ path }) => {
+      builder.onLoad({ filter: /[\\/]public[\\/](app|tv|print-guard)\.js$/ }, async ({ path }) => {
         const { readFile } = await import('node:fs/promises');
         return { contents: await readFile(path, 'utf8'), loader: 'text' };
       });
