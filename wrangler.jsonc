@@ -11,7 +11,7 @@
       "binding": "DB",
       "database_name": "accadio-demo",
       "database_id": "f638592c-699b-4e42-90f3-7302db64c390",
-      "migrations_dir": "migrations"
+      "migrations_dir": "drizzle"
     }
   ],
   "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "accadio-demo-private" }],

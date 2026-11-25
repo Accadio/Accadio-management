@@ -12,7 +12,7 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
   }));
   t.after(() => runtime.dispose());
   const db = await runtime.getD1Database('DB');
-  const schema = await readFile('migrations/0001_core.sql', 'utf8');
+  const schema = await readFile('drizzle/0001_core.sql', 'utf8');
   await db.batch(schema.split(';').map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
   const cookies = {};
   const makeId = () => crypto.randomUUID();

@@ -4,7 +4,7 @@ import { build } from 'esbuild';
 await mkdir('dist/server', { recursive: true });
 await mkdir('dist/.openai', { recursive: true });
 await cp('.openai/hosting.json', 'dist/.openai/hosting.json');
-await cp('migrations', 'dist/migrations', { recursive: true });
+await cp('drizzle', 'dist/drizzle', { recursive: true });
 await build({
   entryPoints: ['src/worker.js'],
   outfile: 'dist/server/index.js',
