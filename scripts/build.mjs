@@ -1,0 +1,25 @@
+import { mkdir, cp } from 'node:fs/promises';
+import { build } from 'esbuild';
+
+await mkdir('dist/server', { recursive: true });
+await mkdir('dist/.openai', { recursive: true });
+await cp('.openai/hosting.json', 'dist/.openai/hosting.json');
+await cp('migrations', 'dist/migrations', { recursive: true });
+await build({
+  entryPoints: ['src/worker.js'],
+  outfile: 'dist/server/index.js',
+  bundle: true,
+  format: 'esm',
+  platform: 'browser',
+  target: 'es2022',
+  loader: { '.html': 'text', '.css': 'text' },
+  plugins: [{
+    name: 'embed-browser-script',
+    setup(builder) {
+      builder.onLoad({ filter: /[\\/]public[\\/]app\.js$/ }, async ({ path }) => {
+        const { readFile } = await import('node:fs/promises');
+        return { contents: await readFile(path, 'utf8'), loader: 'text' };
+      });
+    }
+  }]
+});

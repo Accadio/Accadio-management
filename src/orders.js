@@ -1,0 +1,451 @@
+import { addBusinessDays, businessDate, ensure, integer, ledger, orderTotal, query, rolesIn, textField } from './shared.js';
+
+const packing = rolesIn('packing', 'admin');
+const production = rolesIn('production', 'admin');
+const paymentMethods = ['cash', 'upi', 'bank', 'card', 'prepaid'];
+const terminal = new Set(['delivered', 'completed', 'returned']);
+const selectOrders = `SELECT o.*, brands.name AS brand_name, branches.name AS branch_name, booking.name AS booking_name,
+  creator.name AS creator_name, rider.name AS rider_name
+  FROM orders o JOIN brands ON o.brand_id=brands.id JOIN branches ON o.branch_id=branches.id
+  JOIN branches booking ON o.booking_branch=booking.id JOIN staff creator ON o.created_by=creator.id
+  LEFT JOIN staff rider ON o.rider_id=rider.id`;
+const scoped = `(EXISTS (SELECT 1 FROM staff_scopes s WHERE s.staff_id=? AND s.brand_id=o.brand_id AND s.branch_id=o.branch_id)
+  AND EXISTS (SELECT 1 FROM staff_scopes s WHERE s.staff_id=? AND s.brand_id=o.brand_id AND s.branch_id=o.booking_branch))`;
+
+function staffScope(db, id, brand, branch) {
+  return query(db, 'SELECT 1 FROM staff_scopes WHERE staff_id=? AND brand_id=? AND branch_id=?', id, brand, branch).first();
+}
+async function staffMember(db, id, role, order) {
+  const staff = await query(db, `SELECT id,name FROM staff WHERE id=? AND role=? AND active=1 AND EXISTS
+    (SELECT 1 FROM staff_scopes WHERE staff_id=staff.id AND brand_id=? AND branch_id=?) AND EXISTS
+    (SELECT 1 FROM staff_scopes WHERE staff_id=staff.id AND brand_id=? AND branch_id=?)`,
+  id, role, order.brand_id, order.branch_id, order.brand_id, order.booking_branch).first();
+  ensure(staff, 'Choose an available employee in this order’s branch and brand.');
+  return staff;
+}
+export async function findOrder(db, user, id) {
+  const order = await query(db, selectOrders + ' WHERE o.id=? AND ' + scoped + ' AND (?<>\'rider\' OR o.rider_id=?)',
+    id, user.id, user.id, user.role, user.id).first();
+  ensure(order, 'Order not found.', 404);
+  order.state = JSON.parse(order.state);
+  return order;
+}
+function presentOrder(order, user, payments, events = [], readyEvidence = []) {
+  const { state, ...record } = order;
+  if (user.role === 'rider') {
+    return {
+      ...record, state: { type: state.type, recipient: state.recipient, contact: state.contact, address: state.address,
+        landmark: state.landmark, instructions: state.instructions, dispatch: state.dispatch, delivery: state.delivery,
+        lines: state.lines.map(({ id, flavour, weight, quantity, shape }) => ({ id, flavour, weight, quantity, shape })) },
+      money: ledger(payments, orderTotal(state), user.id),
+      payments: payments.filter(payment => payment.rider_id === user.id || payment.reported_by === user.id),
+      events: events.filter(event => ['assign', 'reassign', 'accept_pickup', 'out', 'arrive', 'deliver', 'fail', 'return_pending', 'return', 'complete'].includes(event.action)),
+      evidence: readyEvidence.filter(item => item.kind === 'delivery')
+    };
+  }
+  const result = { ...record, state, money: ledger(payments, orderTotal(state)), payments, events, evidence: readyEvidence };
+  if (user.role === 'production') {
+    const { contact, recipient, address, landmark, instructions, dispatch, delivery, ...productionState } = state;
+    const lines = state.lines.map(({ price, ...line }) => line);
+    return { ...record, state: { ...productionState, lines, instructions }, payments: [], evidence: readyEvidence.filter(item => item.kind === 'design'),
+      events: events.filter(event => !['receipt', 'handover', 'verify_payment'].includes(event.action)) };
+  }
+  return result;
+}
+export async function workspace(db, user) {
+  const today = businessDate();
+  const results = await db.batch([
+    query(db, selectOrders + ' WHERE ' + scoped + ` AND (?<>'rider' OR o.rider_id=?)
+      AND (?<>'production' OR o.status<>'draft') ORDER BY o.due_at DESC, o.created_at DESC LIMIT 250`,
+    user.id, user.id, user.role, user.id, user.role),
+    query(db, `SELECT DISTINCT s.brand_id,s.branch_id,brands.name AS brand,branches.name AS branch
+      FROM staff_scopes s JOIN brands ON s.brand_id=brands.id JOIN branches ON s.branch_id=branches.id WHERE s.staff_id=? ORDER BY s.branch_id`, user.id),
+    query(db, `SELECT DISTINCT staff.id,staff.name,staff.role,s.brand_id,s.branch_id FROM staff
+      JOIN staff_scopes s ON s.staff_id=staff.id JOIN staff_scopes mine ON mine.staff_id=? AND mine.brand_id=s.brand_id AND mine.branch_id=s.branch_id
+      WHERE staff.active=1 AND staff.role IN ('production','rider') AND ?<>'rider' ORDER BY staff.name`, user.id, user.role),
+    query(db, `SELECT p.*, reporter.name AS reporter_name, verifier.name AS verifier_name FROM payment_events p
+      JOIN orders o ON p.order_id=o.id JOIN staff reporter ON reporter.id=p.reported_by
+      LEFT JOIN staff verifier ON verifier.id=p.verified_by WHERE ` + scoped + " AND (?<>'rider' OR o.rider_id=?)",
+    user.id, user.id, user.role, user.id),
+    query(db, 'SELECT alert_id FROM alert_acknowledgements WHERE staff_id=?', user.id)
+  ]);
+  const paymentsByOrder = Object.groupBy(results[3].results, payment => payment.order_id);
+  const acknowledged = new Set(results[4].results.map(row => row.alert_id));
+  const alerts = [];
+  const orders = results[0].results.map(order => {
+    order.state = JSON.parse(order.state);
+    const presented = presentOrder(order, user, paymentsByOrder[order.id] ?? []);
+    const add = (type, message) => {
+      const id = order.id + ':' + type + ':' + order.revision;
+      alerts.push({ id, type, message, orderId: order.id, number: order.number, acknowledged: acknowledged.has(id) });
+    };
+    if (packing(user) && order.status === 'ready') add('ready', 'Ready for Packing');
+    if (production(user) && order.state.needsAck) add('revision', 'Updated specifications require acknowledgement');
+    if (user.role !== 'rider' && !terminal.has(order.status) && order.status !== 'draft') {
+      if ((order.state.designOrder || order.state.bulkOrder) && order.due_at.slice(0, 10) === addBusinessDays(today, 2)) add('design', 'Design or bulk order due in two days');
+      if (Date.parse(order.due_at) < Date.now()) add('overdue', 'Order is past its due time');
+    }
+    if (packing(user) && ['failed', 'return_pending'].includes(order.status)) add('failed', 'Delivery needs follow-up');
+    if (user.role === 'admin' && presented.money.cashHeld > 0 && order.state.delivery &&
+        Date.now() - Date.parse(order.state.delivery.at) > 172_800_000) add('cash', 'Rider settlement is more than two days overdue');
+    return presented;
+  });
+  return { today, orders, scopes: results[1].results, staff: results[2].results, alerts };
+}
+export async function detail(db, user, id) {
+  const order = await findOrder(db, user, id);
+  ensure(user.role !== 'production' || order.status !== 'draft', 'Order not found.', 404);
+  const [payments, events, evidence] = await db.batch([
+    query(db, `SELECT p.*, reporter.name AS reporter_name, verifier.name AS verifier_name FROM payment_events p
+      JOIN staff reporter ON reporter.id=p.reported_by LEFT JOIN staff verifier ON verifier.id=p.verified_by WHERE p.order_id=? ORDER BY reported_at`, id),
+    query(db, 'SELECT id,actor_name,action,revision,note,at FROM audit_events WHERE order_id=? ORDER BY at DESC, rowid DESC', id),
+    query(db, 'SELECT id,kind,mime,created_at FROM evidence WHERE order_id=? ORDER BY created_at', id)
+  ]);
+  return presentOrder(order, user, payments.results, events.results, evidence.results);
+}
+function orderInput(data) {
+  ensure(['delivery', 'pickup', 'branch'].includes(data.type), 'Choose an order type.');
+  const dueDate = textField(data.dueDate, 10, true);
+  const dueTime = textField(data.dueTime, 5, true);
+  ensure(/^\d{4}-\d{2}-\d{2}$/.test(dueDate) && /^\d{2}:\d{2}$/.test(dueTime) &&
+    Number(dueTime.slice(0, 2)) < 24 && Number(dueTime.slice(3)) < 60, 'Choose a valid due date and time.');
+  const dueAt = dueDate + 'T' + dueTime + ':00+05:30';
+  ensure(Number.isFinite(Date.parse(dueAt)) && businessDate(new Date(dueAt)) === dueDate, 'Choose a valid due date.');
+  ensure(Array.isArray(data.lines) && data.lines.length >= 1 && data.lines.length <= 12, 'Add between 1 and 12 cake lines.');
+  const lines = data.lines.map(line => ({
+    id: crypto.randomUUID(), flavour: textField(line.flavour, 80, true), weight: textField(line.weight, 35, true),
+    quantity: integer(line.quantity, 1, 500, 'quantity'), shape: textField(line.shape, 80), design: textField(line.design, 300),
+    inscription: textField(line.inscription, 250), accessories: textField(line.accessories, 180), packaging: textField(line.packaging, 180),
+    price: integer(line.price, 0, 100_000_000, 'unit price'), ready: false
+  }));
+  const customer = textField(data.customer, 120, true);
+  const state = {
+    type: data.type, customer, recipient: textField(data.recipient, 120) || customer, contact: textField(data.contact, 40),
+    address: textField(data.address, 350, data.type === 'delivery'), landmark: textField(data.landmark, 250), instructions: textField(data.instructions, 350),
+    designOrder: data.designOrder === true, bulkOrder: data.bulkOrder === true, lines,
+    deliveryCharge: integer(data.deliveryCharge ?? 0, 0, 10_000_000, 'delivery charge'), discount: integer(data.discount ?? 0, 0, 50_000_000, 'discount'),
+    acceptedBy: '', needsAck: false, check: null, dispatch: null, delivery: null, production: {}
+  };
+  ensure(orderTotal(state) >= 0, 'The discount exceeds the order amount.');
+  return { state, dueAt };
+}
+function validId(value) {
+  return /^[a-zA-Z0-9_-]{8,80}$/.test(value ?? '');
+}
+function audit(db, id, orderId, user, action, revision, note, at) {
+  return query(db, 'INSERT INTO audit_events VALUES (?,?,?,?,?,?,?,?)', id, orderId, user.id, user.name, action, revision, note, at);
+}
+export async function createOrder(db, user, data) {
+  ensure(packing(user), 'Packing access is required.', 403);
+  ensure(validId(data.requestId), 'Invalid request ID.');
+  const previous = await query(db, 'SELECT actor_id,order_id,action FROM audit_events WHERE id=?', data.requestId).first();
+  if (previous) {
+    ensure(previous.actor_id === user.id && previous.action === 'create', 'This request ID was already used.', 409);
+    return detail(db, user, previous.order_id);
+  }
+  const { state, dueAt } = orderInput(data);
+  const brand = textField(data.brand, 30, true);
+  const branch = textField(data.branch, 30, true);
+  const booking = textField(data.bookingBranch, 30, true);
+  ensure(await staffScope(db, user.id, brand, branch) && await staffScope(db, user.id, brand, booking), 'This branch or brand is outside your scope.', 403);
+  const duplicate = await query(db, `SELECT number FROM orders WHERE brand_id=? AND booking_branch=?
+    AND substr(due_at,1,10)=? AND lower(json_extract(state,'$.customer'))=lower(?) LIMIT 1`,
+  brand, booking, dueAt.slice(0, 10), state.customer).first();
+  ensure(!duplicate || data.confirmDuplicate === true, 'Possible duplicate ' + (duplicate?.number ?? '') + '. Review it or confirm the duplicate warning.', 409);
+  const at = new Date().toISOString();
+  const id = crypto.randomUUID();
+  const number = 'AC-' + crypto.randomUUID().slice(0, 8).toUpperCase();
+  const statements = [
+    query(db, `INSERT INTO orders (id,number,brand_id,branch_id,booking_branch,status,state,due_at,created_by,created_at,updated_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?)`, id, number, brand, branch, booking, 'draft', JSON.stringify(state), dueAt, user.id, at, at),
+    audit(db, data.requestId, id, user, 'create', 1, duplicate ? 'Draft booked after confirming duplicate warning for ' + duplicate.number + '.' : 'Order draft booked.', at)
+  ];
+  const advance = integer(data.advance ?? 0, 0, orderTotal(state), 'advance');
+  if (advance) {
+    const event = crypto.randomUUID();
+    const method = textField(data.advanceMethod, 20, true);
+    ensure(paymentMethods.includes(method), 'Choose a valid advance payment method.');
+    const reference = method === 'cash' ? event : textField(data.advanceReference, 120, true);
+    statements.push(audit(db, event, id, user, 'receipt', 1, 'Advance reported. Verification pending.', at),
+      query(db, `INSERT INTO payment_events (id,order_id,kind,method,amount,reported_by,reference,reported_at) VALUES (?,?,?,?,?,?,?,?)`,
+      event, id, 'receipt', method, advance, user.id, reference, at));
+  }
+  await db.batch(statements);
+  return detail(db, user, id);
+}
+function assertAction(allowed, states, user, order) {
+  ensure(allowed(user), 'Your workspace cannot perform this action.', 403);
+  ensure(states.includes(order.status), 'This action does not match the current order status.', 409);
+}
+const onlyRider = rolesIn('rider');
+const staffPayment = rolesIn('admin', 'packing', 'rider');
+
+function prepareLine(state, id) {
+  const line = state.lines.find(item => item.id === id);
+  ensure(line, 'Choose an order line.');
+  return line;
+}
+function updateOrder(db, order, user, action, requestId, note, at, extras = []) {
+  const id = order.id;
+  return db.batch([
+    query(db, `UPDATE orders SET status=?,state=?,revision=?,rider_id=?,version=version+1,updated_at=?,
+      invoice_number=?,packing_number=?,due_at=? WHERE id=? AND version=?`,
+    order.status, JSON.stringify(order.state), order.revision, order.rider_id, at, order.invoice_number,
+    order.packing_number, order.due_at, id, order.version),
+    query(db, `INSERT INTO audit_events SELECT ?,?,?,?,?,?,?,? WHERE changes()=1`,
+      requestId, id, user.id, user.name, action, order.revision, note, at),
+    ...extras
+  ]);
+}
+export async function changeOrder(db, user, id, data) {
+  ensure(validId(data.requestId), 'Invalid request ID.');
+  const order = await findOrder(db, user, id);
+  const previous = await query(db, 'SELECT actor_id,order_id,action FROM audit_events WHERE id=?', data.requestId).first();
+  if (previous) {
+    ensure(previous.actor_id === user.id && previous.order_id === id && previous.action === data.action, 'This request ID was already used.', 409);
+    return detail(db, user, id);
+  }
+  ensure(data.version === order.version, 'Someone updated this order. Reopen it before continuing.', 409);
+  const at = new Date().toISOString();
+  const { state } = order;
+  const action = data.action;
+  let note = '';
+  const extras = [];
+  switch (action) {
+    case 'submit':
+      assertAction(packing, ['draft'], user, order);
+      order.status = 'submitted';
+      note = 'Submitted to Production.';
+      break;
+    case 'accept':
+      assertAction(production, ['submitted'], user, order);
+      order.status = 'preparing';
+      state.acceptedBy = user.name;
+      state.acceptedAt = at;
+      note = 'Production accepted the order.';
+      break;
+    case 'assign_maker': {
+      assertAction(production, ['preparing'], user, order);
+      ensure(!state.needsAck, 'Acknowledge the current revision first.', 409);
+      const line = prepareLine(state, data.lineId);
+      ensure(!line.ready, 'This line is already ready.', 409);
+      const maker = await staffMember(db, textField(data.staffId, 80, true), 'production', order);
+      if (line.assigneeId) {
+        const reason = textField(data.reason, 200, true);
+        note = line.flavour + ' reassigned from ' + line.assigneeName + ' to ' + maker.name + '. ' + reason;
+      } else {
+        line.originalAssigneeId = maker.id;
+        line.originalAssignee = maker.name;
+        note = line.flavour + ' assigned to ' + maker.name + '.';
+      }
+      line.assigneeId = maker.id;
+      line.assigneeName = maker.name;
+      break;
+    }
+    case 'line_ready': {
+      assertAction(production, ['preparing'], user, order);
+      ensure(user.role === 'production', 'The Production employee who made the cake must record it.', 403);
+      ensure(!state.needsAck, 'Acknowledge the current revision first.', 409);
+      const line = prepareLine(state, data.lineId);
+      ensure(!line.ready, 'This line is already ready.', 409);
+      ensure(line.assigneeId, 'Assign a Production employee before recording preparation.');
+      if (line.assigneeId !== user.id) note = ' Prepared by a different employee. ' + textField(data.reason, 200, true);
+      ensure(data.qc === true, 'Confirm the line’s quality check.');
+      line.batch = textField(data.batch, 90, true);
+      line.ingredients = textField(data.ingredients, 500, true);
+      line.makerId = user.id;
+      line.makerName = user.name;
+      line.ready = true;
+      line.qualityReleasedAt = at;
+      if (state.lines.every(item => item.ready)) order.status = 'ready';
+      note = line.flavour + ' released from batch ' + line.batch + '.' + note + (order.status === 'ready' ? ' All lines ready for Packing.' : '');
+      break;
+    }
+    case 'revise': {
+      assertAction(packing, ['draft', 'submitted', 'preparing', 'ready', 'hold', 'verified'], user, order);
+      const line = prepareLine(state, data.lineId);
+      const reason = textField(data.reason, 220, true);
+      const newInscription = textField(data.inscription, 250);
+      ensure(newInscription !== line.inscription, 'Change the inscription before saving a revision.');
+      note = 'Updated ' + line.flavour + ' inscription. Previous inscription: ' + (line.inscription || '(blank)') + '. ' + reason;
+      line.inscription = newInscription;
+      line.ready = false;
+      line.qualityReleasedAt = null;
+      order.revision++;
+      state.check = null;
+      if (state.acceptedBy) {
+        order.status = 'preparing';
+        state.needsAck = true;
+      }
+      break;
+    }
+    case 'ack_revision':
+      assertAction(production, ['preparing'], user, order);
+      ensure(state.needsAck, 'There is no revision to acknowledge.', 409);
+      state.needsAck = false;
+      note = 'Production acknowledged revision ' + order.revision + '.';
+      break;
+    case 'pack':
+      assertAction(packing, ['ready'], user, order);
+      ensure(data.checked === true && !state.needsAck && state.lines.every(line => line.ready), 'Confirm the cake, packaging and released batch checks.');
+      ensure(!state.check?.packerId, 'Packing checks are already recorded.', 409);
+      state.check = { packer: user.name, packerId: user.id, revision: order.revision, packedAt: at };
+      note = 'Cake and packaging checked against revision ' + order.revision + '.';
+      break;
+    case 'verify':
+      assertAction(packing, ['ready'], user, order);
+      ensure(data.checked === true && state.check?.revision === order.revision, 'Packing must check the current revision first.');
+      ensure(state.check.packerId !== user.id, 'Another authorised employee must verify packing.', 403);
+      Object.assign(state.check, { verifier: user.name, verifierId: user.id, at });
+      order.status = 'verified';
+      order.invoice_number ??= 'INV-' + order.number.slice(3);
+      order.packing_number ??= 'PK-' + order.number.slice(3);
+      note = 'Independent packing verification recorded. Documents available.';
+      break;
+    case 'hold':
+      assertAction(packing, ['ready'], user, order);
+      order.status = 'hold';
+      state.check = null;
+      note = textField(data.reason, 250, true);
+      break;
+    case 'release_hold': {
+      assertAction(production, ['hold'], user, order);
+      const line = prepareLine(state, data.lineId);
+      line.ready = false;
+      line.qualityReleasedAt = null;
+      order.status = 'preparing';
+      note = 'Returned to preparation for ' + line.flavour + '. ' + textField(data.reason, 250, true);
+      break;
+    }
+    case 'assign':
+    case 'reassign': {
+      assertAction(packing, action === 'assign' ? ['verified'] : ['assigned', 'failed'], user, order);
+      ensure(state.type === 'delivery' && state.check?.verifier, 'Only verified delivery orders can be assigned.');
+      const rider = await staffMember(db, textField(data.staffId, 80, true), 'rider', order);
+      ensure(rider.id !== order.rider_id, 'Choose a different rider.');
+      if (action === 'reassign') {
+        ensure(!state.dispatch?.pickedUpAt, 'Complete the recorded return before changing custody.', 409);
+        note = 'Reassigned from ' + (order.rider_name ?? 'previous rider') + ' to ' + rider.name + '. ' + textField(data.reason, 250, true);
+      } else {
+        note = 'Assigned to ' + rider.name + '.';
+      }
+      ensure(data.confirmed === true && data.checks === true, 'Confirm the customer details and vehicle/box checks.');
+      const receipts = await query(db, 'SELECT * FROM payment_events WHERE order_id=?', id).all();
+      state.dispatch = { assignedBy: user.name, assignedAt: at, confirmed: true,
+        vehicle: textField(data.vehicle, 100, true), checks: true, collectible: ledger(receipts.results, orderTotal(state)).due };
+      order.rider_id = rider.id;
+      order.status = 'assigned';
+      break;
+    }
+    case 'accept_pickup':
+      assertAction(onlyRider, ['assigned'], user, order);
+      state.dispatch.pickedUpAt = at;
+      state.dispatch.pickedUpBy = user.name;
+      order.status = 'picked_up';
+      note = 'Rider accepted custody from ' + state.dispatch.assignedBy + '.';
+      break;
+    case 'out':
+      assertAction(onlyRider, ['picked_up'], user, order);
+      order.status = 'out';
+      note = 'Rider started the delivery.';
+      break;
+    case 'arrive':
+      assertAction(onlyRider, ['out'], user, order);
+      order.status = 'arrived';
+      note = 'Rider arrived at the delivery address.';
+      break;
+    case 'deliver':
+    case 'counter': {
+      assertAction(action === 'deliver' ? onlyRider : packing, action === 'deliver' ? ['arrived'] : ['verified'], user, order);
+      ensure(action === 'deliver' || state.type !== 'delivery', 'A rider must record a delivery.', 403);
+      const receiver = textField(data.receiver, 120, true);
+      const method = data.evidenceId ? 'photo' : 'confirmation';
+      if (data.evidenceId) {
+        const evidence = await query(db, "SELECT id FROM evidence WHERE id=? AND order_id=? AND kind='delivery' AND uploaded_by=?",
+          data.evidenceId, id, user.id).first();
+        ensure(evidence, 'Upload a proof photo for this order.');
+      }
+      ensure(data.confirmed === true, 'Confirm handover to the receiver.');
+      state.delivery = { receiver, method, evidenceId: data.evidenceId || null, at };
+      order.status = 'delivered';
+      note = 'Handover confirmed by ' + user.name + '. Receiver: ' + receiver + '.';
+      break;
+    }
+    case 'fail':
+      assertAction(onlyRider, ['assigned', 'picked_up', 'out', 'arrived'], user, order);
+      order.status = 'failed';
+      note = textField(data.reason, 250, true);
+      break;
+    case 'return_pending':
+      assertAction(onlyRider, ['failed'], user, order);
+      ensure(state.dispatch?.pickedUpAt, 'There is no rider custody to return.');
+      order.status = 'return_pending';
+      note = 'Rider requested return handover. ' + textField(data.reason, 200, true);
+      break;
+    case 'return':
+      assertAction(packing, ['return_pending'], user, order);
+      ensure(data.checked === true, 'Confirm returned goods were inspected.');
+      order.status = 'returned';
+      note = 'Packing received and inspected the return. ' + textField(data.reason, 200, true);
+      break;
+    case 'complete':
+      assertAction(packing, ['delivered'], user, order);
+      order.status = 'completed';
+      note = 'Fulfilment completed independently of payment.';
+      break;
+    case 'receipt':
+    case 'handover':
+    case 'verify_payment':
+      await paymentAction(db, order, user, data, at, extras);
+      note = action === 'verify_payment' ? 'Independently verified payment entry.' :
+        action === 'handover' ? 'Cash handover reported. Verification pending.' : 'Customer payment reported. Verification pending.';
+      break;
+    default:
+      ensure(false, 'Unknown order action.', 404);
+  }
+  const results = await updateOrder(db, order, user, action, data.requestId, note, at, extras);
+  ensure(results[0].meta.changes === 1, 'Someone updated this order. Reopen it before continuing.', 409);
+  return detail(db, user, id);
+}
+
+async function paymentAction(db, order, user, data, at, extras) {
+  const { action, requestId } = data;
+  ensure(staffPayment(user), 'Your workspace cannot manage payment entries.', 403);
+  ensure(order.status !== 'returned' || action !== 'receipt', 'Returned orders require an authorised adjustment.', 409);
+  const all = (await query(db, 'SELECT * FROM payment_events WHERE order_id=?', order.id).all()).results;
+  if (action === 'verify_payment') {
+    ensure(packing(user), 'Verification requires Packing or Admin/Owner access.', 403);
+    const payment = all.find(item => item.id === data.paymentId);
+    ensure(payment && !payment.verified_at, 'This payment is no longer pending verification.', 409);
+    ensure(payment.reported_by !== user.id, 'Another authorised employee must verify this entry.', 403);
+    extras.push(query(db, 'UPDATE payment_events SET verified_by=?,verified_at=? WHERE id=? AND EXISTS (SELECT 1 FROM audit_events WHERE id=?)',
+      user.id, at, payment.id, requestId));
+    return;
+  }
+  const isHandover = action === 'handover';
+  const amount = integer(data.amount, 1, 1_000_000_000, 'payment amount');
+  const method = isHandover ? 'cash' : data.method;
+  ensure(paymentMethods.includes(method), 'Choose a payment method.');
+  let rider = null;
+  if (user.role === 'rider') {
+    ensure(['picked_up', 'out', 'arrived', 'delivered', 'completed', 'failed', 'return_pending', 'returned'].includes(order.status) && order.state.dispatch?.pickedUpAt,
+      'Accept custody before recording a collection.', 409);
+    rider = method === 'cash' ? user.id : null;
+  }
+  if (isHandover) {
+    ensure(user.role === 'rider', 'The collecting rider must report cash handover.', 403);
+    const money = ledger(all, orderTotal(order.state), user.id);
+    ensure(amount <= money.cashHeld - money.pendingSettlement, 'The handover exceeds your verified cash balance.');
+  } else {
+    const receipts = all.filter(item => item.kind === 'receipt');
+    if (data.advance === true) ensure(!rider && ['draft', 'submitted', 'preparing', 'ready', 'hold', 'verified'].includes(order.status),
+      'Advances are recorded before dispatch.', 409);
+    ensure(amount <= orderTotal(order.state) - receipts.reduce((sum, item) => sum + item.amount, 0), 'The payment exceeds the unreported balance.');
+  }
+  const reference = method === 'cash' ? (textField(data.reference, 120) || requestId) : textField(data.reference, 120, true);
+  const referenceUsed = method !== 'cash' && await query(db, 'SELECT id FROM payment_events WHERE kind=\'receipt\' AND method=? AND reference=?', method, reference).first();
+  ensure(!referenceUsed, 'This payment reference was already recorded.', 409);
+  extras.push(query(db, `INSERT INTO payment_events (id,order_id,kind,method,amount,reported_by,rider_id,reference,reported_at)
+    SELECT ?,?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM audit_events WHERE id=?)`,
+  requestId, order.id, action, method, amount, user.id, rider, reference, at, requestId));
+}

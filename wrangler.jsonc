@@ -1,0 +1,19 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "accadio-demo",
+  "main": "dist/server/index.js",
+  "compatibility_date": "2026-11-20",
+  "workers_dev": false,
+  "preview_urls": false,
+  "vars": { "DEMO_MODE": "1" },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "accadio-demo",
+      "database_id": "f638592c-699b-4e42-90f3-7302db64c390",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "accadio-demo-private" }],
+  "send_metrics": false
+}
