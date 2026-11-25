@@ -49,7 +49,8 @@ export function orderTotal(state) {
 export function ledger(payments, total, riderId = null) {
   const receipts = payments.filter(payment => payment.kind === 'receipt' && payment.verified_at);
   const pending = payments.filter(payment => payment.kind === 'receipt' && !payment.verified_at);
-  const verified = receipts.reduce((sum, payment) => sum + payment.amount, 0);
+  const refunds=payments.filter(p=>p.kind==='refund' && p.verified_at).reduce((n,p)=>n+p.amount,0);
+  const verified = receipts.reduce((sum, payment) => sum + payment.amount, 0)-refunds;
   const forRider = payment => payment.rider_id && (!riderId || payment.rider_id === riderId);
   const cashCollected = receipts.filter(payment => forRider(payment) && payment.method === 'cash').reduce((sum, payment) => sum + payment.amount, 0);
   const handedOver = payments.filter(payment => forRider(payment) && payment.kind === 'handover' && payment.verified_at).reduce((sum, payment) => sum + payment.amount, 0);

@@ -1,3 +1,6 @@
+import { listFunds } from './funds.js';
+import { drafts } from './drafts.js';
+import { shifts } from './shifts.js';
 import { addBusinessDays, businessDate, ensure, integer, ledger, orderTotal, query, rolesIn, textField } from './shared.js';
 
 const packing = rolesIn('packing', 'admin');
@@ -48,7 +51,7 @@ function presentOrder(order, user, payments, events = [], readyEvidence = []) {
     const { contact, recipient, address, landmark, instructions, dispatch, delivery, ...productionState } = state;
     const lines = state.lines.map(({ price, ...line }) => line);
     return { ...record, state: { ...productionState, lines, instructions }, payments: [], evidence: readyEvidence.filter(item => item.kind === 'design'),
-      events: events.filter(event => !['receipt', 'handover', 'verify_payment'].includes(event.action)) };
+      events: events.filter(event => !['receipt','handover','verify_payment','refund','allocate'].includes(event.action)) };
   }
   return result;
 }
@@ -63,7 +66,7 @@ export async function workspace(db, user) {
     query(db, `SELECT DISTINCT staff.id,staff.name,staff.role,s.brand_id,s.branch_id FROM staff
       JOIN staff_scopes s ON s.staff_id=staff.id JOIN staff_scopes mine ON mine.staff_id=? AND mine.brand_id=s.brand_id AND mine.branch_id=s.branch_id
       WHERE staff.active=1 AND staff.role IN ('production','rider') AND ?<>'rider' ORDER BY staff.name`, user.id, user.role),
-    query(db, `SELECT p.*, reporter.name AS reporter_name, verifier.name AS verifier_name FROM payment_events p
+    query(db, `SELECT p.*, reporter.name AS reporter_name, verifier.name AS verifier_name FROM customer_ledger p
       JOIN orders o ON p.order_id=o.id JOIN staff reporter ON reporter.id=p.reported_by
       LEFT JOIN staff verifier ON verifier.id=p.verified_by WHERE ` + scoped + " AND (?<>'rider' OR o.rider_id=?)",
     user.id, user.id, user.role, user.id),
@@ -90,13 +93,13 @@ export async function workspace(db, user) {
         Date.now() - Date.parse(order.state.delivery.at) > 172_800_000) add('cash', 'Rider settlement is more than two days overdue');
     return presented;
   });
-  return { today, orders, scopes: results[1].results, staff: results[2].results, alerts };
+  return { today, orders, funds:await listFunds(db,user), drafts:packing(user)?await drafts(db,user):[], shifts:await shifts(db,user), scopes: results[1].results, staff: results[2].results, alerts };
 }
 export async function detail(db, user, id) {
   const order = await findOrder(db, user, id);
   ensure(user.role !== 'production' || order.status !== 'draft', 'Order not found.', 404);
   const [payments, events, evidence] = await db.batch([
-    query(db, `SELECT p.*, reporter.name AS reporter_name, verifier.name AS verifier_name FROM payment_events p
+    query(db, `SELECT p.*, reporter.name AS reporter_name, verifier.name AS verifier_name FROM customer_ledger p
       JOIN staff reporter ON reporter.id=p.reported_by LEFT JOIN staff verifier ON verifier.id=p.verified_by WHERE p.order_id=? ORDER BY reported_at`, id),
     query(db, 'SELECT id,actor_name,action,revision,note,at FROM audit_events WHERE order_id=? ORDER BY at DESC, rowid DESC', id),
     query(db, 'SELECT id,kind,mime,created_at FROM evidence WHERE order_id=? ORDER BY created_at', id)
@@ -157,7 +160,9 @@ export async function createOrder(db, user, data) {
   const number = 'AC-' + crypto.randomUUID().slice(0, 8).toUpperCase();
   const statements = [
     query(db, `INSERT INTO orders (id,number,brand_id,branch_id,booking_branch,status,state,due_at,created_by,created_at,updated_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?)`, id, number, brand, branch, booking, 'draft', JSON.stringify(state), dueAt, user.id, at, at),
+      SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE (COALESCE((SELECT version FROM booking_drafts WHERE id=? AND actor=?),0)=?
+      AND NOT EXISTS(SELECT 1 FROM booking_drafts WHERE id=? AND actor<>?))`, id, number, brand, branch, booking, 'draft', JSON.stringify(state), dueAt, user.id, at, at,
+      data.requestId,user.id,data.draftVersion??0,data.requestId,user.id),
     audit(db, data.requestId, id, user, 'create', 1, duplicate ? 'Draft booked after confirming duplicate warning for ' + duplicate.number + '.' : 'Order draft booked.', at)
   ];
   const advance = integer(data.advance ?? 0, 0, orderTotal(state), 'advance');
@@ -170,7 +175,14 @@ export async function createOrder(db, user, data) {
       query(db, `INSERT INTO payment_events (id,order_id,kind,method,amount,reported_by,reference,reported_at) VALUES (?,?,?,?,?,?,?,?)`,
       event, id, 'receipt', method, advance, user.id, reference, at));
   }
-  await db.batch(statements);
+  statements.push(query(db,'DELETE FROM booking_drafts WHERE id=? AND actor=? AND version=?',data.requestId,user.id,data.draftVersion??0));
+  try { await db.batch(statements); }
+  catch(error) {
+    const retry=await query(db,"SELECT order_id FROM audit_events WHERE id=? AND actor_id=? AND action='create'",data.requestId,user.id).first();
+    if (retry) return detail(db,user,retry.order_id);
+    ensure(!/FOREIGN KEY/.test(error.message),'Draft changed. Reopen it before booking.',409);
+    throw error;
+  }
   return detail(db, user, id);
 }
 function assertAction(allowed, states, user, order) {
@@ -185,13 +197,14 @@ function prepareLine(state, id) {
   ensure(line, 'Choose an order line.');
   return line;
 }
-function updateOrder(db, order, user, action, requestId, note, at, extras = []) {
+function updateOrder(db, order, user, action, requestId, note, at, extras = [], shift = null) {
   const id = order.id;
   return db.batch([
     query(db, `UPDATE orders SET status=?,state=?,revision=?,rider_id=?,version=version+1,updated_at=?,
-      invoice_number=?,packing_number=?,due_at=? WHERE id=? AND version=?`,
+      invoice_number=?,packing_number=?,due_at=? WHERE id=? AND version=? AND
+      (? IS NULL OR EXISTS(SELECT 1 FROM rider_shifts s WHERE s.id=? AND s.version=? AND s.ended_at IS NULL))`,
     order.status, JSON.stringify(order.state), order.revision, order.rider_id, at, order.invoice_number,
-    order.packing_number, order.due_at, id, order.version),
+    order.packing_number, order.due_at, id, order.version,shift?.id??null,shift?.id??null,shift?.version??null),
     query(db, `INSERT INTO audit_events SELECT ?,?,?,?,?,?,?,? WHERE changes()=1`,
       requestId, id, user.id, user.name, action, order.revision, note, at),
     ...extras
@@ -209,7 +222,7 @@ export async function changeOrder(db, user, id, data) {
   const at = new Date().toISOString();
   const { state } = order;
   const action = data.action;
-  let note = '';
+  let note = '', shift=null;
   const extras = [];
   switch (action) {
     case 'submit':
@@ -330,7 +343,7 @@ export async function changeOrder(db, user, id, data) {
         note = 'Assigned to ' + rider.name + '.';
       }
       ensure(data.confirmed === true && data.checks === true, 'Confirm the customer details and vehicle/box checks.');
-      const receipts = await query(db, 'SELECT * FROM payment_events WHERE order_id=?', id).all();
+      const receipts = await query(db, 'SELECT * FROM customer_ledger WHERE order_id=?', id).all();
       state.dispatch = { assignedBy: user.name, assignedAt: at, confirmed: true,
         vehicle: textField(data.vehicle, 100, true), checks: true, collectible: ledger(receipts.results, orderTotal(state)).due };
       order.rider_id = rider.id;
@@ -339,6 +352,10 @@ export async function changeOrder(db, user, id, data) {
     }
     case 'accept_pickup':
       assertAction(onlyRider, ['assigned'], user, order);
+      shift=await query(db,`SELECT s.id,s.version,s.phone_id,s.vehicle_id,v.label AS vehicle FROM rider_shifts s
+        JOIN shift_assets v ON v.id=s.vehicle_id WHERE s.rider_id=? AND s.branch_id=? AND s.ended_at IS NULL`,user.id,order.branch_id).first();
+      ensure(shift,'Start a shift with the company phone and vehicle at this branch before pickup.',409);
+      Object.assign(state.dispatch,{shiftId:shift.id,phoneId:shift.phone_id,vehicleId:shift.vehicle_id,actualVehicle:shift.vehicle});
       state.dispatch.pickedUpAt = at;
       state.dispatch.pickedUpBy = user.name;
       order.status = 'picked_up';
@@ -393,6 +410,30 @@ export async function changeOrder(db, user, id, data) {
       order.status = 'completed';
       note = 'Fulfilment completed independently of payment.';
       break;
+    case 'allocate': {
+      ensure(user.role==='admin' && order.invoice_number,'An issued customer invoice and Admin access are required.',403);
+      const f=await query(db,'SELECT * FROM customer_funds WHERE id=? AND verified_at IS NOT NULL AND brand_id=? AND branch_id=?',
+        data.fundId,order.brand_id,order.booking_branch).first();
+      ensure(f && f.customer===state.customer,'Select a verified advance for this customer and billing branch.');
+      const p=(await query(db,'SELECT * FROM customer_ledger WHERE order_id=?',id).all()).results;
+      const m=ledger(p,orderTotal(state));
+      const amount=integer(data.amount,1,Math.min(f.available,m.due-m.pending),'allocation');
+      extras.push(query(db,`UPDATE customer_funds SET available=available-? WHERE id=? AND EXISTS(SELECT 1 FROM audit_events WHERE id=?)`,amount,f.id,data.requestId),
+        query(db,`INSERT INTO fund_allocations SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM audit_events WHERE id=?)`,data.requestId,f.id,id,amount,data.requestId));
+      note='Verified advance '+f.reference+' allocated to '+order.invoice_number+'.';break;
+    }
+    case 'refund': {
+      ensure(user.role==='admin' && order.invoice_number,'An issued customer invoice and Admin access are required.',403);
+      const source=await query(db,"SELECT * FROM customer_ledger WHERE order_id=? AND id=? AND kind='receipt' AND verified_at IS NOT NULL",id,data.paymentId).first();
+      ensure(source,'Choose a verified receipt.');
+      const used=await query(db,'SELECT coalesce(sum(amount),0) AS total FROM receipt_refunds WHERE source_id=?',source.id).first();
+      const amount=integer(data.amount,1,source.amount-used.total,'refund amount');
+      const reason=textField(data.reason,250,true),reference=textField(data.reference,120,true);
+      extras.push(query(db,`INSERT INTO receipt_refunds(id,order_id,source_id,method,reference,reason,amount,reported_by,reported_at)
+        SELECT ?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM audit_events WHERE id=?)`,
+      data.requestId,id,source.id,source.method,reference,reason,amount,user.id,at,data.requestId));
+      note='Company refund reported against '+source.reference+'. '+reason;break;
+    }
     case 'receipt':
     case 'handover':
     case 'verify_payment':
@@ -403,8 +444,8 @@ export async function changeOrder(db, user, id, data) {
     default:
       ensure(false, 'Unknown order action.', 404);
   }
-  const results = await updateOrder(db, order, user, action, data.requestId, note, at, extras);
-  ensure(results[0].meta.changes === 1, 'Someone updated this order. Reopen it before continuing.', 409);
+  const results = await updateOrder(db, order, user, action, data.requestId, note, at, extras,shift);
+  ensure(results[1].meta.changes === 1, 'Someone updated this order. Reopen it before continuing.', 409);
   return detail(db, user, id);
 }
 
@@ -412,13 +453,15 @@ async function paymentAction(db, order, user, data, at, extras) {
   const { action, requestId } = data;
   ensure(staffPayment(user), 'Your workspace cannot manage payment entries.', 403);
   ensure(order.status !== 'returned' || action !== 'receipt', 'Returned orders require an authorised adjustment.', 409);
-  const all = (await query(db, 'SELECT * FROM payment_events WHERE order_id=?', order.id).all()).results;
+  const all = (await query(db, 'SELECT * FROM customer_ledger WHERE order_id=?', order.id).all()).results;
   if (action === 'verify_payment') {
     ensure(packing(user), 'Verification requires Packing or Admin/Owner access.', 403);
     const payment = all.find(item => item.id === data.paymentId);
     ensure(payment && !payment.verified_at, 'This payment is no longer pending verification.', 409);
     ensure(payment.reported_by !== user.id, 'Another authorised employee must verify this entry.', 403);
-    extras.push(query(db, 'UPDATE payment_events SET verified_by=?,verified_at=? WHERE id=? AND EXISTS (SELECT 1 FROM audit_events WHERE id=?)',
+    const table=payment.kind==='refund'?'receipt_refunds':'payment_events';
+    if(payment.kind==='refund')ensure(user.role==='admin','Admin access is required to verify a refund.',403);
+    extras.push(query(db, 'UPDATE '+table+' SET verified_by=?,verified_at=? WHERE id=? AND EXISTS (SELECT 1 FROM audit_events WHERE id=?)',
       user.id, at, payment.id, requestId));
     return;
   }
@@ -440,7 +483,7 @@ async function paymentAction(db, order, user, data, at, extras) {
     const receipts = all.filter(item => item.kind === 'receipt');
     if (data.advance === true) ensure(!rider && ['draft', 'submitted', 'preparing', 'ready', 'hold', 'verified'].includes(order.status),
       'Advances are recorded before dispatch.', 409);
-    ensure(amount <= orderTotal(order.state) - receipts.reduce((sum, item) => sum + item.amount, 0), 'The payment exceeds the unreported balance.');
+    ensure(amount <= orderTotal(order.state) + all.filter(p=>p.kind==='refund'&&p.verified_at).reduce((n,p)=>n+p.amount,0) - receipts.reduce((sum, item) => sum + item.amount, 0), 'The payment exceeds the unreported balance.');
   }
   const reference = method === 'cash' ? (textField(data.reference, 120) || requestId) : textField(data.reference, 120, true);
   const referenceUsed = method !== 'cash' && await query(db, 'SELECT id FROM payment_events WHERE kind=\'receipt\' AND method=? AND reference=?', method, reference).first();

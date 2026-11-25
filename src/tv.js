@@ -111,19 +111,11 @@ export async function readTv(env, user) {
     SELECT 1 FROM staff_scopes s WHERE s.staff_id=? AND s.brand_id=o.brand_id AND s.branch_id=o.booking_branch
   ) AND EXISTS (SELECT 1 FROM staff_tv_modes t WHERE t.staff_id=? AND t.lock_id=?)`;
   const scopeArgs = [branch.id, user.id, user.id, user.id, user.tv_lock_id];
-  const [totals, next] = await db.batch([
-    query(db, `SELECT o.status, count(*) AS total FROM orders o WHERE ${scope}
-      AND substr(o.due_at,1,10)=? AND o.status IN ('preparing','ready','out','arrived','completed') GROUP BY o.status`,
-    ...scopeArgs, day),
-    query(db, `SELECT o.number AS reference,o.due_at AS dueAt,o.status FROM orders o WHERE ${scope}
-      AND substr(o.due_at,1,10)<=? AND o.status NOT IN ('draft','completed','delivered','returned')
-      ORDER BY o.due_at,o.number LIMIT 3`, ...scopeArgs, day)
-  ]);
-  const byStatus = Object.fromEntries(totals.results.map(({ status, total }) => [status, total]));
-  return output({
-    branch: branch.name, day, generatedAt,
-    counts: { preparing: byStatus.preparing ?? 0, ready: byStatus.ready ?? 0,
-      out: (byStatus.out ?? 0) + (byStatus.arrived ?? 0), completed: byStatus.completed ?? 0 },
-    urgent: next.results
-  });
+  const totals=await query(db,`SELECT o.status,count(*) AS total FROM orders o WHERE ${scope}
+    AND substr(o.due_at,1,10)=? AND o.status<>'draft' GROUP BY o.status`,...scopeArgs,day).all();
+  const counts=Object.fromEntries(totals.results.map(row=>[row.status,row.total]));
+  return output({branch:branch.name,day,generatedAt,counts:{
+    today:totals.results.reduce((sum,row)=>sum+row.total,0),preparing:counts.preparing??0,
+    ready:counts.ready??0,out:(counts.out??0)+(counts.arrived??0),completed:counts.completed??0
+  }});
 }

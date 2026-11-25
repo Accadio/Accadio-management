@@ -30,7 +30,7 @@ export function printOrder(order, kind, format, origin, guard = false) {
     ${invoice ? '' : '<dt>Revision</dt><dd>' + order.revision + '</dd><dt>Delivery instructions</dt><dd>' + safe(state.instructions || '—') + '</dd>'}
     </dl><table><thead><tr><th>Item</th><th>Qty</th><th>${invoice ? 'Amount' : 'Batch'}</th></tr></thead><tbody>${lines}</tbody></table>
     ${invoice ? `<dl><dt>Delivery</dt><dd>${money(state.deliveryCharge)}</dd><dt>Discount</dt><dd>${money(state.discount)}</dd>
-     <dt>Total</dt><dd>${money(order.money.total)}</dd><dt>Verified receipts</dt><dd>${money(order.money.verified)}</dd><dt>Balance due</dt><dd>${money(order.money.due)}</dd></dl>` :
+     <dt>Total</dt><dd>${money(order.money.total)}</dd><dt>Verified at issue</dt><dd>${money(order.money.verified)}</dd><dt>Balance at issue</dt><dd>${money(order.money.due)}</dd></dl>` :
     `<dl><dt>Booked by</dt><dd>${safe(order.creator_name)}</dd><dt>Prepared by</dt><dd>${safe(state.lines.map(line => line.makerName).filter(Boolean).join(', '))}</dd>
     <dt>Packed by</dt><dd>${safe(state.check.packer)}</dd><dt>Verified by</dt><dd>${safe(state.check.verifier)}</dd>
     <dt>Assigned rider</dt><dd>${safe(order.rider_name || '—')}</dd><dt>Custody accepted by</dt><dd>${safe(state.dispatch?.pickedUpBy || '—')}</dd></dl>`}

@@ -14,7 +14,7 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
   const db = await runtime.getD1Database('DB');
   for (const file of (await readdir('drizzle')).filter(file => file.endsWith('.sql')).sort()) {
     const schema = await readFile('drizzle/' + file, 'utf8');
-    const statements = schema.replace(/^--> statement-breakpoint$/gm, '').split(';').map(sql => sql.trim()).filter(Boolean);
+    const statements = schema.split(/^--> statement-breakpoint$/gm).map(sql => sql.trim()).filter(Boolean);
     await db.batch(statements.map(sql => db.prepare(sql)));
   }
   const cookies = {};
@@ -70,8 +70,8 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     assert.equal(new Set(['rider1','rider2','rider3'].map(login => users[login].id)).size, 3);
     assert.equal(users.owner.is_owner, 1);
     assert.equal(users.admin.is_owner, 0);
-    assert.equal(verify(await request('/api/fleet','owner')).configured, false);
-    for (const username of ['admin','packing','verify','production','rider1','rider2','rider3']) verify(await request('/api/fleet',username), 403);
+    verify(await request('/api/fleet','owner'),404);
+    for (const username of ['admin','packing','verify','production','rider1','rider2','rider3']) verify(await request('/api/fleet',username), 404);
     verify(await request('/api/fleet',''), 401);
     verify(await request('/api/workspace',''), 401);
     const rider = verify(await request('/api/workspace','rider1'));
@@ -82,6 +82,39 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     verify(await request('/api/orders','production',draft('Forbidden')), 403);
     verify(await request('/api/sign-in','',{username:'packing.demo',password:demoPassword},'application/json','https://unrelated.example'),403);
     verify(await request('/api/orders','packing',draft('Outside scope',{brand:'accadio',bookingBranch:'lavanya'})),403);
+  });
+  await t.test('F: rider shift allocation, concurrency, swaps, handover and scope',async()=>{
+    const post=(u,body)=>request('/api/shifts',u,body);
+    const start={action:'start',branchId:'central',phoneId:'demo-phone-1',vehicleId:'demo-vehicle-1',requestId:makeId()};
+    verify(await post('packing',start),403);
+    verify(await post('rider1',{...start,branchId:'unassigned'}),403);
+    const dup=await Promise.all([post('rider1',start),post('rider1',start)]);
+    for(const result of dup)verify(result);
+    verify(await post('rider1',{...start,requestId:makeId()}),409);
+    verify(await post('rider2',{...start,requestId:makeId()}),409);
+    verify(await post('rider2',{...start,vehicleId:'demo-vehicle-2',requestId:makeId()}),409);
+    verify(await post('rider2',{...start,phoneId:'demo-phone-2',requestId:makeId()}),409);
+    const state=async u=>verify(await request('/api/workspace',u)).shifts;
+    assert.equal((await state('rider1')).records[0].phone,'Demo phone 1');
+    assert.equal((await state('rider2')).records.length,0);
+    assert.equal((await state('packing')).available[0].rider_id,'rider-1');
+    assert.equal((await state('admin')).records[0].id,start.requestId);
+    const fields={branchId:'central',shiftId:start.requestId,version:1};
+    verify(await post('rider1',{...fields,action:'swap',phoneId:start.phoneId,vehicleId:'demo-vehicle-2',reason:'Workshop',requestId:makeId()}));
+    const open=await state('rider1');
+    assert.equal(open.records[0].vehicle,'Demo vehicle 2');
+    assert.ok(open.cash.some(x=>x.held>=15000));
+    const close={...fields,action:'end',requestId:makeId(),version:2};
+    verify(await post('rider1',close),409);
+    verify(await post('rider1',{...close,reason:'Packing will arrange remaining deliveries.'}));
+    const ended=await state('rider1');
+    assert.ok(ended.records[0].ended_at);assert.deepEqual(ended.cash,open.cash);
+    assert.ok(ended.assets.every(a=>!a.busy));
+    const asset={action:'add',kind:'phone',label:'Fictional spare',branchId:'central',requestId:makeId()};
+    verify(await post('admin',asset));verify(await post('rider1',asset),403);
+    verify(await post('owner',{...asset,action:'retire',assetId:asset.requestId,requestId:makeId()}));
+    assert.equal((await state('rider1')).assets.some(a=>a.id===asset.requestId),false);
+    for(const path of ['/api/fleet','/api/location','/api/tracking'])verify(await request(path,'rider1',{latitude:0,longitude:0}),404);
   });
   await t.test('B: concurrent acceptance, line-level preparation, reminder and revision gate', async () => {
     const original = draft('Fictional two-line customer');
@@ -124,7 +157,8 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     assert.equal(order.revision,2);
     assert.equal(order.state.needsAck,true);
     verify(await action('packing',verifiedRevision,'assign',{staffId:'rider-1',confirmed:true,checks:true,vehicle:'Fictional inspection'}),409);
-    verify(await request('/print/' + order.id + '/invoice','packing'),409);
+    assert.ok(verify(await request('/print/' + order.id + '/invoice','packing')).includes(order.invoice_number));
+    verify(await request('/print/' + order.id + '/packing','packing'),409);
     order = await act('production',order,'ack_revision');
     order = await prep(order,order.state.lines[0]);
     order = await act('packing',order,'pack',{checked:true});
@@ -144,6 +178,8 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     verify(await action('rider2',order,'accept_pickup'),404);
     verify(await action('packing',order,'accept_pickup'),403);
     const requestId = makeId();
+    verify(await action('rider1',order,'accept_pickup'),409);
+    verify(await request('/api/shifts','rider1',{action:'start',branchId:'central',phoneId:'demo-phone-1',vehicleId:'demo-vehicle-1',requestId:makeId()}));
     const pickup = await act('rider1',order,'accept_pickup',{requestId});
     verify(await action('rider1',order,'accept_pickup',{requestId}));
     assert.equal((await read('packing',order.id)).events.filter(event => event.action === 'accept_pickup').length,1);
@@ -250,6 +286,64 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     assert.equal(released.lots.find(row => row.id === lot.id).reserved,0);
     assert.equal(released.reservations.some(row => row.lot_id === lot.id),false);
   });
+  await t.test('I: incomplete booking, scoped invoice, receipt and settlement drilldown, report and downloads', async()=>{
+    const id=makeId();
+    const d={id,version:0,body:{brand:'accadio',branch:'central',bookingBranch:'central',customer:'Unfinished',fields:[{name:'customer',value:'Unfinished'}],lines:1}};
+    verify(await request('/api/drafts','packing',d));
+    verify(await request('/api/drafts/'+id,'verify'),404);
+    verify(await request('/api/drafts','packing',d),409);
+    const saved=verify(await request('/api/orders','packing',draft('Saved pickup',{type:'pickup',requestId:id,draftVersion:1})),201);
+    verify(await request('/api/drafts/'+id,'packing'),404);
+    assert.equal(verify(await request('/api/orders','packing',draft('Saved pickup',{type:'pickup',requestId:id,draftVersion:1})),201).id,saved.id);
+    const url='/api/invoices/demo-1044';
+    const invoice=verify(await request(url,'packing'));
+    assert.equal(invoice.entries.length,3);assert.equal(invoice.current.due,0);
+    assert.equal(invoice.document.invoice_number,'INV-1044');
+    verify(await request(url,'rider2'),404);verify(await request(url,'production'),403);
+    assert.equal(verify(await request(url,'rider1')).entries.length,2);
+    const report=verify(await request('/api/invoice-report?method=upi&ref=INV-1044','admin'));
+    assert.equal(report.rows.length,1);assert.equal(report.totals.total,100000);
+    assert.equal(verify(await request('/api/invoice-report?branch=lavanya','admin')).rows.length,0);
+    verify(await request('/api/invoice-report','rider1'),403);
+    for(const [path,signature] of [[url+'.pdf','%PDF'],['/api/invoice-report?format=xlsx','PK'],['/api/invoice-report?format=pdf','%PDF']]){
+      const response=await runtime.dispatchFetch('http://localhost'+path,{headers:{cookie:cookies.packing}});
+      assert.equal(response.status,200);assert.ok(response.headers.get('content-disposition').startsWith('attachment;'));
+      assert.ok(Buffer.from(await response.arrayBuffer()).subarray(0,4).toString().startsWith(signature));
+    }
+    await db.prepare("DELETE FROM staff_scopes WHERE staff_id='packing-review' AND brand_id='accadio'").run();
+    verify(await request(url,'verify'),404);verify(await request('/print/demo-1044/invoice','verify'),404);
+    assert.ok(!verify(await request('/api/invoice-report','verify')).rows.some(r=>r.number==='INV-1044'));
+  });
+  await t.test('Invoice reconciliation: a verified advance covers two invoices, refund reopens due and preserves issued copies', async()=>{
+    const customer='Fictional allocation account';
+    const seed=await db.prepare("SELECT * FROM orders WHERE id='demo-1045'").first();
+    for(const suffix of ['first','second']){
+      const local=JSON.parse(seed.state);local.customer=customer;
+      await db.prepare(`INSERT INTO orders(id,number,brand_id,branch_id,booking_branch,status,state,due_at,created_by,created_at,updated_at,invoice_number)
+        VALUES(?,?,'accadio','central','central','completed',?,?,'packer',?,?,?)`).bind('alloc-'+suffix,'FO-'+suffix,JSON.stringify(local),seed.due_at,seed.created_at,seed.updated_at,'INV-ALLOC-'+suffix).run();
+    }
+    const f={action:'report',id:makeId(),brand:'accadio',branch:'central',customer,amount:150000,method:'bank',reference:'FICTIONAL-BANK-TRANSFER'};
+    verify(await request('/api/customer-funds','admin',f));verify(await request('/api/customer-funds','admin',f));
+    verify(await request('/api/customer-funds','admin',{action:'verify',id:f.id}),403);
+    verify(await request('/api/customer-funds','owner',{action:'verify',id:f.id}));
+    const first=await read('admin','alloc-first'),second=await read('admin','alloc-second');
+    const race=await Promise.all([action('admin',first,'allocate',{fundId:f.id,amount:100000}),action('admin',second,'allocate',{fundId:f.id,amount:100000})]);
+    assert.equal(race.filter(r=>r.status===200).length,1);
+    const remaining=race[0].status===200?second:first;
+    const after=await act('admin',remaining,'allocate',{fundId:f.id,amount:50000});
+    assert.equal(after.money.due,50000);
+    const before=verify(await request('/api/invoices/'+remaining.id,'admin')).document;
+    const refund=await act('admin',after,'refund',{amount:10000,paymentId:after.payments[0].id,reference:'FICTIONAL-REFUND',reason:'Customer correction'});
+    const entry=refund.payments.find(p=>p.kind==='refund');
+    assert.equal(refund.money.due,50000);
+    verify(await action('admin',refund,'verify_payment',{paymentId:entry.id}),403);
+    await act('owner',refund,'verify_payment',{paymentId:entry.id});
+    const invoice=verify(await request('/api/invoices/'+remaining.id,'owner'));
+    assert.deepEqual(invoice.document,before);assert.equal(invoice.current.due,60000);
+    const report=verify(await request('/api/invoice-report?ref=INV-ALLOC','owner'));
+    assert.equal(report.totals.paid,140000);assert.equal(report.totals.due,60000);
+    assert.equal((verify(await request('/api/workspace','admin')).funds.find(v=>v.id===f.id)).available,0);
+  });
   await t.test('H: TV branch scope, display allowlist, concurrent sessions and authenticated return', async () => {
     const draftId = makeId();
     const form = { form:'new-form', fields:[{ name:'customer', value:'Private unsaved booking' }] };
@@ -276,18 +370,17 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     cookies.recoveredOwner = restricted.headers.get('set-cookie').split(';')[0];
     verify(await request('/api/workspace','recoveredOwner'),423);
     const board = verify(await request('/api/tv?branchId=lavanya','owner'));
-    assert.deepEqual(Object.keys(board).sort(),['branch','counts','day','generatedAt','urgent']);
+    assert.deepEqual(Object.keys(board).sort(),['branch','counts','day','generatedAt']);
     assert.equal(board.branch,'ACCADIO Central Kitchen');
     assert.equal(board.day,businessDate());
-    assert.ok(board.urgent.length && board.urgent.length <= 3);
-    for (const item of board.urgent) assert.deepEqual(Object.keys(item).sort(),['dueAt','reference','status']);
+    assert.ok(board.counts.today >= board.counts.completed);
     assert.ok(!JSON.stringify(board).includes('Demo') && !JSON.stringify(board).includes('money'));
-    assert.deepEqual(Object.keys(board.counts).sort(),['completed','out','preparing','ready']);
+    assert.deepEqual(Object.keys(board.counts).sort(),['completed','out','preparing','ready','today']);
     assert.ok(board.counts.completed >= 2);
     const originalDue = (await db.prepare('SELECT due_at FROM orders WHERE id=?').bind('demo-1047').first()).due_at;
     await db.prepare("UPDATE orders SET due_at=? WHERE id='demo-1047'").bind('2000-01-01T16:00:00+05:30').run();
     const carryover = verify(await request('/api/tv','oldOwner'));
-    assert.equal(carryover.urgent[0].reference,'AC-1047');
+    assert.equal(carryover.counts.today,board.counts.today-1);
     assert.equal(carryover.counts.ready,board.counts.ready - 1);
     await db.prepare("UPDATE orders SET due_at=? WHERE id='demo-1047'").bind(originalDue).run();
 
@@ -316,12 +409,12 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     verify(await request('/api/tv/draft/restore','admin',{draftId:photoId}),423);
     const empty = verify(await request('/api/tv','admin'));
     assert.equal(empty.branch,'Lavanya Demo Counter');
-    assert.deepEqual(empty.counts,{preparing:0,ready:0,out:0,completed:0});
-    assert.deepEqual(empty.urgent,[]);
+    assert.deepEqual(empty.counts,{today:0,preparing:0,ready:0,out:0,completed:0});
+    assert.equal('urgent' in empty,false);
     const adminUnlock = await request('/api/tv/unlock','admin',{username:'admin.demo',password:demoPassword});
     assert.equal(verify(adminUnlock).is_owner,0);
     cookies.admin = adminUnlock.headers.get('set-cookie').split(';')[0];
-    verify(await request('/api/fleet','admin'),403);
+    verify(await request('/api/fleet','admin'),404);
     const attachment = verify(await request('/api/tv/draft/restore','admin',{draftId:photoId}));
     assert.deepEqual(attachment.draft,{form:'upload-form'});
     assert.equal(attachment.photo.name,'private-photo.png');

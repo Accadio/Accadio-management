@@ -1,11 +1,11 @@
 const dayFormat = new Intl.DateTimeFormat('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Kolkata' });
 const timeFormat = new Intl.DateTimeFormat('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' });
-const shortDate = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' });
 const metrics = [
+  ['today', 'Today’s Orders', 'board'],
   ['preparing', 'In Preparation', 'cake'],
   ['ready', 'Ready to Pack', 'box'],
   ['out', 'Out for Delivery', 'truck'],
-  ['completed', 'Completed', 'check']
+
 ];
 const idleKey = 'accadio-tv-preferences';
 
@@ -56,8 +56,7 @@ export function createTv({ app, api, brand, close, escape, icon, statusNames, on
           <div class="tv-clock"><time id="tv-time"></time><span id="tv-today"></span></div></header>
         <section class="tv-metrics" aria-label="Order counts">${metrics.map(([key,label,symbol]) =>
           `<article class="tv-metric tv-metric-${key}"><span class="tv-metric-symbol">${icon(symbol)}</span><h2>${label}</h2><strong id="tv-count-${key}">—</strong></article>`).join('')}</section>
-        <section class="tv-next" aria-labelledby="tv-next-title"><div class="tv-next-head"><h2 id="tv-next-title">Urgent orders</h2><span>Due today and overdue</span></div>
-          <div id="tv-orders"><p class="tv-empty">Loading orders…</p></div></section>
+        <div id="tv-orders" class="tv-summary" role="status"></div>
         <footer class="tv-footer"><div class="tv-health" aria-live="polite"><strong id="tv-connection">Connecting</strong><span id="tv-last">Awaiting first refresh</span></div>
           <span id="tv-display-feedback" role="status"></span><div class="line-actions">
             <button id="tv-fullscreen" type="button" class="btn secondary" data-tv="fullscreen">Fullscreen</button>
@@ -85,7 +84,7 @@ export function createTv({ app, api, brand, close, escape, icon, statusNames, on
     app.querySelector('#tv-last').textContent = 'Last refresh ' + new Intl.DateTimeFormat('en-IN', {
       hour: 'numeric', minute: '2-digit', second: '2-digit', timeZone: 'Asia/Kolkata'
     }).format(new Date(next.generatedAt)) + ' IST';
-    app.querySelector('#tv-scope').textContent = next.branch + ' · ' + dayFormat.format(new Date(next.day + 'T12:00:00+05:30'));
+    app.querySelector('#tv-scope').textContent = next.branch;
     for (const [key] of metrics) {
       const value = app.querySelector('#tv-count-' + key);
       if (value.textContent !== String(next.counts[key])) {
@@ -95,13 +94,8 @@ export function createTv({ app, api, brand, close, escape, icon, statusNames, on
           value.animate([{opacity:.5, transform:'translateY(4px)'},{opacity:1, transform:'translateY(0)'}],{duration:220,easing:'ease-out'});
       }
     }
-    if (JSON.stringify(next.urgent) !== JSON.stringify(latest?.urgent)) {
-      app.querySelector('#tv-orders').innerHTML = next.urgent.length
-        ? `<table class="tv-table"><thead><tr><th>Order</th><th>Due (IST)</th><th>Status</th></tr></thead><tbody>${next.urgent.map(row => `<tr><td>${escape(row.reference)}</td>
-          <td>${row.dueAt.slice(0,10) === next.day ? '' : shortDate.format(new Date(row.dueAt)) + ' · '}${timeFormat.format(new Date(row.dueAt))}</td>
-          <td><span class="status status-${escape(row.status)}">${statusNames[row.status] ?? 'Open'}</span></td></tr>`).join('')}</tbody></table>`
-        : '<p class="tv-empty">No pending orders.</p>';
-    }
+    const empty=next.counts.today===next.counts.completed;
+    app.querySelector('#tv-orders').textContent=empty?'All caught up':next.counts.completed?next.counts.completed+' completed today':'';
     latest = next;
   }
   async function refresh() {

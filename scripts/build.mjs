@@ -12,7 +12,7 @@ await build({
   format: 'esm',
   platform: 'browser',
   target: 'es2022',
-  loader: { '.html': 'text', '.css': 'text' },
+  loader: { '.ttf': 'binary', '.html': 'text', '.css': 'text' },
   plugins: [{
     name: 'embed-browser-script',
     setup(builder) {

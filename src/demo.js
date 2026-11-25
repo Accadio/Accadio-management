@@ -25,7 +25,7 @@ const scenarios = [
   ['1041', 'Mira Demo', 'Mango Mousse', 'delivery', 'submitted', '15:00', 'accadio', null, 180000]
 ];
 export async function prepareDemo(db, passwordHash) {
-  if (await query(db, 'SELECT id FROM demo_ready WHERE id=1').first()) return;
+  if (await query(db, 'SELECT id FROM demo_ready WHERE id=1').first()) return demoShiftAssets(db);
   const now = new Date().toISOString();
   const today = businessDate();
   const inserts = [
@@ -82,4 +82,12 @@ export async function prepareDemo(db, passwordHash) {
   }
   inserts.push(query(db, 'INSERT OR IGNORE INTO demo_ready VALUES (1)'));
   await db.batch(inserts);
+  await demoShiftAssets(db);
+}
+
+async function demoShiftAssets(db) {
+  const assets = ['phone','vehicle'].flatMap(kind => [1,2,3].map(n => query(db,
+    'INSERT OR IGNORE INTO shift_assets(id,branch_id,kind,label) VALUES (?,?,?,?)',
+    'demo-'+kind+'-'+n,'central',kind,'Demo '+kind+' '+n)));
+  await db.batch(assets);
 }

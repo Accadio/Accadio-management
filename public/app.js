@@ -46,10 +46,10 @@ const status = order => '<span class="status status-' + order.status + '">' + st
 const payStatus = order => '<span class="status status-' + (order.money.due ? 'due">Pending Payment' : 'paid">Paid') + '</span>';
 const initials = str => str.split(' ').slice(0, 2).map(part => part[0]).join('');
 const menu = {
-  admin: [['home','home','Overview'],['orders','board','Orders'],['stock','box','Ready Stock'],['delivery','truck','Delivery'],['cash','money','Receivables & Cash'],['reports','chart','Reports & Analytics'],['alerts','bell','Alerts'],['tv','tv','TV Mode'],['settings','gear','Business Settings']],
-  packing: [['home','home','Packing Home'],['orders','board','Order Queue'],['dispatch','truck','Dispatch'],['stock','box','Ready Stock'],['reports','chart','Packing Reports'],['alerts','bell','Alerts']],
+  admin: [['home','home','Overview'],['orders','board','Orders'],['stock','box','Ready Stock'],['delivery','truck','Delivery'],['shift','clock','Rider shifts'],['invoices','board','Invoice report'],['cash','money','Receivables & Cash'],['reports','chart','Reports & Analytics'],['alerts','bell','Alerts'],['tv','tv','TV Mode'],['settings','gear','Business Settings']],
+  packing: [['home','home','Packing Home'],['orders','board','Order Queue'],['dispatch','truck','Dispatch'],['stock','box','Ready Stock'],['invoices','board','Invoice report'],['reports','chart','Packing Reports'],['alerts','bell','Alerts']],
   production: [['home','home','Production Home'],['orders','calendar','Production Sheet'],['branch','box','Branch Orders'],['stock','box','Ready Stock'],['reports','chart','Production Reports'],['alerts','bell','Alerts']],
-  rider: [['home','home','Rider Home'],['delivery','truck','My Deliveries'],['shift','pin','Shift & GPS'],['cash','money','Cash Settlements'],['reports','chart','Reports & Analytics'],['alerts','bell','Alerts']]
+  rider: [['home','home','Rider Home'],['delivery','truck','My Deliveries'],['shift','clock','My Shift'],['cash','money','Cash Settlements'],['reports','chart','Reports & Analytics'],['alerts','bell','Alerts']]
 };
 const roleIcon = { admin: 'chart', packing: 'box', production: 'cake', rider: 'truck' };
 const alertIcon = { ready: 'check', overdue: 'clock', design: 'calendar', revision: 'board', failed: 'alert', cash: 'money' };
@@ -79,7 +79,7 @@ const orderLink = order => `<button class="order-link" type="button" data-order=
 const text = (label, name, attrs = '') => `<label>${label}<input name="${name}" ${attrs}></label>`;
 const area = (label, name, attrs = '') => `<label class="wide">${label}<textarea name="${name}" ${attrs}></textarea></label>`;
 const check = (label, name, attrs = '') => `<label class="check wide"><input type="checkbox" name="${name}" ${attrs}>${label}</label>`;
-const select = (label, name, options, chosen = '') => `<label>${label}<select name="${name}">${options.map(([value, title]) => `<option value="${esc(value)}"${value === chosen ? ' selected' : ''}>${esc(title)}</option>`).join('')}</select></label>`;
+const select = (label, name, options, chosen = '') => `<label>${label}<select aria-label="${esc(label)}" name="${name}">${options.map(([value, title]) => `<option value="${esc(value)}"${value === chosen ? ' selected' : ''}>${esc(title)}</option>`).join('')}</select></label>`;
 const empty = message => `<p class="empty">${message}</p>`;
 const listPart = (heading, rows, options = {}) => `<section class="panel"><div class="panel-head"><div><h2>${heading}</h2>${options.sub ? '<p>' + options.sub + '</p>' : ''}</div>${options.extra ?? ''}</div>${options.filters ?? ''}${orderTable(rows, options)}</section>`;
 const alertNav = () => button('View alerts', 'nav:alerts', 'ghost');
@@ -177,6 +177,7 @@ function render({ preserve = false, slide = false } = {}) {
           <select id="branch-filter" aria-label="Filter by fulfilment branch"><option value="">All branches</option>${branches.map(item => `<option value="${esc(item.branch_id)}"${selectedBranch === item.branch_id ? ' selected' : ''}>${esc(item.branch)}</option>`).join('')}</select>
         </div>` : ''}
       </div>${view()}
+      ${canPack() && ['home','orders'].includes(current) && context.drafts?.length ? '<section class="panel"><div class="panel-head"><h2>My unfinished bookings</h2></div><div class="panel-body line-actions">'+context.drafts.map(d=>button(esc(d.customer||'Untitled booking'),'resume-booking:'+esc(d.id))).join('')+'</div></section>':''}
     </main></div></div>`;
   if (saved) restoreView(saved);
   const indicator = app.querySelector('.nav.active .nav-indicator');
@@ -209,11 +210,7 @@ function home() {
   const alertPanel = `<section class="panel"><div class="panel-head"><div><h2>Needs attention</h2><p>Open workflow alerts</p></div>${alertNav()}</div><div class="panel-body">${alertsList(visibleAlerts().slice(0, 4), false)}</div></section>`;
   if (user.role === 'rider') {
     const todo = orders.filter(order => ['assigned','picked_up','out','arrived','failed','return_pending'].includes(order.status));
-    return hero('Delivery Rider', 'My route today', 'Review pickups, deliveries and cash handovers assigned to you.', button('My deliveries', 'nav:delivery', 'light', 'truck')) +
-      `<div class="metrics">${count('box','Awaiting pickup',todo.filter(order => order.status === 'assigned'),'Accept custody from Packing','nav:delivery')}
-      ${count('truck','On the road',todo.filter(order => ['picked_up','out','arrived'].includes(order.status)),'Deliveries in progress','nav:delivery')}
-      ${count('check','Delivered today',today.filter(order => ['completed','delivered'].includes(order.status)),'Confirmed handovers','nav:reports')}
-      ${metric('money','Cash held',money(orders.reduce((sum,order) => sum + order.money.cashHeld,0)),'Verified collections less handovers','nav:cash')}</div>
+    return shiftView() + `
       <div class="page-title"><h2>My active deliveries</h2></div>${riderCards(todo)}`;
   }
   if (user.role === 'production') {
@@ -235,7 +232,8 @@ function home() {
       ${count('check','Completed',today.filter(order => order.status === 'completed'),'Operationally closed','filter:completed')}</div>
       <div class="dashboard-grid"><div class="stack">${readyPanel}${listPart('Packing queue', active.filter(order => order.status !== 'ready').sort((a,b) => a.due_at.localeCompare(b.due_at)), { extra: button('Open queue','nav:orders','ghost') })}</div><div class="stack">${alertPanel}${studio}</div></div>`;
   }
-  return hero('Admin / Owner', 'Operations overview', 'See what’s due, what’s moving and which balances need follow-up.', button('New order','new','light','plus')) +
+  const deadline=active.slice().sort((a,b)=>a.due_at.localeCompare(b.due_at))[0];
+  return hero('Admin / Owner','Operations overview',deadline?'Next open order · '+esc(deadline.number)+' · '+fmtTime(deadline.due_at)+' IST':'No open orders due today.',button('Open TV Mode','nav:tv','light','tv')) +
     `<div class="metrics">${count('board','Today’s orders',today,'Due across the selected branches','nav:orders')}
     ${count('cake','In preparation',preparing,'Accepted by Production','filter:preparing')}
     ${count('truck','In delivery',assigned,'Assigned to riders','nav:delivery')}
@@ -248,7 +246,7 @@ function orderTable(orders, options = {}) {
   if (!orders.length) return empty(options.empty ?? 'No orders match this view.');
   const prod = options.production;
   return `<div class="table-scroll"><table><thead><tr><th>Order</th><th>${prod ? 'Cake lines' : 'Customer / brand'}</th><th>Due</th><th>Status</th><th>${prod ? 'Maker' : 'Balance'}</th></tr></thead>
-    <tbody>${orders.map(order => `<tr data-order-row="${esc(order.id)}"><td>${orderLink(order)}<span class="row-secondary">${types[order.state.type]}</span></td>
+    <tbody>${orders.map(order => `<tr data-order-row="${esc(order.id)}"><td>${orderLink(order)}${invoiceLink(order)}<span class="row-secondary">${types[order.state.type]}</span></td>
     <td>${esc(prod ? order.state.lines.map(line => line.flavour + ' · ' + line.weight + ' × ' + line.quantity).join(', ') : order.state.customer ?? order.state.recipient)}
     <span class="row-secondary">${esc(prod ? order.branch_name : order.brand_name)}</span></td><td>${fmtTime(order.due_at)}${order.due_at.startsWith(context.today) ? '' : '<span class="row-secondary">' + esc(order.due_at.slice(0,10)) + '</span>'}</td>
     <td>${status(order)}</td><td>${prod ? esc(order.state.lines.map(line => line.makerName || line.assigneeName).filter(Boolean).join(', ') || 'Unassigned') :
@@ -266,7 +264,7 @@ function riderCards(orders) {
     <div class="delivery-meta"><strong>${esc(order.number)}</strong>${status(order)}</div><h2>${esc(order.state.recipient)}</h2>
     <p>${esc(order.state.address || 'Counter pickup')}${order.state.landmark ? ' · ' + esc(order.state.landmark) : ''}</p>
     <div class="delivery-meta"><span>Due ${fmtTime(order.due_at)}</span><strong>${money(order.money.due)} due</strong></div>
-    ${button(order.status === 'assigned' ? 'Review pickup' : 'Open delivery','order:' + esc(order.id),'primary','truck')}
+    ${invoiceLink(order)}${button(order.status === 'assigned' ? 'Review pickup' : 'Open delivery','order:' + esc(order.id),'primary','truck')}
     </section>`).join('')}</div>`;
 }
 function headings(title, description) {
@@ -308,14 +306,13 @@ function view() {
   if (current === 'delivery') {
     if (user.role === 'rider') return headings('My Deliveries', 'Only your assigned deliveries appear here.') + riderCards(orders);
     return headings('Delivery', 'Review assignments and delivery progress.') +
-      (user.is_owner ? `<div class="setup"><h2>Live Rider Tracking</h2><p>Setup required for Google Maps and approved Android devices.</p><div>${button('Open tracking status','fleet','secondary','pin')}</div></div><br>` : '') +
       listPart('Delivery orders', orders.filter(order => order.state.type === 'delivery'));
   }
   if (current === 'cash') {
     const cashOrders = orders.filter(order => order.money.cashCollected || order.money.pendingSettlement || order.money.pending ||
       ['delivered','completed'].includes(order.status) && order.money.due);
     const mine = user.role === 'rider';
-    return headings(mine ? 'Cash Settlements' : 'Receivables & Cash', 'Verified receipts reduce customer balances. Verified handovers reduce rider cash held.') +
+    return (user.role==='admin'?fundsPanel():'') + headings(mine ? 'Cash Settlements' : 'Receivables & Cash', 'Verified receipts reduce customer balances. Verified handovers reduce rider cash held.') +
       `<div class="metrics">${metric('money','Customer due',money(explicitTotals(cashOrders)),'Open balances in this view')}
       ${metric('truck','Rider cash held',money(cashOrders.reduce((sum,order) => sum + order.money.cashHeld,0)),'Verified cash still held')}
       ${metric('clock','Pending handovers',money(cashOrders.reduce((sum,order) => sum + order.money.pendingSettlement,0)),'Awaiting independent verification')}
@@ -335,12 +332,13 @@ function view() {
   if (current === 'alerts') return headings('Alerts','Open reminders and production handovers in this workspace.') +
     `<section class="panel"><div class="panel-head"><h2>Open alerts</h2>${canPack() ? button(sound ? 'Ready sound enabled' : 'Enable ready sound','sound','secondary','bell') : ''}</div><div class="panel-body">${alertsList(visibleAlerts(),true)}</div></section>`;
   if (current === 'tv' && user.role === 'admin') return tvSettings();
-  if (current === 'shift') return headings('Shift & GPS','Location tracking requires an approved device and an authorised shift.') +
-    `<div class="setup">${icon('pin')}<h2>Tracking setup required</h2><p>Tracking is off. Approved Android devices and the location service must be configured before a shift can share GPS samples.</p></div>`;
+  if(current==='shift')return shiftView();
+  if(current==='invoices')return invoiceView();
   return headings('Business Settings','Configuration for this demo workspace.') +
     `<div class="setup">${icon('gear')}<h2>Setup required</h2><p>Live business settings, staff provisioning and printer widths require configuration. Order dates use Asia/Kolkata and amounts use INR.</p></div>`;
 }
 function openDialog(title, contents) {
+  dialog.classList.remove('invoice-drawer');delete dialog.dataset.returnOrder;
   dialog.innerHTML = `<header class="dialog-head"><h2 id="dialog-title">${title}</h2><button class="icon-btn" type="button" aria-label="Close dialog" data-click="close">${icon('close')}</button></header><div class="dialog-content">${contents}</div>`;
   if (!dialog.open) dialog.showModal();
 }
@@ -407,6 +405,7 @@ function funds(order) {
   if (!m) return '';
   const paymentNames = { upi:'UPI', cash:'Cash', bank:'Bank', card:'Card', prepaid:'Prepaid' };
   const buttons = [];
+  if(user.role==='admin' && order.invoice_number && m.due>m.pending && eligibleFunds(order).length)buttons.push(actionButton('Allocate customer advance','allocate'));
   if (m.due > m.pending && (canPack() || user.role === 'rider' && order.state.dispatch?.pickedUpAt) && order.status !== 'returned')
     buttons.push(actionButton('Report customer payment','receipt'));
   if (user.role === 'rider' && m.cashHeld > m.pendingSettlement) buttons.push(actionButton('Report cash handover','handover'));
@@ -416,16 +415,16 @@ function funds(order) {
     ${order.state.dispatch ? rowBox('Collectible at assignment',money(order.state.dispatch.collectible)) : ''}
     </div><div class="line-actions">${buttons.join('')}</div>
     ${order.payments?.length ? `<div class="table-scroll"><table><thead><tr><th>Entry</th><th>Amount</th><th>Status</th><th>Staff</th></tr></thead><tbody>
-      ${order.payments.map(payment => `<tr><td>${payment.kind === 'handover' ? 'Cash handover' : paymentNames[payment.method] + ' receipt'}</td>
-      <td>${money(payment.amount)}</td><td>${payment.verified_at ? 'Verified' : 'Pending'} ${!payment.verified_at && canPack() && payment.reported_by !== user.id ? actionButton('Verify','verify_payment',payment.id) : ''}</td>
-      <td>${esc(payment.reporter_name)}${payment.verifier_name ? '<span class="row-secondary">Verified by ' + esc(payment.verifier_name) + '</span>' : ''}</td></tr>`).join('')}
+      ${order.payments.map(payment => `<tr><td>${payment.kind === 'handover' ? 'Cash handover' : payment.kind==='refund'?'Company refund':paymentNames[payment.method] + ' receipt'}</td>
+      <td>${money(payment.amount)}</td><td>${payment.verified_at ? 'Verified' : 'Pending'} ${!payment.verified_at && canPack() && (payment.kind!=='refund'||user.role==='admin') && payment.reported_by !== user.id ? actionButton('Verify','verify_payment',payment.id) : ''}</td>
+      <td>${payment.kind==='receipt'&&payment.verified_at&&user.role==='admin'&&order.invoice_number?actionButton('Report refund','refund',payment.id):''}${invoiceLink(order)}${esc(payment.reporter_name)}${payment.verifier_name ? '<span class="row-secondary">Verified by ' + esc(payment.verifier_name) + '</span>' : ''}</td></tr>`).join('')}
       </tbody></table></div>` : ''}</section>`;
 }
 function documents(order) {
   if (!(canPack() && order.state.check?.verifier && order.invoice_number)) return '';
   const base = '/print/' + encodeURIComponent(order.id) + '/';
   return `<section class="details-section"><h3>Documents</h3><div class="line-actions">
-    ${[['invoice','Customer Invoice'],['packing','Packing Slip']].map(([key,title]) =>
+    ${[['packing','Packing Slip']].map(([key,title]) =>
       `<a class="btn secondary" href="${base + key}" target="_blank" rel="noopener">${icon('print')}${title} · A4</a><a class="btn secondary" href="${base + key}?format=thermal" target="_blank" rel="noopener">${title} · Thermal</a>`).join('')}
     </div></section>`;
 }
@@ -462,7 +461,7 @@ function showOrder(order) {
       ${line.ingredients ? '<span>Ingredient lots / actual use · ' + esc(line.ingredients) + '</span>' : ''}`}
       <div class="line-actions">${lineActions(order,line)}</div></div>`).join('')}</section>
     ${funds(order)}
-    ${documents(order)}
+    ${invoiceLink(order)}${documents(order)}
     ${order.evidence?.length ? `<section class="details-section"><h3>Private attachments</h3><div class="line-actions">
       ${order.evidence.map(item => `<a class="btn secondary" href="/api/orders/${esc(order.id)}/evidence/${esc(item.id)}" target="_blank" rel="noopener">${item.kind === 'delivery' ? 'Delivery proof' : 'Design photo'}</a>`).join('')}</div></section>` : ''}
     ${order.events?.length ? `<details><summary>Activity history</summary><ul class="event-list">
@@ -475,41 +474,75 @@ async function openOrder(id) {
   catch (error) { if (!tv.isActive() && !tvPending && error.name !== 'AbortError') openDialog('Order', `<p class="feedback">${esc(error.message)}</p>`); }
 }
 function newLine(index) {
-  return `<fieldset class="cake-line"><legend>Cake line ${index}</legend><div class="field-grid">
-    ${text('Flavour','flavour','required maxlength="80"')}${text('Weight','weight','required maxlength="35" placeholder="e.g. 1 kg"')}
+  return `<fieldset class="cake-line"><legend>Cake ${index}</legend><div class="quick-grid">
+    ${text('Flavour','flavour','required maxlength="80"')}${text('Weight','weight','required maxlength="35"')}
     ${text('Quantity','quantity','required type="number" min="1" max="500" value="1"')}
-    ${text('Unit price (₹)','price','required type="number" min="0" max="1000000" step=".01"')}
-    ${text('Cake type / shape','shape','maxlength="80"')}${text('Exact inscription','inscription','maxlength="250"')}
-    ${text('Design notes','design','maxlength="300"')}${text('Accessories','accessories','maxlength="180"')}
-    ${text('Packaging','packaging','maxlength="180"')}</div>
-    ${index > 1 ? button('Remove cake line','remove-line','ghost') : ''}</fieldset>`;
+    ${text('Unit price (₹)','price','required type="number" min="0" max="1000000" step=".01"')}</div>
+    ${text('Inscription','inscription','maxlength="250"')}
+    <details><summary>Cake design & packaging</summary><div class="field-grid">
+    ${text('Type / shape','shape','maxlength="80"')}${text('Design notes','design','maxlength="300"')}
+    ${text('Accessories','accessories','maxlength="180"')}${text('Packaging','packaging','maxlength="180"')}</div></details>
+    ${index>1?button('Remove cake','remove-line','ghost'):''}</fieldset>`;
 }
 function newForm() {
-  const brands = uniqueBy(context.scopes, 'brand_id').map(item => [item.brand_id, item.brand]);
-  const brandId = selectedBrand || brands[0]?.[0];
-  const branchOptions = context.scopes.filter(item => item.brand_id === brandId).map(item => [item.branch_id, item.branch]);
-  openDialog('Book a cake order', `<form id="new-form" class="form" data-request="${crypto.randomUUID()}">
-    <div class="field-grid">${select('Brand','brand',brands,brandId)}${select('Order type','type',Object.entries(types))}
-    ${select('Booking branch','bookingBranch',branchOptions,selectedBranch)}${select('Fulfilment branch','branch',branchOptions,selectedBranch)}
-    ${text('Ordering contact / name','customer','required maxlength="120"')}${text('Recipient','recipient','maxlength="120"')}
-    ${text('Contact number','contact','type="tel" maxlength="40"')}${text('Delivery address','address','maxlength="350"')}
-    ${text('Landmark / map pin','landmark','maxlength="250"')}${text('Due time (IST)','dueTime','type="time" required')}
-    ${text('Due date','dueDate','type="date" required value="' + context.today + '"')}
-    ${area('Private order instructions','instructions','maxlength="350"')}
-    ${check('Design order · Remind two days before','designOrder')}${check('Bulk order · Remind two days before','bulkOrder')}</div>
+  const scope=context.scopes.find(s=>(!selectedBrand||s.brand_id===selectedBrand)&&(!selectedBranch||s.branch_id===selectedBranch));
+  const brands=uniqueBy(context.scopes,'brand_id').map(s=>[s.brand_id,s.brand]);
+  const branches=context.scopes.filter(s=>s.brand_id===scope.brand_id).map(s=>[s.branch_id,s.branch]);
+  openDialog('New cake order',`<form id="new-form" class="form" data-request="${crypto.randomUUID()}">
+    <div class="field-grid">${text('Customer name','customer','required maxlength="120"')}${text('Contact number','contact','type="tel" maxlength="40"')}
+    ${select('Order type','type',Object.entries(types),'pickup')}${text('Due date','dueDate','type="date" required value="'+context.today+'"')}
+    ${text('Due time (IST)','dueTime','type="time" required')}<small>${esc(user.name)} · <span id="booking-scope"></span></small></div>
+    <div id="delivery-fields" class="field-grid" hidden>${text('Delivery address','address','maxlength="350"')}${text('Recipient','recipient','maxlength="120"')}
+    ${text('Landmark','landmark','maxlength="250"')}${text('Delivery charge (₹)','deliveryCharge','type="number" min="0" step=".01"')}</div>
     <div id="cake-lines" class="form">${newLine(1)}</div>
-    <div>${button('Add another cake line','add-line','secondary','plus')}</div>
-    <div class="field-grid">${text('Delivery charge (₹)','deliveryCharge','type="number" min="0" step=".01" value="0"')}
-      ${text('Discount (₹)','discount','type="number" min="0" step=".01" value="0"')}
-      ${text('Advance reported (₹)','advance','type="number" min="0" step=".01" value="0"')}
-      ${select('Advance method','advanceMethod',paymentOptions)}
-      ${text('Non-cash advance reference','advanceReference','maxlength="120"')}
-      <div hidden id="duplicate-confirm">${check('I reviewed the possible duplicate','confirmDuplicate')}</div></div>
-    <p class="feedback" aria-live="polite" hidden></p><div class="line-actions"><button class="btn primary" type="submit">Save order draft</button></div>
-  </form>`);
+    <details id="booking-details"><summary>Add details</summary><div class="field-grid">
+    ${select('Brand','brand',brands,scope.brand_id)}${select('Booking branch','bookingBranch',branches,scope.branch_id)}
+    ${select('Fulfilment branch','branch',branches,scope.branch_id)}${text('Discount (₹)','discount','type="number" min="0" step=".01"')}
+    ${area('Order instructions','instructions','maxlength="350"')}${text('Design photo','photo','type="file" accept="image/png,image/jpeg,image/webp"')}
+    ${check('Design order · Two-day reminder','designOrder')}${check('Bulk order · Two-day reminder','bulkOrder')}</div>
+    <div class="line-actions">${button('Add another cake line','add-line','secondary','plus')}</div></details>
+    <details><summary>Advance payment</summary><div class="field-grid">${text('Advance (₹)','advance','type="number" min="0" step=".01"')}
+    ${select('Advance method','advanceMethod',paymentOptions)}${text('Non-cash reference','advanceReference','maxlength="120"')}</div></details>
+    <div class="booking-summary" id="booking-summary" aria-live="polite"></div>
+    <div hidden id="duplicate-confirm">${check('I reviewed the possible duplicate','confirmDuplicate')}</div>
+    <p class="feedback" aria-live="polite" hidden></p><div class="line-actions"><button class="btn primary" type="submit">Save order</button>
+    ${button('Save unfinished draft','save-draft','secondary')}</div></form>`);
+  updateBooking(dialog.querySelector('form'));
+}
+function updateBooking(form) {
+  const delivery=form.elements.type.value==='delivery';
+  form.querySelector('#delivery-fields').hidden=!delivery;
+  for(const input of form.querySelectorAll('#delivery-fields input')) input.disabled=!delivery;
+  form.elements.address.required=delivery;
+  form.querySelector('#booking-scope').textContent=form.elements.brand.selectedOptions[0]?.text+' · '+form.elements.branch.selectedOptions[0]?.text;
+  try {
+    const total=Array.from(form.querySelectorAll('.cake-line')).reduce((n,line)=>n+paise(line.querySelector('[name=price]').value)*Number(line.querySelector('[name=quantity]').value),0)
+      +(delivery?paise(form.elements.deliveryCharge.value):0)-paise(form.elements.discount.value);
+    const advance=paise(form.elements.advance.value);
+    form.querySelector('#booking-summary').textContent='Total '+money(total)+'   ·   Advance '+money(advance)+'   ·   Due after verification '+money(total-advance);
+  } catch {form.querySelector('#booking-summary').textContent='Check the amounts.';}
+}
+async function saveBookingDraft() {
+  const form=dialog.querySelector('#new-form');
+  if(form.elements.photo.files.length) return toast('Attach the design photo when you save the order. Remove it to save this draft.');
+  const {customer,brand,branch,bookingBranch}=Object.fromEntries(new FormData(form));
+  const result=await api('/api/drafts',{data:{id:form.dataset.request,version:Number(form.dataset.draftVersion||0),
+    body:{customer,brand,branch,bookingBranch,fields:controls(form),lines:form.querySelectorAll('.cake-line').length}}});
+  form.dataset.draftVersion=result.version;
+  dialog.close();await refresh();toast('Unfinished booking saved.');
+}
+async function resumeBooking(id) {
+  const draft=await api('/api/drafts/'+encodeURIComponent(id));
+  newForm();
+  const form=dialog.querySelector('#new-form');
+  for(let i=2;i<=draft.body.lines;i++)form.querySelector('#cake-lines').insertAdjacentHTML('beforeend',newLine(i));
+  fillControls(form,draft.body.fields);
+  form.dataset.request=draft.id;form.dataset.draftVersion=draft.version;updateBooking(form);
 }
 const paymentOptions = [['cash','Cash'],['upi','UPI'],['bank','Bank'],['card','Card'],['prepaid','Prepaid']];
 const actions = {
+  allocate:['Allocate customer advance','Apply a verified company receipt to this invoice.'],
+  refund:['Report company refund','Enter the amount paid back by the company. A different administrator must verify the reference.'],
   submit: ['Submit to Production', 'Send this order’s current revision to Production.'],
   accept: ['Accept for Production', 'Your account will be recorded as the person who accepted this order.'],
   ack_revision: ['Acknowledge revision','Confirm you reviewed the revised cake specifications.'],
@@ -542,7 +575,10 @@ function actionForm(action, itemId) {
   let fields = '';
   if (action === 'assign_maker' || action === 'assign' || action === 'reassign') {
     const role = action === 'assign_maker' ? 'production' : 'rider';
-    const options = getStaff(order,role).map(item => [item.id,item.name]);
+    const options = getStaff(order,role).map(item => {
+      const duty=(context.shifts?.available||context.shifts?.records||[]).some(r=>r.rider_id===item.id && r.branch_id===order.branch_id && !r.ended_at);
+      return [item.id,item.name+(role==='rider'?(duty?' · On shift':' · Off shift'):'')];
+    });
     fields += select(role === 'production' ? 'Production employee' : 'Delivery rider','staffId',options,line?.assigneeId);
   }
   if ((action === 'assign_maker' && line?.assigneeId) || (action === 'line_ready' && line?.assigneeId !== user.id) ||
@@ -558,6 +594,8 @@ function actionForm(action, itemId) {
   if (action === 'deliver' || action === 'counter') fields += text('Actual receiver','receiver','required maxlength="120"') +
     text('Proof photo (optional)','photo','type="file" accept="image/jpeg,image/png,image/webp"') + check('I handed over the order to the recorded receiver','confirmed','required');
   if (action === 'return') fields += check('I received the goods and checked for damage or shortage','checked','required');
+  if(action==='allocate')fields+=select('Verified advance','fundId',eligibleFunds(order).map(f=>[f.id,f.reference+' · '+money(f.available)]))+text('Amount (₹)','amount','type="number" required min=".01" step=".01"');
+  if(action==='refund')fields+=text('Refund amount (₹)','amount','type="number" required min=".01" step=".01"')+text('Refund reference','reference','required maxlength="120"')+area('Reason','reason','required maxlength="250"');
   if (['receipt','handover'].includes(action)) fields += text('Amount (₹)','amount','required type="number" min=".01" step=".01"') +
     (action === 'receipt' ? select('Payment method','method',paymentOptions) : '') +
     text(action === 'receipt' ? 'Payment reference (required for non-cash)' : 'Handover reference (optional)','reference','maxlength="120"');
@@ -598,10 +636,17 @@ async function submitOrder(form) {
     const line = Object.fromEntries(Array.from(fieldset.querySelectorAll('input'), input => [input.name,input.value]));
     return { ...line, quantity: Number(line.quantity), price: paise(line.price) };
   });
+  const photo=form.elements.photo.files[0];
+  delete data.photo;
+  data.draftVersion=Number(form.dataset.draftVersion||0);
   data.requestId = form.dataset.request;
   try {
     const order = await api('/api/orders',{data});
     showOrder(order);
+    if(photo) {
+      try { await upload(photo,'design'); await openOrder(order.id); }
+      catch(error) {toast(order.number+' saved. Photo upload failed: '+error.message);}
+    }
     await refresh();
   } catch (error) {
     if (error.status === 409 && error.message.startsWith('Possible duplicate')) form.querySelector('#duplicate-confirm').hidden = false;
@@ -633,10 +678,13 @@ async function refresh(quiet = false) {
   refreshRunning = true;
   try {
     const next = await api('/api/workspace');
+    document.querySelector('#sync-warning')?.remove();
+    if(current==='invoices')void loadInvoices();
     if (quiet && JSON.stringify(next) === JSON.stringify(context)) {
       if (renderQueued && !dialog.open) { renderQueued = false; render({ preserve:true }); }
       return;
     }
+    const previousVersions=new Map(context.orders.map(o=>[o.id,o.version]));
     const old = new Map(context.orders.map(order => [order.id,order.status]));
     readyMotion.push(...next.orders.filter(order => order.status === 'ready' && old.has(order.id) && old.get(order.id) !== 'ready').map(order => order.id));
     context = next;
@@ -653,11 +701,21 @@ async function refresh(quiet = false) {
         oscillator.stop(sound.currentTime + .38);
       }
     }
-    if (quiet && dialog.open) renderQueued = true;
+    if(quiet && dialog.open) {
+      renderQueued=true;
+      const shown=dialog.querySelector('[data-invoice]')?.dataset.invoice || (dialog.querySelector('.detail-top')&&detailOrder?.id);
+      if(shown && next.orders.find(o=>o.id===shown)?.version!==previousVersions.get(shown)){
+        if(dialog.querySelector('[data-invoice]'))await openInvoice(shown);
+        else showOrder(await api('/api/orders/'+encodeURIComponent(shown)));
+      }
+    }
     else render({ preserve:true });
   } catch (error) {
     if (error.status === 401 && !tv.isActive()) await signedOut();
-    else if (error.status !== 423 && error.name !== 'AbortError' && !quiet) toast(error.message);
+    else if(error.status!==423 && error.name!=='AbortError'){
+      if(!document.querySelector('#sync-warning'))app.querySelector('.mast')?.insertAdjacentHTML('afterend','<p class="feedback" id="sync-warning" role="status">Updates paused. Showing the last confirmed records.</p>');
+      if(!quiet)toast(error.message);
+    }
   } finally { refreshRunning = false; }
 }
 function animateReadyRows() {
@@ -674,6 +732,7 @@ function nav(target) {
     filters = {};
     menuOpen = false;
     render({ slide:true });
+    if(target==='invoices')void loadInvoices();
     if (target === 'stock') void loadStock();
     document.querySelector('#content h1')?.setAttribute('tabindex','-1');
     document.querySelector('#content h1')?.focus();
@@ -703,13 +762,19 @@ document.addEventListener('click', async event => {
     switch (action) {
       case 'nav': nav(params[0]); break;
       case 'filter': nav('orders'); filters = { state: params[0], day: context.today }; render(); break;
-      case 'clear-filters': filters = {}; render(); break;
+      case 'clear-filters': filters = {}; render(); if(current==='invoices')void loadInvoices();break;
       case 'order': await openOrder(params[0]); break;
+      case 'save-draft': await saveBookingDraft(); break;
+      case 'resume-booking': await resumeBooking(params[0]);break;
+      case 'fund-new': newFund();break;
+      case 'fund-verify': await api('/api/customer-funds',{data:{action:'verify',id:params[0]}});await refresh();break;
+      case 'asset': case 'shift': shiftForm(params[0],params[1]);break;
+      case 'invoice': await openInvoice(params[0],control);break;
       case 'new': newForm(); break;
       case 'stock-new': stockLotForm(); break;
       case 'stock-allocate': await stockAllocationForm(params[0]); break;
       case 'open-tv': await enterTv(true); break;
-      case 'close': dialog.close(); break;
+      case 'close': if(dialog.dataset.returnOrder)await openOrder(dialog.dataset.returnOrder);else dialog.close(); break;
       case 'back-order': await openOrder(detailOrder.id); break;
       case 'action': actionForm(params[0],params[1]); break;
       case 'upload-design': uploadForm(); break;
@@ -728,6 +793,7 @@ document.addEventListener('click', async event => {
       }
       case 'remove-line':
         control.closest('fieldset').remove();
+        updateBooking(dialog.querySelector('form'));
         Array.from(document.querySelectorAll('#cake-lines legend')).forEach((legend,index) => { legend.textContent = 'Cake line ' + (index + 1); });
         break;
       case 'ack':
@@ -745,18 +811,15 @@ document.addEventListener('click', async event => {
           render();
         }
         break;
-      case 'fleet': {
-        const result = await api('/api/fleet');
-        openDialog('Live Rider Tracking', `<p>${esc(result.message)}</p>`);
-        break;
-      }
     }
   } catch (error) { if (error.status !== 423 && error.name !== 'AbortError') toast(error.message); }
 });
 document.addEventListener('change', event => {
   const field = event.target;
+  if(field.name==='branchId' && field.form?.id==='shift-form')shiftOptions(field.form);
   if (field.id === 'brand-filter') { selectedBrand = field.value; selectedBranch = ''; render(); }
   if (field.id === 'branch-filter') { selectedBranch = field.value; render(); }
+  if(current==='invoices'&&['brand-filter','branch-filter'].includes(field.id))void loadInvoices();
   if (field.form?.id === 'tv-settings') updateTvPreferences(field.form);
   if (field.form?.id === 'stock-lot-form' && field.name === 'brandId') {
     const options = context.scopes.filter(item => item.brand_id === field.value);
@@ -766,17 +829,25 @@ document.addEventListener('change', event => {
     const options = context.scopes.filter(item => item.brand_id === field.value);
     for (const key of ['bookingBranch','branch']) field.form.elements[key].replaceChildren(...options.map(item => new Option(item.branch,item.branch_id)));
   }
+  if(field.form?.id==='new-form') updateBooking(field.form);
   if (field.form?.id === 'action-form' && field.name === 'photo') delete field.form.dataset.uploaded;
 });
+document.addEventListener('input',event=>{if(event.target.form?.id==='new-form')updateBooking(event.target.form);});
 document.addEventListener('submit', event => {
   const form = event.target;
+  if(form.id==='fund-form'){event.preventDefault();return runForm(form,async()=>{
+    const data=Object.fromEntries(new FormData(form));const scope=context.scopes.find(s=>s.brand_id+'|'+s.branch_id===data.scope);
+    await api('/api/customer-funds',{data:{...data,brand:scope.brand_id,branch:scope.branch_id,amount:paise(data.amount),action:'report',id:form.dataset.request}});
+    dialog.close();await refresh();
+  });}
+  if(form.id==='shift-form'){event.preventDefault();return runForm(form,()=>submitShift(form));}
   if (form.id === 'login-form') return logInForm(event);
   event.preventDefault();
   if (form.id === 'stock-lot-form') return runForm(form, () => saveStockLot(form));
   if (form.id === 'stock-allocation-form') return runForm(form, () => saveStockAllocation(form));
   if (form.id === 'tv-unlock-form') return runForm(form, () => unlock(form));
   if (form.id === 'tv-settings') return enterTv(true).catch(error => toast(error.message));
-  if (form.id === 'filter-form') { filters = Object.fromEntries(new FormData(form)); render(); }
+  if (form.id === 'filter-form') { filters = Object.fromEntries(new FormData(form)); render(); if(current==='invoices')void loadInvoices(); }
   if (form.id === 'new-form') runForm(form, () => submitOrder(form));
   if (form.id === 'action-form') runForm(form, () => submitAction(form));
   if (form.id === 'upload-form') runForm(form, async () => {
@@ -788,6 +859,128 @@ document.addEventListener('submit', event => {
 document.addEventListener('keydown', event => {
   if (!dialog.open && menuOpen && event.key === 'Escape') { menuOpen = false; render(); }
 });
+function eligibleFunds(order) {
+  return (context.funds||[]).filter(f=>f.customer===order.state.customer&&f.brand_id===order.brand_id&&f.branch_id===order.booking_branch&&f.verified_at&&f.available>0);
+}
+function fundsPanel() {
+  const rows=context.funds.filter(f=>(!selectedBrand||f.brand_id===selectedBrand)&&(!selectedBranch||f.branch_id===selectedBranch));
+  return `<section class="panel"><div class="panel-head"><h2>Customer advances</h2>${button('Record advance','fund-new','secondary')}</div>
+    <div class="panel-body">${rows.map(f=>`<div class="info-block"><strong>${esc(f.customer)} · ${money(f.amount)}</strong><span>${esc(f.reference)} · ${f.verified_at?money(f.available)+' available to allocate':'Pending verification'}</span>
+    ${!f.verified_at&&f.reported_by!==user.id?button('Verify advance','fund-verify:'+esc(f.id)):''}</div>`).join('')||empty('No customer advances recorded.')}</div></section>`;
+}
+function newFund() {
+  openDialog('Record customer advance',`<form id="fund-form" class="form" data-request="${crypto.randomUUID()}">${select('Brand and booking branch','scope',context.scopes.map(s=>[s.brand_id+'|'+s.branch_id,s.brand+' · '+s.branch]))}
+    ${text('Customer invoice name','customer','required maxlength="120"')}${text('Amount (₹)','amount','type="number" required min=".01" step=".01"')}
+    ${select('Receipt method','method',paymentOptions)}${text('Company receipt reference','reference','required maxlength="120"')}
+    <p class="feedback" hidden></p><button class="btn primary" type="submit">Record advance</button></form>`);
+}
+function shiftView() {
+  const s=context.shifts;
+  const rows=s.records.filter(r=>!selectedBranch || r.branch_id===selectedBranch);
+  const active=rows.find(r=>!r.ended_at);
+  const admin=user.role==='admin';
+  const table=rows.length?`<div class="table-scroll"><table><thead><tr><th>Rider / date</th><th>Phone / vehicle</th><th>Start / end (IST)</th><th>Handover</th></tr></thead><tbody>${rows.map(r=>
+    `<tr><td>${esc(r.rider)}<small class="row-secondary">${esc(r.day)}</small></td><td>${esc(r.phone)}<small class="row-secondary">${esc(r.vehicle)}</small></td><td>${fmtTime(r.started_at)} · ${r.ended_at?fmtTime(r.ended_at):'Active'}</td><td>${esc(r.handover||'—')}</td></tr>`).join('')}</tbody></table></div>`:empty('No shifts recorded.');
+  if(admin) return headings('Rider shifts','Company phones, vehicles and shift handovers.')+
+    `<section class="panel"><div class="panel-head"><h2>Shift register</h2>${button('Add asset','asset:add','primary','plus')}</div>${table}</section>
+      <section class="panel"><div class="panel-head"><h2>Company assets</h2></div><div class="panel-body">${s.assets.filter(a=>!selectedBranch||a.branch_id===selectedBranch).map(a=>
+        `<div class="info-block"><strong>${esc(a.label)} · ${esc(a.kind)}</strong><span>${esc(a.branch_id)} · ${a.busy?'In use':'Available'}</span>${!a.busy?'<div class="line-actions">'+button('Rename','asset:rename:'+esc(a.id))+button('Retire','asset:retire:'+esc(a.id))+'</div>':''}</div>`).join('')||empty('Add a company phone and vehicle to start shifts.')}</div></section>`;
+  const held=s.cash.reduce((n,r)=>n+r.held,0);
+  const outstanding=s.orders.reduce((n,r)=>n+r.outstanding,0);
+  const delivered=context.orders.filter(o=>o.state.delivery?.at && new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata'}).format(new Date(o.state.delivery.at))===context.today).length;
+  return headings('My Shift',active?esc(active.phone)+' · '+esc(active.vehicle):'Choose your company phone and vehicle before starting.')+
+    `<section class="panel"><div class="panel-head"><div><h2>${active?'On shift':'Off shift'}</h2>${active?'<p>Started '+fmtTime(active.started_at)+' IST · <span data-elapsed="'+esc(active.started_at)+'"></span></p>':''}</div>
+    <div class="line-actions">${active?button('Swap assets','shift:swap')+button('End shift','shift:end','primary'):button('Start shift','shift:start','primary')}</div></div>
+    <div class="panel-body detail-grid">${rowBox('Open deliveries',String(outstanding))}${rowBox('Delivered today',String(delivered))}${rowBox('Cash to hand over',money(held))}</div></section>
+    ${current==='shift'?'<section class="panel"><div class="panel-head"><h2>Shift history</h2></div>'+table+'</section>':''}`;
+}
+function shiftForm(action,assetId) {
+  const s=context.shifts, asset=s.assets.find(a=>a.id===assetId), active=s.records.find(r=>!r.ended_at);
+  const branchList=uniqueBy(context.scopes,'branch_id').map(x=>[x.branch_id,x.branch]);
+  const admin=user.role==='admin', branchId=asset?.branch_id||(!admin&&active?.branch_id)||selectedBranch||'';
+  const title={start:'Start shift',swap:'Swap assets',end:'End shift',add:'Add asset',retire:'Retire asset',rename:'Rename asset'}[action];
+  let fields=select('Branch','branchId',[['','Choose branch'],...branchList],branchId);
+  if(admin) {
+    if(action==='add')fields+=select('Asset type','kind',[['phone','Company phone'],['vehicle','Vehicle']]);
+    if(action!=='retire')fields+=text('Asset label / registration','label','required maxlength="100" value="'+esc(asset?.label||'')+'"');
+    else fields+='<p>Retire '+esc(asset.label)+' from future shifts?</p>';
+  } else {
+    if(action!=='end')fields+=select('Company phone','phoneId',[])+select('Vehicle','vehicleId',[]);
+    if(action!=='start')fields+=area(action==='swap'?'Reason for swap':'Handover for open deliveries','reason',action==='swap'?'required maxlength="400"':'maxlength="400"');
+    fields+='<p>'+s.orders.reduce((n,r)=>n+r.outstanding,0)+' open deliveries · '+money(s.cash.reduce((n,r)=>n+r.held,0))+' cash to hand over</p>';
+  }
+  openDialog(title,`<form id="shift-form" data-request="${crypto.randomUUID()}" data-action="${action}" data-asset="${esc(assetId||'')}" data-shift="${esc(active?.id||'')}" data-version="${active?.version||0}" class="form">${fields}
+    <p class="feedback" hidden></p><button class="btn primary" type="submit">${title}</button></form>`);
+  const form=dialog.querySelector('form');
+  form.elements.branchId.required=true;
+  if(asset||(!admin && active))form.elements.branchId.disabled=true;
+  shiftOptions(form);
+}
+function shiftOptions(form) {
+  for(const kind of ['phone','vehicle']) {
+    const field=form.elements[kind+'Id'];if(!field)continue;
+    const active=context.shifts.records.find(r=>r.id===form.dataset.shift);
+    const own=active?.[kind+'_id'];
+    const assets=context.shifts.assets.filter(a=>a.kind===kind&&a.branch_id===form.elements.branchId.value&&(!a.busy||a.id===own));
+    field.replaceChildren(new Option('Choose '+kind,''),...assets.map(a=>new Option(a.label,a.id)));
+    field.value=own||'';field.required=true;
+  }
+}
+async function submitShift(form) {
+  const data=Object.fromEntries(new FormData(form));
+  await api('/api/shifts',{data:{...data,branchId:form.elements.branchId.value,requestId:form.dataset.request,
+    action:form.dataset.action,assetId:form.dataset.asset,shiftId:form.dataset.shift,version:Number(form.dataset.version)}});
+  dialog.close();await refresh();toast('Saved.');
+}
+function invoiceLink(order) {
+  return order.invoice_number && user.role!=='production' ? button(esc(order.invoice_number),'invoice:'+esc(order.id),'ghost','print'):'';
+}
+async function openInvoice(id,trigger) {
+  const fromOrder=dialog.open && (dialog.querySelector('.detail-top') || dialog.dataset.returnOrder);
+  const data=await api('/api/invoices/'+encodeURIComponent(id));
+  if(tvPending||tv.isActive())return;
+  const d=data.document,m=data.current;
+  openDialog(esc(d.invoice_number),`<section class="details-section" data-invoice="${esc(id)}"><h3>Customer Invoice</h3>
+    <p>${esc(d.state.customer)} · ${esc(d.brand_name)}</p>
+    <p class="row-secondary">${esc(d.number)} · ${esc(d.booking_name)} · ${fmtStamp(data.issuedAt)}</p>
+    <table><thead><tr><th>Cake</th><th>Qty</th><th>Amount</th></tr></thead><tbody>${d.state.lines.map(l=>`<tr><td>${esc(l.flavour)} · ${esc(l.weight)}</td><td>${l.quantity}</td><td>${money(l.price*l.quantity)}</td></tr>`).join('')}</tbody></table>
+    <div class="detail-grid">${rowBox('Invoice amount',money(m.total))}${rowBox('Current balance',money(m.due))}${rowBox('Verified receipts',money(m.verified))}${rowBox('Pending verification',money(m.pending))}</div>
+    ${data.entries.map(p=>`<div class="info-block"><strong>${p.kind==='handover'?'Cash handover':p.kind==='refund'?'Company refund':esc(p.method.toUpperCase())+' receipt'} · ${money(p.amount)}</strong><span>${p.verified_at?'Verified':'Pending'} · ${esc(p.reference)}</span></div>`).join('')}
+    <div class="line-actions"><a class="btn primary" href="/api/invoices/${encodeURIComponent(id)}.pdf" download>Download PDF</a>
+    <a class="btn secondary" href="/print/${encodeURIComponent(id)}/invoice" target="_blank" rel="noopener">Print A4</a>
+    <a class="btn secondary" href="/print/${encodeURIComponent(id)}/invoice?format=thermal" target="_blank" rel="noopener">Print thermal</a>
+    ${button('View order','order:'+esc(id))}</div></section>`);
+  dialog.classList.add('invoice-drawer');dialog.scrollTop=0;
+  dialog.dataset.returnOrder=fromOrder?id:'';
+  if(trigger && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    const r=trigger.getBoundingClientRect();
+    dialog.animate([{transform:'translateX(32px)',clipPath:'inset('+Math.max(0,Math.min(innerHeight*.85,r.y))+'px 0 0 0)',opacity:.45},{transform:'none',clipPath:'inset(0)',opacity:1}],{duration:400,easing:'cubic-bezier(.16,1,.3,1)'});
+  }
+}
+let reportData=null,reportKey='',reportRequest=0;
+function reportQuery() {return new URLSearchParams({...filters,branch:selectedBranch,brand:selectedBrand}).toString();}
+async function loadInvoices() {
+  const key=reportQuery(),request=++reportRequest;
+  try {
+    const result=await api('/api/invoice-report?'+key);
+    if(request===reportRequest&&current==='invoices'&&key===reportQuery()){
+      const changed=JSON.stringify(result.rows)!==JSON.stringify(reportData?.rows)||key!==reportKey;
+      reportKey=key;reportData=result;if(changed)render({preserve:true});
+    }
+  } catch(error){if(error.name!=='AbortError'&&!tv.isActive())toast(error.message);}
+}
+function invoiceView() {
+  const fields=`<form id="filter-form" class="filters">${text('From','from','type="date" value="'+esc(filters.from)+'"')}${text('Until','until','type="date" value="'+esc(filters.until)+'"')}
+    ${select('Payment status','status',[['','All'],['due','Due'],['paid','Paid'],['pending','Pending verification']],filters.status)}
+    ${select('Receipt method','method',[['','All methods'],...paymentOptions],filters.method)}${text('Invoice / reference','ref','value="'+esc(filters.ref)+'"')}
+    <button class="btn primary" type="submit">Apply</button>${button('Clear','clear-filters','ghost')}</form>`;
+  const r=reportKey===reportQuery()?reportData:null;
+  return headings('Invoice report','Issued documents and current verified balances.')+fields+(r?
+    `<div class="metrics">${Object.entries({total:'Billed',paid:'Verified paid',pending:'Pending verification',due:'Due'}).map(([k,label])=>metric('money',label,money(r.totals[k]),'')).join('')}</div>
+    <section class="panel"><div class="panel-head"><h2>${r.rows.length} invoice${r.rows.length===1?'':'s'}</h2><div class="line-actions">${['pdf','xlsx'].map(f=>'<a class="btn secondary" href="/api/invoice-report?'+esc(reportQuery())+'&amp;format='+f+'">'+f.toUpperCase()+'</a>').join('')}</div></div>
+    ${r.rows.length?'<div class="table-scroll"><table><thead><tr><th>Invoice</th><th>Order</th><th>Issued</th><th>Paid</th><th>Due</th></tr></thead><tbody>'+r.rows.map(o=>'<tr><td>'+invoiceLink({id:o.order_id,invoice_number:o.number})+'</td><td>'+esc(o.reference)+'</td><td>'+fmtStamp(o.issued_at)+'</td><td>'+money(o.paid)+'</td><td>'+money(o.due)+'</td></tr>').join('')+'</tbody></table></div>':empty('No matching invoices.')}</section>`:empty('Loading invoices…'));
+}
+
 function stockView() {
   const scopes = headings('Ready Stock','Review released batches and the cakes already reserved against order lines.');
   const action = user.role === 'production' ? button('Release finished batch','stock-new','primary','plus') : '';
@@ -943,7 +1136,7 @@ function snapshotDraft() {
   if (!dialog.open || !['new-form','action-form','upload-form','stock-allocation-form'].includes(form?.id)) return null;
   return {
     form:form.id, fields:controls(form), version:Number(form.dataset.version) || null,
-    request:form.dataset.request, uploaded:form.dataset.uploaded,
+    draftVersion:form.dataset.draftVersion, request:form.dataset.request, uploaded:form.dataset.uploaded,
     allocation:form.dataset.allocation, release:form.dataset.release,
     lines:form.querySelectorAll('.cake-line').length, action:form.dataset.action, item:form.dataset.item,
     duplicate:form.querySelector('#duplicate-confirm')?.hidden === false,
@@ -987,6 +1180,7 @@ async function restoreDraft() {
       return;
     }
     fillControls(form,draft.fields);
+    if(form.id==='new-form') {if(draft.draftVersion) form.dataset.draftVersion=draft.draftVersion;updateBooking(form);}
     if (draft.request) form.dataset.request = draft.request;
     if (draft.uploaded) form.dataset.uploaded = draft.uploaded;
     if (draft.version) form.dataset.version = draft.version;
@@ -1016,6 +1210,7 @@ function privacyShield(visible) {
   dialog.inert = visible;
 }
 function clearWorkspace() {
+  reportData=null;reportKey='';reportRequest++;
   user = null;
   context = null;
   stock = null;
@@ -1204,7 +1399,13 @@ window.addEventListener('storage', event => { if (event.key === tvSignal) void c
 dialog.addEventListener('close', () => {
   if (renderQueued && !tv.isActive() && !tvPending) { renderQueued = false; render({ preserve:true }); }
 });
-setInterval(checkIdle, 1000);
+window.addEventListener('online',()=>{void refresh(true);});
+dialog.addEventListener('cancel',event=>{if(dialog.dataset.returnOrder){event.preventDefault();void openOrder(dialog.dataset.returnOrder);}});
+setInterval(()=>{
+  const elapsed=app.querySelector('[data-elapsed]');
+  if(elapsed)elapsed.textContent=Math.max(0,Math.floor((Date.now()-Date.parse(elapsed.dataset.elapsed))/60000))+' min elapsed';
+  checkIdle();
+},1000);
 setInterval(() => { if (user?.role === 'admin' || tv.isActive()) void checkAccess(); }, 5000);
 setInterval(() => { if (!document.hidden) void refresh(true); }, 9000);
 start();

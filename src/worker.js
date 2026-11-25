@@ -1,3 +1,7 @@
+import { changeFund } from './funds.js';
+import { drafts, saveDraft } from './drafts.js';
+import { invoice, invoicePdf, invoiceReport, reportBytes } from './invoices.js';
+import { changeShift } from './shifts.js';
 import page from '../public/index.html';
 import styles from '../public/app.css';
 import script from '../public/app.js';
@@ -67,10 +71,8 @@ async function handle(request, env) {
   if (release && method === 'POST') return releaseCake(request,env.DB,user,release[1]);
   if (method === 'GET' && path === '/api/workspace') return output(await workspace(env.DB, user));
   if (path === '/api/orders' && method === 'POST') return output(await createOrder(env.DB, user, await body(request)), 201);
-  if (path === '/api/fleet' && method === 'GET') {
-    ensure(user.role === 'admin' && user.is_owner, 'Owner designation is required for fleet access.', 403);
-    return output({ configured: false, message: 'Setup required. Connect an approved tracking service, rider devices and a restricted Google Maps key.' });
-  }
+  if(path==='/api/customer-funds' && method==='POST')return output(await changeFund(env.DB,user,await body(request)));
+  if (path === '/api/shifts' && method === 'POST') return output(await changeShift(env.DB,user,await body(request)));
   if (path === '/api/alerts/ack' && method === 'POST') {
     const data = await body(request);
     const alert = (await workspace(env.DB, user)).alerts.find(item => item.id === data.alertId);
@@ -86,8 +88,27 @@ async function handle(request, env) {
     if (method === 'POST' && resource === 'actions' && !evidenceId) return output(await changeOrder(env.DB, user, id, await body(request)));
     if (resource === 'evidence') return accessEvidence(request, env, user, id, evidenceId);
   }
+  if (path==='/api/drafts' && method==='POST') return output(await saveDraft(env.DB,user,await body(request)));
+  const draftPath=/^\/api\/drafts\/([\w-]+)$/.exec(path);
+  if(draftPath && method==='GET') return output(await drafts(env.DB,user,draftPath[1]));
+  const docPath=/^\/api\/invoices\/([\w-]+?)(\.pdf)?$/.exec(path);
+  if(method==='GET' && docPath) {
+    const data=await invoice(env.DB,user,docPath[1]);
+    return docPath[2]?download(await invoicePdf(data),'pdf',data.document.invoice_number):output(data);
+  }
+  if(method==='GET' && path==='/api/invoice-report') {
+    const report=await invoiceReport(env.DB,user,url.searchParams);
+    const format=url.searchParams.get('format');
+    if (['xlsx','pdf'].includes(format)) return download(await reportBytes(report,format),format,'invoices-'+report.generatedAt.replace(/[:.]/g,'-'));
+    return output(report);
+  }
   const print = /^\/print\/([\w-]+)\/(invoice|packing)$/.exec(path);
   if ((method === 'GET' || method === 'HEAD') && print) {
+    if(print[2]==='invoice') {
+      const {document}=await invoice(env.DB,user,print[1]);
+      return new Response(method==='HEAD'?null:printOrder(document,'invoice',url.searchParams.get('format'),url.origin,true),
+        {headers:{'Content-Type':'text/html; charset=utf-8',...securityHeaders}});
+    }
     ensure(['admin', 'packing'].includes(user.role), 'Packing access is required.', 403);
     const order = await detail(env.DB, user, print[1]);
     ensure(order.state.check?.verifier && order.invoice_number && order.packing_number, 'Verify packing for the current revision first.', 409);
@@ -96,6 +117,10 @@ async function handle(request, env) {
     });
   }
   throw new HttpError(404, 'Page not found.');
+}
+function download(bytes,format,name) {
+  const mime=format==='pdf'?'application/pdf':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  return new Response(bytes,{headers:{...securityHeaders,'Content-Type':mime,'Content-Disposition':'attachment; filename="'+name.replace(/[^a-z0-9_-]/gi,'_')+'.'+format+'"'}});
 }
 function canViewEvidence(user, kind) {
   if (user.role === 'rider') return kind === 'delivery';
@@ -153,7 +178,8 @@ export default {
     } catch (error) {
       if (error instanceof HttpError) return output({ error: error.message }, error.status);
       const message = String(error.message ?? '');
-      if (/UNIQUE constraint failed/.test(message)) return output({ error: 'That action or payment reference was already recorded. Reopen the order.' }, 409);
+      if (/CHECK constraint failed: available/.test(message)) return output({error:'Advance balance changed. Reopen it before allocating.'},409);
+      if (/duplicate company reference|UNIQUE constraint failed/.test(message)) return output({ error: 'That action or payment reference was already recorded. Reopen the order.' }, 409);
       console.error('ACCADIO request error', error.name, message.slice(0, 160));
       return output({ error: 'The service could not finish the request. Try again.' }, 500);
     }
