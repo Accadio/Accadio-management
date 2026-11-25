@@ -41,3 +41,7 @@ English interface labels accept Unicode values, including Malayalam inscriptions
 **Next implementation task.** Add a branch-scoped finished-cake lot and unit ledger, atomically reserve the last available unit against an order line, and add an integration test running two concurrent reservations. Then add mandatory wastage evidence and partial branch receiving against the same ledger before moving to purchasing and broader financial reports.
 
 For live use, provision separate D1 and R2 resources, configure staff identity, privileged MFA, device/session management, recovery, business settings and payment policies, and keep demo mode disabled. The local Wrangler file uses local demo bindings. A hosted demo uses its own owner-only Sites access policy and demo environment. No customer messaging runs in this checkpoint.
+
+## TV Mode and visual update
+
+See the [update review and laptop walkthrough](docs/update-verification.md) for the branch and IST scope, manual and idle entry, access lock, verification evidence and remaining work.

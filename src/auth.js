@@ -31,8 +31,9 @@ function requestToken(request) {
 export async function currentUser(request, env) {
   const token = requestToken(request);
   if (!token) return null;
-  return query(env.DB, `SELECT staff.id, staff.name, staff.username, staff.role, staff.is_owner
+  return query(env.DB, `SELECT staff.id, staff.name, staff.username, staff.role, staff.is_owner, staff_tv_modes.lock_id AS tv_lock_id
     FROM sessions JOIN staff ON staff.id=sessions.staff_id
+    LEFT JOIN staff_tv_modes ON staff_tv_modes.staff_id=staff.id
     WHERE sessions.id_hash=? AND sessions.expires_at>? AND staff.active=1 AND (staff.demo=0 OR ?=1)`,
   await digest(token), new Date().toISOString(), Number(env.DEMO_MODE === '1')).first();
 }
@@ -44,7 +45,7 @@ async function tryLogin(db, key) {
   key, now + 900_000, now, now).first();
   ensure(row.count <= 12, 'Too many attempts. Try again in 15 minutes.', 429);
 }
-export async function signIn(request, env) {
+async function authenticate(request, env) {
   const db = env.DB;
   const data = await body(request);
   const username = textField(data.username, 80, true).toLowerCase();
@@ -59,17 +60,39 @@ export async function signIn(request, env) {
     username, Number(env.DEMO_MODE === '1')).first();
   const computed = await hashPassword(password, user?.password_hash.split('.')[0] ?? 'missing-account');
   ensure(user && matches(computed, user.password_hash), 'The username or password is incorrect.', 401);
-  const token = hex(crypto.getRandomValues(new Uint8Array(32)));
+  return { user, attemptKey };
+}
+const newToken = () => hex(crypto.getRandomValues(new Uint8Array(32)));
+const sessionExpiry = () => new Date(Date.now() + duration * 1000).toISOString();
+export function identity({ id, name, role, is_owner }) {
+  return { id, name, role, is_owner };
+}
+export async function signIn(request, env) {
+  const db = env.DB;
+  const { user, attemptKey } = await authenticate(request, env);
+  const token = newToken();
   const at = new Date().toISOString();
   const oldToken = requestToken(request);
-  await db.batch([
+  const [, , , lock] = await db.batch([
     query(db, 'DELETE FROM sessions WHERE expires_at<=? OR id_hash=?', at, oldToken ? await digest(oldToken) : ''),
     query(db, 'DELETE FROM login_attempts WHERE attempt_key=? OR resets_at<=?', attemptKey, Date.now()),
-    query(db, 'INSERT INTO sessions VALUES (?,?,?)', await digest(token), user.id, new Date(Date.now() + duration * 1000).toISOString())
+    query(db, 'INSERT INTO sessions VALUES (?,?,?)', await digest(token), user.id, sessionExpiry()),
+    query(db, 'SELECT 1 FROM staff_tv_modes WHERE staff_id=?', user.id)
   ]);
-  return output({ id: user.id, name: user.name, role: user.role, is_owner: user.is_owner }, 200, {
-    'Set-Cookie': cookie(request, token, duration)
-  });
+  return output(lock.results.length ? { mode: 'tv' } : identity(user), 200, { 'Set-Cookie': cookie(request, token, duration) });
+}
+export async function unlockTv(request, env, locked) {
+  const { user, attemptKey } = await authenticate(request, env);
+  ensure(user.id === locked.id && user.role === 'admin', 'Sign in as the administrator who opened this display.', 403);
+  const token = newToken();
+  const [lock] = await env.DB.batch([
+    query(env.DB, 'DELETE FROM staff_tv_modes WHERE staff_id=? AND lock_id=?', user.id, locked.tv_lock_id),
+    query(env.DB, 'DELETE FROM sessions WHERE staff_id=? AND changes()=1', user.id),
+    query(env.DB, 'INSERT INTO sessions SELECT ?,?,? WHERE changes()>0', await digest(token), user.id, sessionExpiry()),
+    query(env.DB, 'DELETE FROM login_attempts WHERE attempt_key=?', attemptKey)
+  ]);
+  ensure(lock.meta.changes === 1, 'This display was already unlocked. Sign in again.', 409);
+  return output(identity(user), 200, { 'Set-Cookie': cookie(request, token, duration) });
 }
 export async function signOut(request, env) {
   const token = requestToken(request);

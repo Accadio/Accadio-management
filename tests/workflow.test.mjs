@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { demoPassword } from '../src/demo.js';
@@ -12,8 +12,11 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
   }));
   t.after(() => runtime.dispose());
   const db = await runtime.getD1Database('DB');
-  const schema = await readFile('drizzle/0001_core.sql', 'utf8');
-  await db.batch(schema.split(';').map(sql => sql.trim()).filter(Boolean).map(sql => db.prepare(sql)));
+  for (const file of (await readdir('drizzle')).filter(file => file.endsWith('.sql')).sort()) {
+    const schema = await readFile('drizzle/' + file, 'utf8');
+    const statements = schema.replace(/^--> statement-breakpoint$/gm, '').split(';').map(sql => sql.trim()).filter(Boolean);
+    await db.batch(statements.map(sql => db.prepare(sql)));
+  }
   const cookies = {};
   const makeId = () => crypto.randomUUID();
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l6sAAAAASUVORK5CYII=', 'base64');
@@ -193,6 +196,85 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     assert.equal(order.payments.length,3);
     await db.prepare("UPDATE orders SET state=json_set(state,'$.delivery.at','2000-01-01T00:00:00Z') WHERE id=?").bind(order.id).run();
     assert.ok(verify(await request('/api/workspace','owner')).alerts.some(alert => alert.type === 'cash' && alert.orderId === order.id));
+  });
+  await t.test('H: TV branch scope, display allowlist, concurrent sessions and authenticated return', async () => {
+    const draftId = makeId();
+    const form = { form:'new-form', fields:[{ name:'customer', value:'Private unsaved booking' }] };
+    cookies.oldOwner = cookies.owner;
+    await signIn('owner');
+    const privateOrder = await read('owner','demo-1044');
+    verify(await request('/api/tv','owner'),404);
+    verify(await request('/api/tv/enter','packing',{branchId:'central'}),403);
+    verify(await request('/api/tv/enter','owner',{branchId:'unassigned'}),403);
+    verify(await request('/api/tv',''),401);
+    verify(await request('/api/tv/enter','owner',{branchId:'central',draftId,draft:form}));
+    assert.equal((await request('/api/tv','owner')).headers.get('cache-control'),'no-store');
+    for (const account of ['owner','oldOwner']) {
+      for (const path of ['/api/me','/api/workspace','/api/orders/demo-1044','/print/demo-1044/invoice','/api/fleet','/api/demo'])
+        assert.equal(verify(await request(path,account,undefined),423).code,'tv_locked');
+      verify(await request('/api/orders','owner',draft('Attempt while locked')),423);
+      verify(await request('/api/sign-out',account,{}),423);
+      verify(await request('/api/tv/draft/restore',account,{draftId}),423);
+      verify(await request('/api/tv/enter',account,{branchId:'lavanya'}),423);
+    }
+    assert.ok(verify(await request('/api/workspace','admin')).orders.length);
+    const restricted = await request('/api/sign-in','',{ username:'owner.demo', password:demoPassword });
+    assert.deepEqual(verify(restricted),{ mode:'tv' });
+    cookies.recoveredOwner = restricted.headers.get('set-cookie').split(';')[0];
+    verify(await request('/api/workspace','recoveredOwner'),423);
+    const board = verify(await request('/api/tv?branchId=lavanya','owner'));
+    assert.deepEqual(Object.keys(board).sort(),['branch','counts','day','generatedAt','urgent']);
+    assert.equal(board.branch,'ACCADIO Central Kitchen');
+    assert.equal(board.day,businessDate());
+    assert.ok(board.urgent.length && board.urgent.length <= 3);
+    for (const item of board.urgent) assert.deepEqual(Object.keys(item).sort(),['dueAt','reference','status']);
+    assert.ok(!JSON.stringify(board).includes('Demo') && !JSON.stringify(board).includes('money'));
+    assert.deepEqual(Object.keys(board.counts).sort(),['completed','out','preparing','ready']);
+    assert.ok(board.counts.completed >= 2);
+    const originalDue = (await db.prepare('SELECT due_at FROM orders WHERE id=?').bind('demo-1047').first()).due_at;
+    await db.prepare("UPDATE orders SET due_at=? WHERE id='demo-1047'").bind('2000-01-01T16:00:00+05:30').run();
+    const carryover = verify(await request('/api/tv','oldOwner'));
+    assert.equal(carryover.urgent[0].reference,'AC-1047');
+    assert.equal(carryover.counts.ready,board.counts.ready - 1);
+    await db.prepare("UPDATE orders SET due_at=? WHERE id='demo-1047'").bind(originalDue).run();
+
+    verify(await request('/api/tv/unlock','owner',{username:'owner.demo',password:'invalid'}),401);
+    verify(await request('/api/tv/unlock','owner',{username:'admin.demo',password:demoPassword}),403);
+    verify(await request('/api/workspace','owner'),423);
+    const unlock = await request('/api/tv/unlock','owner',{username:'owner.demo',password:demoPassword});
+    assert.equal(verify(unlock).id,'owner');
+    cookies.owner = unlock.headers.get('set-cookie').split(';')[0];
+    verify(await request('/api/workspace','oldOwner'),401);
+    verify(await request('/api/workspace','recoveredOwner'),401);
+    assert.deepEqual(verify(await request('/api/tv/draft/restore','owner',{draftId})),{ draft:form });
+    assert.deepEqual(verify(await request('/api/tv/draft/restore','owner',{draftId})),{ draft:null });
+    assert.deepEqual((await read('owner','demo-1044')).money,privateOrder.money);
+
+    const photoId = makeId();
+    const photoForm = new FormData();
+    photoForm.append('payload',JSON.stringify({branchId:'lavanya',draftId:photoId,draft:{form:'upload-form'}}));
+    photoForm.append('attachment',new File([png],'private-photo.png',{type:'image/png'}));
+    const multipart = new Request('http://localhost/api/tv/enter',{method:'POST', body:photoForm});
+    const photoLock = await runtime.dispatchFetch(multipart.url,{
+      method:'POST',headers:{cookie:cookies.admin,'content-type':multipart.headers.get('content-type')},
+      body:new Uint8Array(await multipart.arrayBuffer())
+    });
+    assert.equal(photoLock.status,200,await photoLock.text());
+    verify(await request('/api/tv/draft/restore','admin',{draftId:photoId}),423);
+    const empty = verify(await request('/api/tv','admin'));
+    assert.equal(empty.branch,'Lavanya Demo Counter');
+    assert.deepEqual(empty.counts,{preparing:0,ready:0,out:0,completed:0});
+    assert.deepEqual(empty.urgent,[]);
+    const adminUnlock = await request('/api/tv/unlock','admin',{username:'admin.demo',password:demoPassword});
+    assert.equal(verify(adminUnlock).is_owner,0);
+    cookies.admin = adminUnlock.headers.get('set-cookie').split(';')[0];
+    verify(await request('/api/fleet','admin'),403);
+    const attachment = verify(await request('/api/tv/draft/restore','admin',{draftId:photoId}));
+    assert.deepEqual(attachment.draft,{form:'upload-form'});
+    assert.equal(attachment.photo.name,'private-photo.png');
+    assert.deepEqual(Buffer.from(attachment.photo.encoded,'base64'),png);
+    const bucket = await runtime.getR2Bucket('BUCKET');
+    assert.equal((await bucket.list({prefix:'tv-drafts/'})).objects.length,0);
   });
   await t.test('Session revocation and a disabled demo mode', async () => {
     const loggedOut = verify(await request('/api/sign-out','packing',{}));

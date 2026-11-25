@@ -57,3 +57,28 @@ export function ledger(payments, total, riderId = null) {
   return { total, verified, due: total - verified, pending: pending.reduce((sum, payment) => sum + payment.amount, 0),
     cashCollected, handedOver, pendingSettlement, cashHeld: cashCollected - handedOver };
 }
+
+export async function limitedBytes(request, limit) {
+  ensure(Number(request.headers.get('content-length')) <= limit, 'The upload is too large.', 413);
+  const reader = request.body?.getReader();
+  ensure(reader, 'Choose a file first.');
+  const chunks = [];
+  let length = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    length += value.byteLength;
+    if (length > limit) {
+      await reader.cancel();
+      throw new HttpError(413, 'The upload is too large.');
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
+}
