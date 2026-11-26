@@ -692,7 +692,7 @@ function actionForm(action, itemId) {
     text(action === 'receipt' ? 'Payment reference (required for non-cash)' : 'Handover reference (optional)','reference','maxlength="120"');
   openDialog(label,`<form id="action-form" class="form" data-action="${action}" data-item="${esc(itemId)}" data-version="${order.version}" data-request="${crypto.randomUUID()}">
     ${intro ? '<p>' + intro + '</p>' : ''}${fields}<p class="feedback" aria-live="polite" hidden></p>
-    <div class="line-actions"><button type="submit" class="btn primary">${label}</button>${button('Back to order','back-order','ghost')}</div>
+    <div class="line-actions"><button type="submit" class="btn primary">${action==='assign'?'Confirm dispatch to rider':label}</button>${button('Back to order','back-order','ghost')}</div>
     </form>`);
 }
 function uploadForm() {

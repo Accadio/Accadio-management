@@ -182,7 +182,12 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     assert.ok(printPacking.includes(order.packing_number) && printPacking.includes('Happy birthday!') && printPacking.includes('TEST-BATCH'));
     assert.ok(!printInvoice.includes('TEST-BATCH') && !printInvoice.includes('Happy birthday!') && !printInvoice.includes('Staff handover QR code'));
     assert.ok(printPacking.includes('Staff handover QR code'));
-    order = await act('packing',order,'assign',{staffId:'rider-2',confirmed:true,checks:true,vehicle:'Fictional inspection'});
+    verify(await request('/api/orders/'+order.id,'rider2'),404);
+    const dispatch={staffId:'rider-2',confirmed:true,checks:true,vehicle:'Fictional inspection',requestId:makeId()};
+    const verifiedOrder=order;
+    order=await act('packing',verifiedOrder,'assign',dispatch);
+    verify(await action('packing',verifiedOrder,'assign',dispatch));
+    assert.equal((await read('packing',order.id)).events.filter(e=>e.action==='assign').length,1);
     order = await act('packing',order,'reassign',{staffId:'rider-1',confirmed:true,checks:true,vehicle:'Fictional inspection',reason:'Rider shift change'});
     assert.ok(order.events.some(event => event.action === 'reassign' && event.note.includes('Nila Thomas')));
     verify(await action('rider2',order,'accept_pickup'),404);
@@ -193,7 +198,10 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     const pickup = await act('rider1',order,'accept_pickup',{requestId});
     verify(await action('rider1',order,'accept_pickup',{requestId}));
     assert.equal((await read('packing',order.id)).events.filter(event => event.action === 'accept_pickup').length,1);
-    order = await act('rider1',pickup,'out');
+    const departure={requestId:makeId()};
+    order = await act('rider1',pickup,'out',departure);
+    verify(await action('rider1',pickup,'out',departure));
+    assert.equal((await read('packing',order.id)).events.filter(e=>e.action==='out').length,1);
     order = await act('rider1',order,'arrive');
     const proof = verify(await request('/api/orders/' + order.id + '/evidence?kind=delivery','rider1',png,'image/png'),201);
     order = await act('rider1',order,'deliver',{receiver:'Fictional recipient',confirmed:true,evidenceId:proof.id});
