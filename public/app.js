@@ -144,7 +144,10 @@ function logInForm(event) {
 function filterBrand(orders) {
   return orders.filter(order => (!selectedBrand || order.brand_id === selectedBrand) && (!selectedBranch || order.branch_id === selectedBranch));
 }
-function allOrders() { return filterBrand(context.orders); }
+function allOrders() {
+  // Rider worklists always reflect server-authorised assignments. Report filters are local to analytics.
+  return user.role === 'rider' ? context.orders : filterBrand(context.orders);
+}
 function visibleAlerts() {
   const ids = new Set(allOrders().map(order => order.id));
   return context.alerts.filter(item => ids.has(item.orderId) && !item.acknowledged);
