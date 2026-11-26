@@ -514,3 +514,16 @@ tbody, input,select,textarea{background:white}
   .operations-charts .panel, .metric, .delivery-card, .sidebar, .mast, .login-card, dialog { backdrop-filter: none; border-color: #94a3b8; }
 }
 @supports not (backdrop-filter:blur(1px)) { :root { --clear-pane: #f8faff; } }
+@media (hover:hover) and (pointer:fine) {
+  body { cursor:url(/cursor.png) 4 2, auto; }
+  :is(button,a,summary,select,input,textarea,[contenteditable],label,th,[role=button]) { cursor:auto; }
+  a[href], button:enabled, summary { cursor:pointer; }
+  :disabled { cursor:not-allowed; }
+}
+.analytics .metric:first-child {background:#2f5bff;color:white}
+.analytics .metric:first-child h2 {color:white}
+.analytics .metric {position:relative;min-height:100px}
+.spark {width:40%;height:32px;align-self:flex-end}
+.spark polyline,.trend polyline {stroke:currentColor;fill:none;stroke-width:2;vector-effect:non-scaling-stroke}
+.trend {padding:20px}.trend svg {width:100%;max-height:260px;color:#2f5bff}
+.trend .comparison {stroke:#e77720;stroke-dasharray:5 4}

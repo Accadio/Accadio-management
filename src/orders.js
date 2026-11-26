@@ -56,6 +56,15 @@ function presentOrder(order, user, payments, events = [], readyEvidence = []) {
   }
   return result;
 }
+export async function reportOrders(db,user,from,until){
+  ensure([from,until].every(d=>/^\d{4}-\d{2}-\d{2}$/.test(d)) && until>=from && Date.parse(until)-Date.parse(from)<=732*86400000,'Invalid comparison period.');
+  const args=[user.id,user.id,user.role,user.id,user.role,from,until];
+  const where=scoped+" AND (?<>'rider' OR o.rider_id=?) AND (?<>'production' OR o.status<>'draft') AND substr(o.due_at,1,10) BETWEEN ? AND ?";
+  const [orders,payments]=await db.batch([query(db,selectOrders+' WHERE '+where,...args),
+    query(db,"SELECT p.* FROM customer_ledger p JOIN orders o ON o.id=p.order_id WHERE "+where+" AND ?<>'production'",...args,user.role)]);
+  const byOrder=Object.groupBy(payments.results,p=>p.order_id);
+  return orders.results.map(o=>presentOrder({...o,state:JSON.parse(o.state)},user,byOrder[o.id]||[]));
+}
 export async function workspace(db, user) {
   const today = businessDate();
   const results = await db.batch([
@@ -71,18 +80,42 @@ export async function workspace(db, user) {
       JOIN orders o ON p.order_id=o.id JOIN staff reporter ON reporter.id=p.reported_by
       LEFT JOIN staff verifier ON verifier.id=p.verified_by WHERE ` + scoped + " AND (?<>'rider' OR o.rider_id=?)",
     user.id, user.id, user.role, user.id),
-    query(db, 'SELECT alert_id FROM alert_acknowledgements WHERE staff_id=?', user.id)
+    query(db, 'SELECT alert_id FROM alert_acknowledgements WHERE staff_id=?', user.id),
+    query(db,`SELECT n.* FROM order_notifications n JOIN orders o ON o.id=n.order_id WHERE `+scoped+`
+      AND n.audience=? AND n.recipient IN ('',?) AND (?<>'rider' OR (o.rider_id=? AND n.at>=json_extract(o.state,'$.dispatch.assignedAt')))
+      ORDER BY n.at DESC`,user.id,user.id,user.role,user.id,user.role,user.id)
   ]);
   const paymentsByOrder = Object.groupBy(results[3].results, payment => payment.order_id);
   const acknowledged = new Set(results[4].results.map(row => row.alert_id));
+  const notifications=Object.groupBy(results[5].results,n=>n.order_id);
   const alerts = [];
   const orders = results[0].results.map(order => {
     order.state = JSON.parse(order.state);
     const presented = presentOrder(order, user, paymentsByOrder[order.id] ?? []);
-    const add = (type, message) => {
-      const id = order.id + ':' + type + ':' + order.revision;
+    const notices=notifications[order.id]||[];
+    for(const n of notices){
+      const id=order.id+':event:'+n.event_id;
+      alerts.push({id,type:n.type,message:n.message,orderId:order.id,number:order.number,acknowledged:acknowledged.has(id)});
+    }
+    const add = (type, message, token=order.revision) => {
+      if(notices.some(n=>n.type===type))return;
+      const id = order.id + ':' + type + ':' + token;
       alerts.push({ id, type, message, orderId: order.id, number: order.number, acknowledged: acknowledged.has(id) });
     };
+    if(user.role==='production'){
+      if(order.status==='submitted') add('submitted','New order · accept for Production.');
+      for(const line of order.state.lines.filter(l=>l.assigneeId===user.id && !l.ready))
+        add('maker','Assigned cake · record preparation.',line.id+':'+order.revision);
+      const until=Date.parse(order.due_at)-Date.now();
+      if(['submitted','preparing'].includes(order.status)&&until>0&&until<=3600000) add('deadline','Due within an hour · check preparation.');
+    }
+    if(user.role==='rider' && ['assigned','out'].includes(order.status))
+      add(order.status,order.status==='assigned'?'Assigned delivery · accept pickup.':'Dispatched · confirm arrival.',order.state.dispatch?.assignedAt || order.revision);
+    if(packing(user) && order.status==='hold') add('hold','Order on hold · review the reason and arrange rework.');
+    if(user.role==='admin'){
+      for(const payment of presented.payments.filter(p=>!p.verified_at)) add('payment','Payment pending · review the ledger.',payment.id);
+      for(const line of order.state.lines.filter(l=>l.transfer?.short)) add('shortage','Branch shortage · reconcile the transfer.',line.id+':'+line.transfer.short);
+    }
     if (packing(user) && order.status === 'ready') add('ready', 'Ready for Packing');
     if (production(user) && order.state.needsAck) add('revision', 'Updated specifications require acknowledgement');
     if (user.role !== 'rider' && !terminal.has(order.status) && order.status !== 'draft') {
@@ -99,13 +132,14 @@ export async function workspace(db, user) {
 export async function detail(db, user, id) {
   const order = await findOrder(db, user, id);
   ensure(user.role !== 'production' || order.status !== 'draft', 'Order not found.', 404);
-  const [payments, events, evidence] = await db.batch([
+  const [payments, events, evidence, reservations] = await db.batch([
     query(db, `SELECT p.*, EXISTS(SELECT 1 FROM audit_events a WHERE a.id=p.id AND (a.note='Advance reported. Verification pending.' OR a.action='allocate')) AS is_advance, reporter.role AS reporter_role, reporter.name AS reporter_name, verifier.name AS verifier_name FROM customer_ledger p
       JOIN staff reporter ON reporter.id=p.reported_by LEFT JOIN staff verifier ON verifier.id=p.verified_by WHERE p.order_id=? ORDER BY reported_at`, id),
     query(db, 'SELECT id,actor_name,action,revision,note,at FROM audit_events WHERE order_id=? ORDER BY at DESC, rowid DESC', id),
-    query(db, 'SELECT id,kind,mime,created_at FROM evidence WHERE order_id=? ORDER BY created_at', id)
+    query(db, 'SELECT id,kind,mime,created_at FROM evidence WHERE order_id=? ORDER BY created_at', id),
+    query(db,'SELECT r.line_id,r.quantity,l.batch_reference,l.expires_on,l.quantity-l.reserved AS available FROM cake_reservations r JOIN finished_cake_lots l ON l.id=r.lot_id WHERE r.order_id=? AND r.released_at IS NULL AND ?<>\'rider\'',id,user.role)
   ]);
-  return presentOrder(order, user, payments.results, events.results, evidence.results);
+  return {...presentOrder(order, user, payments.results, events.results, evidence.results),reservations:reservations.results};
 }
 function orderInput(data) {
   ensure(['delivery', 'pickup', 'branch'].includes(data.type), 'Choose an order type.');
@@ -200,7 +234,22 @@ function prepareLine(state, id) {
   ensure(line, 'Choose an order line.');
   return line;
 }
-function updateOrder(db, order, user, action, requestId, note, at, extras = [], shift = null) {
+function eventNotices(order,action,recipient){
+  const notices=[];
+  const add=(audience,type,message,to='')=>notices.push({audience,type,message,to});
+  if(action==='submit') add('production','submitted','Submitted · review the Production sheet.');
+  if(action==='assign_maker') add('production','maker','Assigned cake · review your preparation work.',recipient);
+  if(action==='revise') add('production','revision','Specifications changed · review the revision.');
+  if(action==='line_ready' && order.status==='ready') add('packing','ready','Ready for Packing · verify the cakes.');
+  if(['hold','release_hold','fail','return_pending','return'].includes(action))
+    add('packing',action==='fail'||action==='return_pending'?'failed':action,'Order exception · review the timeline and coordinate handover.');
+  if(['assign','reassign','out'].includes(action))
+    add('rider',order.status,action==='out'?'Dispatched · confirm arrival.':'Assignment changed · open My Deliveries.',order.rider_id);
+  if(['receipt','refund','handover','fail'].includes(action))
+    add('admin',action==='fail'?'failed':'payment',action==='fail'?'Delivery failed · review the exception.':'Ledger entry · review verification.');
+  return notices;
+}
+function updateOrder(db, order, user, action, requestId, note, at, extras = [], shift = null, recipient = '') {
   const id = order.id;
   return db.batch([
     query(db, `UPDATE orders SET status=?,state=?,revision=?,rider_id=?,version=version+1,updated_at=?,
@@ -210,6 +259,9 @@ function updateOrder(db, order, user, action, requestId, note, at, extras = [], 
     order.packing_number, order.due_at, id, order.version,shift?.id??null,shift?.id??null,shift?.version??null),
     query(db, `INSERT INTO audit_events SELECT ?,?,?,?,?,?,?,? WHERE changes()=1`,
       requestId, id, user.id, user.name, action, order.revision, note, at),
+    ...eventNotices(order,action,recipient).map(n=>query(db,`INSERT OR IGNORE INTO order_notifications
+      SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM audit_events WHERE id=? AND order_id=?)`,
+      requestId,id,n.audience,n.to,n.type,n.message,at,requestId,id)),
     ...extras
   ]);
 }
@@ -256,6 +308,13 @@ export async function changeOrder(db, user, id, data) {
       }
       line.assigneeId = maker.id;
       line.assigneeName = maker.name;
+      break;
+    }
+    case 'wastage': {
+      assertAction(rolesIn('production'),['preparing','hold'],user,order);
+      const line=prepareLine(state,data.lineId), count=integer(data.quantity,1,500,'wastage quantity');
+      line.wastage=(line.wastage||0)+count;
+      note='Wastage: '+count+' × '+line.flavour+'. '+textField(data.reason,200,true);
       break;
     }
     case 'line_ready': {
@@ -469,7 +528,7 @@ export async function changeOrder(db, user, id, data) {
     default:
       ensure(false, 'Unknown order action.', 404);
   }
-  const results = await updateOrder(db, order, user, action, data.requestId, note, at, extras,shift);
+  const results = await updateOrder(db, order, user, action, data.requestId, note, at, extras,shift,data.staffId);
   ensure(results[1].meta.changes === 1, 'Someone updated this order. Reopen it before continuing.', 409);
   return detail(db, user, id);
 }

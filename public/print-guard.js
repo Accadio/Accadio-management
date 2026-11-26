@@ -48,3 +48,5 @@ window.addEventListener('pageshow',() => { cover(); void check(); });
 document.addEventListener('visibilitychange',() => { cover(); if (!document.hidden) void check(); });
 setInterval(check,5000);
 void check();
+
+document.querySelector('#test-print')?.addEventListener('click',()=>{if(!sheet.inert && !scrubbed)window.print();});

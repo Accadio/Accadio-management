@@ -31,7 +31,7 @@ function requestToken(request) {
 export async function currentUser(request, env) {
   const token = requestToken(request);
   if (!token) return null;
-  return query(env.DB, `SELECT staff.id, staff.name, staff.username, staff.role, staff.is_owner, staff_tv_modes.lock_id AS tv_lock_id
+  return query(env.DB, `SELECT staff.demo, staff.id, staff.name, staff.username, staff.role, staff.is_owner, staff_tv_modes.lock_id AS tv_lock_id
     FROM sessions JOIN staff ON staff.id=sessions.staff_id
     LEFT JOIN staff_tv_modes ON staff_tv_modes.staff_id=staff.id
     WHERE sessions.id_hash=? AND sessions.expires_at>? AND staff.active=1 AND (staff.demo=0 OR ?=1)`,

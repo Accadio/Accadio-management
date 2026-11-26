@@ -301,6 +301,33 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     assert.equal(released.lots.find(row => row.id === lot.id).reserved,0);
     assert.equal(released.reservations.some(row => row.lot_id === lot.id),false);
   });
+  await t.test('Two of five cakes can be reserved and a repeated release restores exactly five',async()=>{
+    const flavour='Five cake test', lot=verify(await request('/api/ready-stock','maker',{requestId:makeId(),brandId:'caramello',branchId:'central',flavour,weight:'1 kg',batch:'FIVE',quantity:5,expiry:addBusinessDays(businessDate(),3),qc:true}),201);
+    const booked=verify(await request('/api/orders','packing',draft('Reservation check',{lines:[{flavour,weight:'1 kg',quantity:3,price:90000}]})),201);
+    const o=await act('packing',booked,'submit');
+    const alerts=verify(await request('/api/workspace','production')).alerts;
+    const alert=alerts.find(a=>a.orderId===o.id && a.type==='submitted');assert.ok(alert);
+    verify(await request('/api/alerts/ack','production',{alertId:alert.id}));
+    assert.ok(verify(await request('/api/workspace','production')).alerts.find(a=>a.id===alert.id).acknowledged);
+    const path='/api/orders/'+o.id;
+    const allocation=verify(await request(path+'/ready-stock','packing',{requestId:makeId(),lotId:lot.id,lineId:o.state.lines[0].id,quantity:2,confirmed:true,version:o.version}),201);
+    const detail=await read('packing',o.id);assert.equal(detail.reservations[0].available,3);
+    const release={requestId:makeId(),reservationId:allocation.id,version:detail.version,reason:'Unused allocation'};
+    for(let i=0;i<2;i++)verify(await request(path+'/release-stock','packing',release));
+    assert.equal(verify(await request('/api/ready-stock','packing')).lots.find(l=>l.id===lot.id).reserved,0);
+  });
+  await t.test('Settings persist and are admin-only',async()=>{
+    const settings={name:'Test Bakery',width:'76mm'};
+    verify(await request('/api/business-settings','packing',settings),403);
+    verify(await request('/api/business-settings','admin',{...settings,width:'invalid'}),400);
+    verify(await request('/api/business-settings','admin',settings));
+    assert.equal(verify(await request('/api/workspace','owner')).settings.printer_width,'76mm');
+    verify(await request('/api/setup-directory','maker',{kind:'brand',id:'accadio',name:'Test brand'}),403);
+    verify(await request('/api/setup-directory','admin',{kind:'brand',id:'accadio',name:'Test brand'}));
+    assert.ok(verify(await request('/api/workspace','admin')).scopes.some(s=>s.brand==='Test brand'));
+    verify(await request('/api/setup-directory','admin',{kind:'staff',id:'maker',role:'admin',name:'Maker'}),400);
+    verify(await request('/print/test-page/invoice','rider1'),403);
+  });
   await t.test('I: incomplete booking, scoped invoice, receipt and settlement drilldown, report and downloads', async()=>{
     const id=makeId();
     const d={id,version:0,body:{brand:'accadio',branch:'central',bookingBranch:'central',customer:'Unfinished',fields:[{name:'customer',value:'Unfinished'}],lines:1}};

@@ -34,6 +34,6 @@ export function printOrder(order, kind, format, origin, guard = false) {
     `<dl><dt>Booked by</dt><dd>${safe(order.creator_name)}</dd><dt>Prepared by</dt><dd>${safe(state.lines.map(line => line.makerName).filter(Boolean).join(', '))}</dd>
     <dt>Packed by</dt><dd>${safe(state.check.packer)}</dd><dt>Verified by</dt><dd>${safe(state.check.verifier)}</dd>
     <dt>Assigned rider</dt><dd>${safe(order.rider_name || '—')}</dd><dt>Custody accepted by</dt><dd>${safe(state.dispatch?.pickedUpBy || '—')}</dd></dl>`}
-    ${invoice ? '' : `<div class="handover-code">${handoverCode(origin, order.id)}<div><strong>Staff handover</strong><p>Scan to open the order. Sign in and confirm custody in the app.</p></div></div>`}
-    <p class="print-help">Use your browser’s Print or Save as PDF command.</p></main></body></html>`;
+    ${invoice || order.id==='test-page' ? '' : `<div class="handover-code">${handoverCode(origin, order.id)}<div><strong>Staff handover</strong><p>Scan to open the order. Sign in and confirm custody in the app.</p></div></div>`}
+    <p class="print-help">Use your browser’s Print or Save as PDF command.</p>${guard?'<button class="btn secondary print-help" id="test-print">Print this document</button>':''}</main></body></html>`;
 }

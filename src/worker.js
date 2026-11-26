@@ -1,3 +1,4 @@
+import cursor from '../public/cursor.png';
 import logo from '../public/accadio.png';
 import inter from '../public/fonts/inter.woff2';
 import manrope from '../public/fonts/manrope.woff2';
@@ -12,13 +13,14 @@ import tvScript from '../public/tv.js';
 import printGuard from '../public/print-guard.js';
 import { currentUser, identity, signIn, signOut, unlockTv } from './auth.js';
 import { demoPassword, demoUsers } from './demo.js';
-import { changeOrder, createOrder, detail, findOrder, workspace } from './orders.js';
+import { changeOrder, createOrder, detail, findOrder, reportOrders, workspace } from './orders.js';
 import { printOrder } from './print.js';
 import { enterTv, readTv, restoreTvDraft, tvLocked } from './tv.js';
 import { availableForLine, listReadyStock, recordCakeLot, releaseCake, reserveCake } from './stock.js';
-import { body, ensure, HttpError, limitedBytes, output, query } from './shared.js';
+import { body, ensure, HttpError, limitedBytes, output, query, textField } from './shared.js';
 
 const assets = new Map([
+  ['/cursor.png',[cursor,'image/png']],
   ['/accadio.png',[logo,'image/png']],
   ['/inter.woff2',[inter,'font/woff2']],
   ['/manrope.woff2',[manrope,'font/woff2']],
@@ -68,6 +70,17 @@ async function handle(request, env) {
   if (method === 'GET' && path === '/api/me') return output(identity(user));
   if (method === 'POST' && path === '/api/tv/enter') return enterTv(request, env, user);
   if (method === 'POST' && path === '/api/tv/draft/restore') return restoreTvDraft(request, env, user);
+  if(path==='/api/report-orders' && method==='GET') return output(await reportOrders(env.DB,user,url.searchParams.get('from'),url.searchParams.get('until')));
+  const testPrint=/^\/print\/test-page\/(invoice|packing)$/.exec(path);
+  if(testPrint && ['GET','HEAD'].includes(method)){
+    ensure(user.role==='admin','Admin access required.',403);
+    const settings=await query(env.DB,'SELECT * FROM business_settings WHERE demo=?',user.demo).first();
+    const sample={id:'test-page',number:'PRINT TEST',invoice_number:'TEST',packing_number:'TEST',brand_name:settings?.business_name||'ACCADIO',
+      booking_name:'Printer test',due_at:new Date().toISOString(),creator_name:user.name,revision:1,money:{total:10000,verified:0,due:10000},
+      state:{customer:'Sample customer',recipient:'Sample recipient',check:{packer:'Sample',verifier:'Sample'},deliveryCharge:0,discount:0,
+        lines:[{flavour:'Sample cake',weight:'1 kg',quantity:1,price:10000,batch:'Sample batch'}]}};
+    return new Response(method==='HEAD'?null:printOrder(sample,testPrint[1],url.searchParams.get('format'),url.origin,true),{headers:{...securityHeaders,'Content-Type':'text/html; charset=utf-8'}});
+  }
   if (path === '/api/ready-stock' && method === 'GET') return listReadyStock(env.DB,user);
   if (path === '/api/ready-stock' && method === 'POST') return recordCakeLot(request,env.DB,user);
   const stock = /^\/api\/orders\/([\w-]+)\/ready-stock$/.exec(path);
@@ -75,7 +88,40 @@ async function handle(request, env) {
   if (stock && method === 'POST') return reserveCake(request,env.DB,user,stock[1]);
   const release = /^\/api\/orders\/([\w-]+)\/release-stock$/.exec(path);
   if (release && method === 'POST') return releaseCake(request,env.DB,user,release[1]);
-  if (method === 'GET' && path === '/api/workspace') return output(await workspace(env.DB, user));
+  if(path==='/api/setup-directory' && method==='POST'){
+    ensure(user.role==='admin','Admin access required.',403);
+    const data=await body(request), id=textField(data.id,80,true), name=textField(data.name,100,true);
+    // Shared directory records can only be changed when every affected scope is managed.
+    const fields={brand:'brand_id',branch:'branch_id',staff:'staff_id'};
+    ensure(Object.hasOwn(fields,data.kind),'Invalid directory.');
+    const column=fields[data.kind];
+    const allowed=await query(env.DB,`SELECT COUNT(*) AS n FROM staff_scopes s WHERE s.${column}=? GROUP BY s.${column}
+      HAVING MIN(EXISTS(SELECT 1 FROM staff_scopes a WHERE a.staff_id=? AND a.brand_id=s.brand_id AND a.branch_id=s.branch_id))=1
+      AND MIN((SELECT demo FROM staff WHERE id=s.staff_id)=?)=1`,id,user.id,user.demo).first();
+    ensure(allowed,'This record includes another scope or environment.',403);
+    if(data.kind==='staff'){
+      ensure(['production','packing','rider'].includes(data.role),'Select a staff role.');
+      const result=await query(env.DB,"UPDATE staff SET name=?,role=? WHERE id=? AND role<>'admin' AND (role=? OR (NOT EXISTS(SELECT 1 FROM rider_shifts WHERE rider_id=? AND ended_at IS NULL) AND NOT EXISTS(SELECT 1 FROM orders WHERE rider_id=? AND status NOT IN ('completed','returned','delivered'))))",name,data.role,id,data.role,id,id).run();
+      ensure(result.meta.changes,'This staff account cannot be changed during an active assignment.',409);
+    }else{
+      await query(env.DB,'UPDATE '+(data.kind==='brand'?'brands':'branches')+' SET name=? WHERE id=?',name,id).run();
+    }
+    return output({ok:true});
+  }
+  if (path === '/api/business-settings' && method === 'POST') {
+    ensure(user.role==='admin','Admin access required.',403);
+    const data=await body(request);
+    const name=textField(data.name,100,true);
+    ensure(['76mm','A4'].includes(data.width),'Choose a supported printer width.');
+    await query(env.DB,'INSERT INTO business_settings VALUES(?,?,?) ON CONFLICT(demo) DO UPDATE SET business_name=excluded.business_name,printer_width=excluded.printer_width',user.demo,name,data.width).run();
+    return output({ok:true});
+  }
+  if (method === 'GET' && path === '/api/workspace') {
+    const result=await workspace(env.DB,user);
+    if(user.role==='admin') result.directory=(await query(env.DB,`SELECT DISTINCT e.id,e.name,e.role FROM staff e JOIN staff_scopes s ON s.staff_id=e.id JOIN staff_scopes a ON a.staff_id=? AND a.brand_id=s.brand_id AND a.branch_id=s.branch_id WHERE e.demo=? AND e.role<>'admin' AND e.active=1 ORDER BY e.name`,user.id,user.demo).all()).results;
+    if(user.role==='admin') result.settings=await query(env.DB,'SELECT * FROM business_settings WHERE demo=?',user.demo).first();
+    return output(result);
+  }
   if (path === '/api/orders' && method === 'POST') return output(await createOrder(env.DB, user, await body(request)), 201);
   if(path==='/api/customer-funds' && method==='POST')return output(await changeFund(env.DB,user,await body(request)));
   if (path === '/api/shifts' && method === 'POST') return output(await changeShift(env.DB,user,await body(request)));
