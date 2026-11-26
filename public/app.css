@@ -452,3 +452,65 @@ tbody, input,select,textarea{background:white}
 @media(prefers-reduced-motion:no-preference){.login-card{animation-duration:500ms}}
 @media(prefers-reduced-transparency:reduce),(prefers-contrast:more){.sidebar,.nav.active,.login-card,.mast,dialog{background:#fff;backdrop-filter:none}.tv-metric{background:#273865;backdrop-filter:none}}
 @supports not (backdrop-filter:blur(1px)){.sidebar,.mast,.login-card,dialog{background:#fff}.tv-metric{background:#273865}}
+
+/* The uploaded mark has a square transparent canvas and a wide central imprint. */
+.wordmark {
+  width: 142px;
+  aspect-ratio: 2 / 1;
+  object-fit: cover;
+  padding: 4px 12px;
+  border-radius: 12px;
+  background: #182950;
+}
+.login-brand .wordmark, .tv .wordmark { background: transparent; padding-inline: 0; }
+.print-sheet .wordmark, .invoice-drawer .wordmark { width: 136px; }
+@media print { .wordmark { print-color-adjust: exact; } }
+
+@media screen {
+  :root {
+    --clear-pane: linear-gradient(125deg, #ffffffdc, #ffffff93 60%, #d9e7ffae);
+    --clear-edge: inset 0 1px 0 #fff, inset 1px 0 0 #ffffffab, 0 7px 23px -14px #29457864;
+    --canvas-gradient: radial-gradient(ellipse at 6% 18%, #d3e3ff, transparent 36%),
+      radial-gradient(ellipse at 85% 12%, #dcdafa, transparent 48%), #f4f7fb;
+  }
+  .sidebar, .mast, .login-card, .panel, .metric, dialog, .side-workspace {
+    background: var(--clear-pane);
+    border-color: #ffffffc7;
+    box-shadow: var(--clear-edge);
+  }
+  .login-content { background: radial-gradient(ellipse at 8% 32%, #bbceff, transparent 60%), linear-gradient(125deg, #dee7fc, #f3f6ff 62%, #d7d8fa); }
+  .panel-head { background: transparent; }
+  .panel > .panel-head:first-child { border-radius: inherit; }
+  .operations-charts .panel-body { padding-top: 15px; }
+  .side-workspace, .secondary, .light, .order-link { color: #2449a7; }
+  .demo-badge, .nav .count, .booking-summary { background: #edf2ff; color: #27478a; }
+  .context-date, .row-secondary, .metric h2 { color: var(--muted); }
+  .shell td, .dialog-content td { background: #fff; border-color: #e2e8f0; }
+  .dialog-head { background: linear-gradient(120deg, #fbfdfff5, #e1eaffed); }
+  .tv-metric { box-shadow: inset 0 1px 0 #ffffff85, inset 0 -1px 0 #89baff55, 0 12px 36px #101f482e; }
+  :is(button, a, input, textarea, select):focus-visible { outline-color: #4164e0; }
+  @supports (backdrop-filter:blur(1px)) {
+    .operations-charts .panel, .metric, .delivery-card { backdrop-filter: blur(12px) saturate(1.15); }
+  }
+}
+@media screen and (prefers-reduced-motion:no-preference) {
+  .btn, .icon-btn, .account, button.metric, .nav {
+    transition: transform 350ms var(--ease-out), box-shadow 350ms var(--ease-out), background-color 180ms var(--ease-out);
+  }
+  #notice:not(:empty) { animation: panel-open 350ms var(--ease-out); }
+  @media (hover:hover) {
+    :is(.btn, .icon-btn, .account, button.metric):enabled:hover {
+      transform: translateY(-1px);
+      box-shadow: 0 4px 12px #253e7524;
+    }
+  }
+  :is(.btn, .icon-btn, .account, button.metric, .nav):enabled:active {
+    transform: scale(.98);
+    transition-duration: 60ms;
+  }
+}
+@media (prefers-reduced-transparency:reduce), (prefers-contrast:more) {
+  :root { --clear-pane: #fff; --clear-edge: none; }
+  .operations-charts .panel, .metric, .delivery-card, .sidebar, .mast, .login-card, dialog { backdrop-filter: none; border-color: #94a3b8; }
+}
+@supports not (backdrop-filter:blur(1px)) { :root { --clear-pane: #f8faff; } }
