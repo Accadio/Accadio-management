@@ -79,7 +79,7 @@ export async function customerInvoicePdf(data) {
   function start(){
     page=pdf.addPage([595,842]);
     // Show the white artwork against ink while preserving its transparent square canvas.
-    page.drawRectangle({x:40,y:755,width:136,height:68,color:rgb(.094,.161,.314)});
+    page.drawRectangle({x:40,y:755,width:136,height:68,color:rgb(.118,.290,.212)});
     const size=mark.scaleToFit(123,123);
     page.drawImage(mark,{x:108-size.width/2,y:789-size.height/2,...size});
     words('CUSTOMER INVOICE',375,789,177,12);words(d.invoice_number,375,766,177,14);

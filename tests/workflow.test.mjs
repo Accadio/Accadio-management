@@ -141,6 +141,7 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     order = await prep(order,order.state.lines[0]);
     assert.equal(order.state.lines[0].makerName,'Ishan Roy');
     assert.equal(order.state.lines[0].batch,'TEST-BATCH');
+    assert.equal(order.state.lines[0].ingredients,'Flour 400 g lot TEST-01');
     assert.equal(order.status,'preparing');
     assert.equal(order.state.lines[1].ready,false);
     order = await prep(order,order.state.lines[1]);

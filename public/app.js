@@ -253,7 +253,7 @@ function home() {
   const slices=Object.keys(statusNames).map((k,i)=>{
     const n=today.filter(o=>o.status===k).length;
     const share=today.length?n/today.length*100:0;
-    const color=['#2f5bff','#7089ff','#bab9fc','#5247bb','#ff9c58'][i%5];
+    const color=['#12674e','#74ac92','#c1dfbb','#4b856d','#db9760'][i%5];
     const arc=n?`<circle cx="57" cy="57" r="43" fill="none" stroke="${color}" stroke-width="12" pathLength="100" stroke-dasharray="${share} ${100-share}" stroke-dashoffset="${-offset}"/>`:'';
     offset+=share;return arc;
   }).join('');
@@ -266,9 +266,9 @@ function home() {
     <div class="operations-charts"><section class="panel panel-body"><h2>Order trend</h2><p>Orders by due date · last seven days</p>
     <svg viewBox="0 0 512 133" role="img" aria-label="${days.map(d=>d.day+' '+d.value+' orders').join(', ')}">
     <path d="M16 102 H496 M16 62 H496 M16 22 H496" fill="none" stroke="#E2E8F0"/>
-    <polyline points="${points.map(p=>p.join(',')).join(' ')}" fill="none" stroke="#2F5BFF" stroke-width="3"/>
-    ${points.map(([x,y],i)=>'<circle cx="'+x+'" cy="'+y+'" r="4" fill="#2F5BFF"/><text x="'+x+'" y="'+(y-8)+'" text-anchor="middle">'+days[i].value+'</text><text x="'+x+'" y="126" text-anchor="middle">'+days[i].day+'</text>').join('')}</svg></section>
-    <section class="panel panel-body"><h2>Today’s status</h2><svg class="donut" viewBox="0 0 114 114" aria-hidden="true"><circle cx="57" cy="57" r="43" fill="none" stroke="#edf2ff" stroke-width="12"/><g transform="rotate(-90 57 57)">${slices}</g><text x="57" y="63" text-anchor="middle">${today.length}</text></svg>${Object.entries(statusNames).filter(([k])=>today.some(o=>o.status===k)).map(([k,label])=>'<div class="status-line"><span>'+label+'</span><strong>'+today.filter(o=>o.status===k).length+'</strong></div>').join('')||empty('No orders due today.')}</section></div>`+
+    <polyline points="${points.map(p=>p.join(',')).join(' ')}" fill="none" stroke="#087853" stroke-width="3"/>
+    ${points.map(([x,y],i)=>'<circle cx="'+x+'" cy="'+y+'" r="4" fill="#087853"/><text x="'+x+'" y="'+(y-8)+'" text-anchor="middle">'+days[i].value+'</text><text x="'+x+'" y="126" text-anchor="middle">'+days[i].day+'</text>').join('')}</svg></section>
+    <section class="panel panel-body"><h2>Today’s status</h2><svg class="donut" viewBox="0 0 114 114" aria-hidden="true"><circle cx="57" cy="57" r="43" fill="none" stroke="#e3efe8" stroke-width="12"/><g transform="rotate(-90 57 57)">${slices}</g><text x="57" y="63" text-anchor="middle">${today.length}</text></svg>${Object.entries(statusNames).filter(([k])=>today.some(o=>o.status===k)).map(([k,label])=>'<div class="status-line"><span>'+label+'</span><strong>'+today.filter(o=>o.status===k).length+'</strong></div>').join('')||empty('No orders due today.')}</section></div>`+
     listPart('Priorities',priorities,{extra:button('View all orders','nav:orders','ghost')});
 }
 function orderTable(orders, options = {}) {
@@ -360,7 +360,10 @@ function analytics() {
     return '<section class="metric"><h2>'+name+'</h2><strong>'+(currency?money(total):total)+'</strong><svg class="spark" viewBox="0 0 300 60" aria-hidden="true"><polyline points="'+points(v,Math.max(1,...v))+'"/></svg></section>';
   }).join('');
   const a=values(dates,metrics[0][1]),b=values(prior,metrics[0][1]),max=Math.max(1,...a,...b);
-  return title+controls+'<div class="metrics analytics">'+cards+'</div><section class="panel panel-body trend"><h2>'+metrics[0][0]+'</h2><p>Cobalt · selected period &nbsp; Orange · '+prior[0]+' to '+prior.at(-1)+'</p><svg viewBox="0 0 300 60" role="img" aria-label="Daily counts: '+a.join(', ')+'; previous: '+b.join(', ')+'"><polyline class="comparison" points="'+points(b,max)+'"/><polyline points="'+points(a,max)+'"/></svg></section>';
+  const selected=dates.flatMap(day=>groups[day]||[]);
+  const breakdown=Object.entries(Object.groupBy(selected,o=>o.status)).map(([key,items])=>
+    '<div class="status-line"><span class="status status-'+esc(key)+'">'+esc(statusNames[key])+'</span><strong>'+items.length+'</strong></div>').join('')||empty('No orders in the selected period.');
+  return title+controls+'<div class="metrics analytics">'+cards+'</div><div class="operations-charts"><section class="panel panel-body trend"><h2>'+metrics[0][0]+'</h2><p>Emerald · selected period &nbsp; Orange · '+prior[0]+' to '+prior.at(-1)+'</p><svg viewBox="0 0 300 60" role="img" aria-label="Daily counts: '+a.join(', ')+'; previous: '+b.join(', ')+'"><polyline class="comparison" points="'+points(b,max)+'"/><polyline points="'+points(a,max)+'"/></svg></section><section class="panel panel-body"><h2>Status breakdown</h2>'+breakdown+'</section></div>';
 }
 function view() {
   const orders = allOrders();
@@ -680,7 +683,9 @@ function actionForm(action, itemId) {
   if (action === 'revise') fields += text('New exact inscription','inscription','maxlength="250" value="' + esc(line?.inscription) + '"');
   if(action.startsWith('branch_'))fields+=text('Quantity','quantity','type="number" min="0" required');
   if(action==='branch_receive')fields+=text('Short quantity','short','type="number" min="0" value="0"')+area('Shortage reason','reason','maxlength="250"');
-  if (action === 'line_ready') fields=check('Cake and batch passed the quality check','qc','required');
+  if (action === 'line_ready') fields=check('Cake and batch passed the quality check','qc','required')+
+    '<details><summary>Optional preparation details</summary>'+text('Batch reference','batch','maxlength="90" value="'+esc(line.batch||'')+'"')+
+    '<label>Ingredient lots / actual use<textarea name="ingredients" maxlength="500">'+esc(line.ingredients||'')+'</textarea></label></details>';
   if (action === 'pack' || action === 'verify') fields += check('I checked the current revision, flavour, weight, quantity, inscription, design, accessories, packaging, batch and quality release','checked','required');
   if (action === 'assign' || action === 'reassign') fields += text('Vehicle / day log','vehicle','required maxlength="100"') +
     check('Confirmed time, place, availability, outstanding balance, payment method and delivery charge','confirmed','required') +
