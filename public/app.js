@@ -12,6 +12,7 @@ const statusNames = {
 };
 const types = { delivery: 'Delivery', pickup: 'Counter Pickup', branch: 'Branch Order' };
 const glyphs = {
+  search: '<circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/>',
   cake: '<path d="M3 17h18v4H3zM5 17v-5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v5M9 10V7m6 3V7m-6-3h.01m6 0h.01M5 14c2 2 4 2 7 0 3 2 5 2 7 0"/>',
   home: '<path d="m3 10 9-7 9 7v10H3zM9 20v-6h6v6"/>',
   box: '<path d="m3 7 9-4 9 4v10l-9 4-9-4zM3 7l9 4 9-4m-9 4v10M7.5 5 17 9"/>',
@@ -124,6 +125,8 @@ function showLogin() {
       </div></div>` : ''}
     </section></main></div>`;
 }
+const motion = Object.fromEntries(Object.entries({entry:580,selection:400,update:350,drawer:680})
+  .map(([key,duration])=>[key,{duration,easing:'cubic-bezier(.16,1,.3,1)'}]));
 function logInForm(event) {
   event.preventDefault();
   const form = event.target;
@@ -135,7 +138,7 @@ function logInForm(event) {
     context = await api('/api/workspace');
     render();
     if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      app.querySelector('.main')?.animate([{opacity:0,transform:'translateY(6px)'},{opacity:1,transform:'none'}], {duration:500,easing:'cubic-bezier(.16,1,.3,1)'});
+      app.querySelector('.main')?.animate([{opacity:0,transform:'translateY(6px)'},{opacity:1,transform:'none'}], motion.entry);
     }
     await restoreDraft();
     await openScannedOrder();
@@ -174,7 +177,8 @@ function render({ preserve = false, slide = false } = {}) {
     </aside>
     <div><header class="mast"><button type="button" class="icon-btn menu-button" aria-label="Workspace menu" aria-expanded="${menuOpen}" data-click="menu">${icon('menu')}</button>
       <div class="crumb"><span>Bakery operations</span>${icon('chevron')}<strong>${active[2]}</strong></div>
-      <div class="mast-actions">${demo?.enabled ? '<span class="demo-badge">Demo</span>' : ''}
+      <div class="mast-actions">${user.role==='admin' && current==='home' ? `<form id="home-search"><input aria-label="Search orders" id="home-query" type="search" placeholder="Search orders" required><button type="submit" aria-label="Find orders" class="icon-btn">${icon('search')}</button></form>
+          ${button('Alerts ('+pending+')','nav:alerts','secondary','bell')}${button('Open TV Mode','nav:tv','primary','tv')}<details class="account-menu"><summary>${esc(initials(user.name))}</summary><div><strong>${esc(user.name)}</strong>${button('Sign out','signout','ghost')}</div></details>` : ''}${demo?.enabled ? '<span class="demo-badge">Demo</span>' : ''}
         <button type="button" class="icon-btn" aria-label="Refresh" title="Refresh" data-click="refresh">${icon('refresh')}</button>
         ${canPack() && current !== 'home' ? button('New order', 'new', 'primary', 'plus') : ''}</div>
     </header>
@@ -191,12 +195,12 @@ function render({ preserve = false, slide = false } = {}) {
   const indicator = app.querySelector('.nav.active .nav-indicator');
   if (slide && indicator && previousNav != null && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
     const offset = previousNav - indicator.closest('.nav').getBoundingClientRect().top;
-    if (offset) indicator.animate([{ transform:'translateY(' + offset + 'px)' }, { transform:'translateY(0)' }], { duration:350, easing:'cubic-bezier(.16,1,.3,1)' });
+    if (offset) indicator.animate([{ transform:'translateY(' + offset + 'px)' }, { transform:'translateY(0)' }], motion.selection);
   }
   if(preserve && !matchMedia('(prefers-reduced-motion: reduce)').matches){
     for(const metric of app.querySelectorAll('.metric')){
       const value=metric.querySelector('strong'),label=metric.querySelector('h2').textContent;
-      if(counts.has(label)&&counts.get(label)!==value.textContent)value.animate([{opacity:.55,transform:'translateY(4px)'},{opacity:1,transform:'none'}],{duration:350,easing:'cubic-bezier(.16,1,.3,1)'});
+      if(counts.has(label)&&counts.get(label)!==value.textContent)value.animate([{opacity:.55,transform:'translateY(4px)'},{opacity:1,transform:'none'}],motion.update);
     }
   }
   animateChangedRows();
@@ -258,7 +262,7 @@ function home() {
     offset+=share;return arc;
   }).join('');
   const priorities=orders.filter(o=>!['draft','delivered','completed','returned'].includes(o.status)).sort((a,b)=>a.due_at.localeCompare(b.due_at));
-  return '<div class="page-title admin-title"><h1>Operations overview</h1>'+button('Open TV Mode','nav:tv','primary','tv')+'</div>'+
+  return '<div class="page-title admin-title"><h1>Welcome, '+esc(user.name.split(' ')[0])+'</h1></div>'+
     `<div class="metrics">${count('board','Today’s orders',today,'Due today','nav:orders')}
     ${count('cake','In preparation',preparing,'In the kitchen','filter:preparing')}
     ${count('truck','In delivery',assigned,'Assigned to riders','nav:delivery')}
@@ -838,7 +842,7 @@ function animateChangedRows() {
   changedRows = [];
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   for (const row of app.querySelectorAll('[data-order-row]')) {
-    if (changed.has(row.dataset.orderRow)) row.animate([{ opacity:.55, transform:'translateY(-5px)' }, { opacity:1, transform:'none' }], { duration:250, easing:'cubic-bezier(.16,1,.3,1)' });
+    if (changed.has(row.dataset.orderRow)) row.animate([{ opacity:.55, transform:'translateY(-5px)' }, { opacity:1, transform:'none' }], motion.update);
   }
 }
 function nav(target) {
@@ -848,7 +852,7 @@ function nav(target) {
     filters = {};
     menuOpen = false;
     render({ slide:true });
-    if(!matchMedia('(prefers-reduced-motion: reduce)').matches) app.querySelector('.main')?.animate([{opacity:.72,transform:'translateY(5px)'},{opacity:1,transform:'none'}],{duration:350,easing:'cubic-bezier(.16,1,.3,1)'});
+    if(!matchMedia('(prefers-reduced-motion: reduce)').matches) app.querySelector('.main')?.animate([{opacity:.72,transform:'translateY(5px)'},{opacity:1,transform:'none'}],motion.entry);
     if(target==='invoices')void loadInvoices();
     if (target === 'stock') void loadStock();
     document.querySelector('#content h1')?.setAttribute('tabindex','-1');
@@ -971,6 +975,9 @@ document.addEventListener('submit', event => {
     await api('/api/setup-directory',{data:{...Object.fromEntries(new FormData(form)),kind:form.dataset.kind,id:form.dataset.id}});
     delete form.dataset.editing;await refresh();toast('Directory saved.');
   });
+  if(form.id==='home-search'){
+    const q=form.querySelector('input').value.trim();nav('orders');filters={q};render();return;
+  }
   if(form.id==='business-settings') return runForm(form,async()=>{
     await api('/api/business-settings',{data:Object.fromEntries(new FormData(form))}); delete form.dataset.editing;await refresh();toast('Settings saved.');
   });
@@ -1085,7 +1092,7 @@ async function openInvoice(id,trigger,previousPanel=null) {
   dialog.dataset.returnOrder=fromOrder?id:'';
   if(trigger && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
     const r=trigger.getBoundingClientRect();
-    dialog.animate([{transform:'translateX(32px)',clipPath:'inset('+Math.max(0,Math.min(innerHeight*.85,r.y))+'px 0 0 0)',opacity:.45},{transform:'none',clipPath:'inset(0)',opacity:1}],{duration:600,easing:'cubic-bezier(.16,1,.3,1)'});
+    dialog.animate([{transform:'translateX(32px)',clipPath:'inset('+Math.max(0,Math.min(innerHeight*.85,r.y))+'px 0 0 0)',opacity:.45},{transform:'none',clipPath:'inset(0)',opacity:1}],motion.drawer);
   }
 }
 let reportData=null,reportKey='',reportRequest=0;
@@ -1267,15 +1274,24 @@ function saveView() {
     active?.name && app.contains(active) ? ['name',active.name] :
     active?.dataset.order && app.contains(active) ? ['data-order',active.dataset.order] :
     active?.dataset.click && app.contains(active) ? ['data-click',active.dataset.click] : null;
-  return { focus, y:window.scrollY, fields:controls(document.querySelector('#filter-form')),
+  const selection=typeof active?.selectionStart==='number' ? [active.selectionStart,active.selectionEnd,active.selectionDirection] : null;
+  return { focus, selection, accountOpen:app.querySelector('.account-menu')?.open, homeQuery:document.querySelector('#home-query')?.value, y:window.scrollY, fields:controls(document.querySelector('#filter-form')),
     tables:Array.from(app.querySelectorAll('.table-scroll'), wrapper => wrapper.scrollLeft) };
 }
 function restoreView(saved, { focus = true } = {}) {
+  const account=app.querySelector('.account-menu');
+  if(account && saved.accountOpen)account.open=true;
+  const search=document.querySelector('#home-query');
+  if(search && saved.homeQuery!==undefined) search.value=saved.homeQuery;
   const filter = document.querySelector('#filter-form');
   if (filter) fillControls(filter, saved.fields);
   if (focus && saved.focus) {
     const [attr,value] = saved.focus;
-    if (['id','name','data-order','data-click'].includes(attr)) app.querySelector('[' + attr + '="' + CSS.escape(value) + '"]')?.focus({ preventScroll:true });
+    if (['id','name','data-order','data-click'].includes(attr)) {
+      const target=app.querySelector('[' + attr + '="' + CSS.escape(value) + '"]');
+      target?.focus({preventScroll:true});
+      if(saved.selection && typeof target?.selectionStart==='number')target.setSelectionRange(...saved.selection);
+    }
   }
   if (saved.tables) app.querySelectorAll('.table-scroll').forEach((wrapper,index) => { wrapper.scrollLeft = saved.tables[index] ?? 0; });
   window.scrollTo(0, saved.y ?? 0);
@@ -1541,7 +1557,7 @@ async function start() {
     context = await api('/api/workspace');
     render();
     if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      app.querySelector('.main')?.animate([{opacity:0,transform:'translateY(6px)'},{opacity:1,transform:'none'}], {duration:500,easing:'cubic-bezier(.16,1,.3,1)'});
+      app.querySelector('.main')?.animate([{opacity:0,transform:'translateY(6px)'},{opacity:1,transform:'none'}], motion.entry);
     }
     await restoreDraft();
     await openScannedOrder();

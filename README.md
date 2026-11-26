@@ -2,18 +2,19 @@
 
 Staff software for ACCADIO – The Bake Cafe, Caramello Cakestry and Lavanya Bakery. The first review milestone covers cake order fulfilment. The Worker stores shared records in D1 and private design and delivery photos in R2. The demo branches, balances and people are fictional.
 
+Normal startup uses `npm run db:local` and `npm run dev`. Sign in with a provisioned staff account. Production requires the existing live D1 and private R2 bindings. The checked-in resource names identify the development resources. Switching modes does not convert or remove records. Keep live records in their own database.
+
 ## Run a private local demo
 
 Use Node.js 22.13 or later. Run these commands from the repository root.
 
 ```sh
 npm ci
-npm run db:local
 npm test
-npm run dev
+npm run dev:demo
 ```
 
-Open the localhost URL printed by Wrangler, choose a fictional account on the sign-in page and select **Sign in**. Use the app’s **Sign out** control when switching people. Each account has a separate server session and identity. The app seeds demo records on the first valid demo sign-in attempt. Wrangler persists local D1 and R2 in the ignored `.wrangler/state` directory. `npm test` uses a separate fresh database and bucket.
+Open the localhost URL printed by Wrangler, choose a fictional account on the sign-in page and select **Sign in**. Use the app’s **Sign out** control when switching people. Each account has a separate server session and identity. The app seeds demo records on the first valid demo sign-in attempt. Wrangler persists local D1 and R2 in the isolated `.wrangler/development-demo` directory. `npm test` uses a separate fresh database and bucket.
 
 ## Walk through the milestone
 

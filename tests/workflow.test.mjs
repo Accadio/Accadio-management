@@ -501,6 +501,12 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     const loggedOut = verify(await request('/api/sign-out','packing',{}));
     assert.equal(loggedOut.ok,true);
     verify(await request('/api/workspace','packing'),401);
+    await db.prepare("INSERT INTO staff(id,username,name,role,password_hash,demo) VALUES('isolation-test','isolated','Test staff','admin','unused',0)").run();
+    assert.equal(verify(await request('/api/demo','')).enabled,false);
+    verify(await request('/api/sign-in','',{username:'owner.demo',password:demoPassword}),409);
+    verify(await request('/api/workspace','owner'),401);
+    assert.equal((await db.prepare("SELECT demo FROM staff WHERE id='isolation-test'").first()).demo,0);
+    await db.prepare("DELETE FROM staff WHERE id='isolation-test'").run();
     await runtime.setOptions(convertV4MiniflareOptions({
       modules: true, scriptPath: 'dist/server/index.js', compatibilityDate: '2026-11-20',
       d1Databases: ['DB'], r2Buckets: ['BUCKET'], bindings: { DEMO_MODE: '0' }

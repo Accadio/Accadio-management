@@ -34,7 +34,7 @@ export async function currentUser(request, env) {
   return query(env.DB, `SELECT staff.demo, staff.id, staff.name, staff.username, staff.role, staff.is_owner, staff_tv_modes.lock_id AS tv_lock_id
     FROM sessions JOIN staff ON staff.id=sessions.staff_id
     LEFT JOIN staff_tv_modes ON staff_tv_modes.staff_id=staff.id
-    WHERE sessions.id_hash=? AND sessions.expires_at>? AND staff.active=1 AND (staff.demo=0 OR ?=1)`,
+    WHERE sessions.id_hash=? AND sessions.expires_at>? AND staff.active=1 AND staff.demo=? AND NOT EXISTS(SELECT 1 FROM staff other WHERE other.demo<>staff.demo)`,
   await digest(token), new Date().toISOString(), Number(env.DEMO_MODE === '1')).first();
 }
 async function tryLogin(db, key) {
@@ -53,10 +53,11 @@ async function authenticate(request, env) {
   const attemptKey = await digest(username + ':' + (request.headers.get('cf-connecting-ip') ?? 'local'));
   await tryLogin(db, attemptKey);
   if (env.DEMO_MODE === '1' && demoUsers.some(user => user.username === username)) {
+    ensure(!await query(db,'SELECT 1 FROM staff WHERE demo=0 LIMIT 1').first(),'Development samples require a separate database.',409);
     const demoHash = await hashPassword(demoPassword, 'accadio-fictional-demo');
     await prepareDemo(db, demoHash);
   }
-  const user = await query(db, 'SELECT * FROM staff WHERE username=? AND active=1 AND (demo=0 OR ?=1)',
+  const user = await query(db, 'SELECT * FROM staff WHERE username=? AND active=1 AND demo=? AND NOT EXISTS(SELECT 1 FROM staff other WHERE other.demo<>staff.demo)',
     username, Number(env.DEMO_MODE === '1')).first();
   const computed = await hashPassword(password, user?.password_hash.split('.')[0] ?? 'missing-account');
   ensure(user && matches(computed, user.password_hash), 'The username or password is incorrect.', 401);

@@ -59,7 +59,8 @@ async function handle(request, env) {
     return tvLocked();
   }
   if (method === 'GET' && path === '/api/demo') {
-    return output(env.DEMO_MODE === '1' ? {
+    const demoEnabled=env.DEMO_MODE==='1' && !await query(env.DB,'SELECT 1 FROM staff WHERE demo=0 LIMIT 1').first();
+    return output(demoEnabled ? {
       enabled: true, password: demoPassword,
       accounts: demoUsers.map(({ username, name, role, is_owner }) => ({ username, name, role, is_owner }))
     } : { enabled: false });
