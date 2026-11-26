@@ -1,3 +1,4 @@
+import logo from '../public/accadio.png';
 import { PDFDocument, rgb } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
 import latin from './fonts/NotoSans-Regular.ttf';
@@ -54,6 +55,7 @@ export async function pdfRegister(title,lines) {
 export async function customerInvoicePdf(data) {
   const pdf=await PDFDocument.create();
   const d=data.document;
+  const mark=await pdf.embedPng(logo);
   pdf.setTitle('Customer Invoice '+d.invoice_number);
   pdf.registerFontkit(fontkit);
   const [en,ml]=await Promise.all([pdf.embedFont(latin,{subset:true}),pdf.embedFont(malayalam,{subset:true})]);
@@ -75,7 +77,7 @@ export async function customerInvoicePdf(data) {
     return top;
   }
   function start(){
-    page=pdf.addPage([595,842]);words('ACCADIO',40,786,300,31);words('The Bake Cafe',42,765,300,12);
+    page=pdf.addPage([595,842]);page.drawImage(mark,{x:40,y:761,width:183,height:38});
     words('CUSTOMER INVOICE',375,789,177,12);words(d.invoice_number,375,766,177,14);
     page.drawLine({start:{x:40,y:747},end:{x:555,y:747},color:green,thickness:1.2});y=721;
   }

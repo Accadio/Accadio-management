@@ -265,10 +265,10 @@ export async function changeOrder(db, user, id, data) {
       const line = prepareLine(state, data.lineId);
       ensure(!line.ready, 'This line is already ready.', 409);
       ensure(line.assigneeId, 'Assign a Production employee before recording preparation.');
-      if (line.assigneeId !== user.id) note = ' Prepared by a different employee. ' + textField(data.reason, 200, true);
+      if (line.assigneeId !== user.id) note = ' Prepared by a different employee. ' + textField(data.reason, 200);
       ensure(data.qc === true, 'Confirm the line’s quality check.');
-      line.batch = textField(data.batch, 90);
-      line.ingredients = textField(data.ingredients, 500);
+      line.batch = textField(data.batch ?? line.batch, 90);
+      line.ingredients = textField(data.ingredients ?? line.ingredients, 500);
       line.makerId = user.id;
       line.makerName = user.name;
       line.ready = true;

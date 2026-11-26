@@ -74,7 +74,8 @@ async function openScannedOrder() {
 }
 
 const button = (label, action, style = 'secondary', symbol = '') => `<button type="button" class="btn ${style}" data-click="${action}">${symbol ? icon(symbol) : ''}${label}</button>`;
-const brand = () => `<div class="brand"><span class="brand-mark">${icon('cake')}</span><div><span class="brand-word">ACCADIO</span><span class="brand-sub">The Bake Cafe</span></div></div>`;
+const brand = () => '<img class="wordmark" src="/accadio.png" alt="ACCADIO – The Bake Cafe">';
+
 const orderLink = order => `<button class="order-link" type="button" data-order="${esc(order.id)}">${esc(order.number)}</button>`;
 const text = (label, name, attrs = '') => `<label>${label}<input name="${name}" ${attrs}></label>`;
 const area = (label, name, attrs = '') => `<label class="wide">${label}<textarea name="${name}" ${attrs}></textarea></label>`;
@@ -133,6 +134,9 @@ function logInForm(event) {
     current = 'home';
     context = await api('/api/workspace');
     render();
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      app.querySelector('.main')?.animate([{opacity:0,transform:'translateY(6px)'},{opacity:1,transform:'none'}], {duration:500,easing:'cubic-bezier(.16,1,.3,1)'});
+    }
     await restoreDraft();
     await openScannedOrder();
   });
@@ -184,12 +188,12 @@ function render({ preserve = false, slide = false } = {}) {
   const indicator = app.querySelector('.nav.active .nav-indicator');
   if (slide && indicator && previousNav != null && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
     const offset = previousNav - indicator.closest('.nav').getBoundingClientRect().top;
-    if (offset) indicator.animate([{ transform:'translateY(' + offset + 'px)' }, { transform:'translateY(0)' }], { duration:240, easing:'cubic-bezier(.2,.8,.2,1)' });
+    if (offset) indicator.animate([{ transform:'translateY(' + offset + 'px)' }, { transform:'translateY(0)' }], { duration:350, easing:'cubic-bezier(.16,1,.3,1)' });
   }
   if(preserve && !matchMedia('(prefers-reduced-motion: reduce)').matches){
     for(const metric of app.querySelectorAll('.metric')){
       const value=metric.querySelector('strong'),label=metric.querySelector('h2').textContent;
-      if(counts.has(label)&&counts.get(label)!==value.textContent)value.animate([{opacity:.55,transform:'translateY(4px)'},{opacity:1,transform:'none'}],{duration:260,easing:'cubic-bezier(.16,1,.3,1)'});
+      if(counts.has(label)&&counts.get(label)!==value.textContent)value.animate([{opacity:.55,transform:'translateY(4px)'},{opacity:1,transform:'none'}],{duration:350,easing:'cubic-bezier(.16,1,.3,1)'});
     }
   }
   animateReadyRows();
@@ -218,17 +222,13 @@ function home() {
   if (user.role === 'rider') {
     const todo = orders.filter(order => ['assigned','picked_up','out','arrived','failed','return_pending'].includes(order.status));
     return shiftView() + `
-      <div class="page-title"><h2>My active deliveries</h2></div>${riderCards(todo)}`;
+      <div class="page-title"><h2>My active deliveries</h2></div>${riderCards(todo.sort((a,b)=>a.due_at.localeCompare(b.due_at)))}`;
   }
   if (user.role === 'production') {
-    const submitted = active.filter(order => order.status === 'submitted');
-    const lineCount = active.flatMap(order => order.state.lines).filter(line => !line.ready).length;
-    return hero('Production', 'Kitchen workbench', 'Accept jobs, record makers and release checked batches to Packing.', button('Production sheet', 'nav:orders', 'light', 'calendar')) +
-      `<div class="metrics">${count('board','Awaiting acceptance',submitted,'Submitted by Packing','filter:submitted')}
-      ${count('cake','In preparation',preparing,'Accepted kitchen orders','filter:preparing')}
-      ${metric('box','Open cake lines',lineCount,'Lines waiting for a release','nav:orders')}
-      ${count('check','Ready for Packing',ready,'Quality checks recorded','filter:ready')}</div>
-      <div class="dashboard-grid">${listPart('Today’s production sheet', today.slice().sort((a,b) => a.due_at.localeCompare(b.due_at)), { production: true, extra: button('Open sheet','nav:orders','ghost') })}<div class="stack">${alertPanel}</div></div>`;
+    const rank=o=>o.status==='submitted'?0:o.status==='preparing'?1:2;
+    const sheet=today.slice().sort((a,b)=>rank(a)-rank(b)||a.due_at.localeCompare(b.due_at));
+    return headings('Today’s production sheet','')+listPart('Due-time sheet',sheet,{production:true,extra:button('+ Add Ready Stock','stock-new','primary')});
+
   }
   if (user.role === 'packing') {
     const readyPanel = listPart('Ready to Pack', ready, { empty: 'No cake orders are ready to pack.' });
@@ -237,7 +237,7 @@ function home() {
       ${count('cake','Ready to Pack',ready,'Prepared by Production','filter:ready')}
       ${count('truck','In delivery',assigned,'With an assigned rider','nav:dispatch')}
       ${count('check','Completed',today.filter(order => order.status === 'completed'),'Operationally closed','filter:completed')}</div>
-      <div class="dashboard-grid"><div class="stack">${readyPanel}${listPart('Packing queue', active.filter(order => order.status !== 'ready').sort((a,b) => a.due_at.localeCompare(b.due_at)), { extra: button('Open queue','nav:orders','ghost') })}</div><div class="stack">${alertPanel}${studio}</div></div>`;
+      <div class="dashboard-grid"><div class="stack">${readyPanel}${listPart('Upcoming handovers', active.filter(order => ['verified','assigned'].includes(order.status)).sort((a,b) => a.due_at.localeCompare(b.due_at)), { extra: button('Open queue','nav:orders','ghost') })}</div><div class="stack">${alertPanel}${studio}</div></div>`;
   }
   const days=Array.from({length:7},(_,index)=>{
     const d=new Date(context.today+'T12:00:00Z');d.setUTCDate(d.getUTCDate()-6+index);
@@ -246,6 +246,14 @@ function home() {
   });
   const peak=Math.max(1,...days.map(d=>d.value));
   const points=days.map((d,i)=>[16+i*80,102-d.value/peak*80]);
+  let offset=0;
+  const slices=Object.keys(statusNames).map((k,i)=>{
+    const n=today.filter(o=>o.status===k).length;
+    const share=today.length?n/today.length*100:0;
+    const color=['#2f5bff','#7089ff','#bab9fc','#5247bb','#ff9c58'][i%5];
+    const arc=n?`<circle cx="57" cy="57" r="43" fill="none" stroke="${color}" stroke-width="12" pathLength="100" stroke-dasharray="${share} ${100-share}" stroke-dashoffset="${-offset}"/>`:'';
+    offset+=share;return arc;
+  }).join('');
   const priorities=orders.filter(o=>!['draft','delivered','completed','returned'].includes(o.status)).sort((a,b)=>a.due_at.localeCompare(b.due_at));
   return '<div class="page-title admin-title"><h1>Operations overview</h1>'+button('Open TV Mode','nav:tv','primary','tv')+'</div>'+
     `<div class="metrics">${count('board','Today’s orders',today,'Due today','nav:orders')}
@@ -254,10 +262,10 @@ function home() {
     ${metric('money','Payment due',money(explicitTotals(due)),'Delivered orders','nav:cash')}</div>
     <div class="operations-charts"><section class="panel panel-body"><h2>Order trend</h2><p>Orders by due date · last seven days</p>
     <svg viewBox="0 0 512 133" role="img" aria-label="${days.map(d=>d.day+' '+d.value+' orders').join(', ')}">
-    <path d="M16 102 H496 M16 62 H496 M16 22 H496" fill="none" stroke="#d3dfd5"/>
-    <polyline points="${points.map(p=>p.join(',')).join(' ')}" fill="none" stroke="#286c50" stroke-width="3"/>
-    ${points.map(([x,y],i)=>'<circle cx="'+x+'" cy="'+y+'" r="4" fill="#286c50"/><text x="'+x+'" y="'+(y-8)+'" text-anchor="middle">'+days[i].value+'</text><text x="'+x+'" y="126" text-anchor="middle">'+days[i].day+'</text>').join('')}</svg></section>
-    <section class="panel panel-body"><h2>Today’s status</h2>${Object.entries(statusNames).filter(([k])=>today.some(o=>o.status===k)).map(([k,label])=>'<div class="status-line"><span>'+label+'</span><strong>'+today.filter(o=>o.status===k).length+'</strong></div>').join('')||empty('No orders due today.')}</section></div>`+
+    <path d="M16 102 H496 M16 62 H496 M16 22 H496" fill="none" stroke="#E2E8F0"/>
+    <polyline points="${points.map(p=>p.join(',')).join(' ')}" fill="none" stroke="#2F5BFF" stroke-width="3"/>
+    ${points.map(([x,y],i)=>'<circle cx="'+x+'" cy="'+y+'" r="4" fill="#2F5BFF"/><text x="'+x+'" y="'+(y-8)+'" text-anchor="middle">'+days[i].value+'</text><text x="'+x+'" y="126" text-anchor="middle">'+days[i].day+'</text>').join('')}</svg></section>
+    <section class="panel panel-body"><h2>Today’s status</h2><svg class="donut" viewBox="0 0 114 114" aria-hidden="true"><circle cx="57" cy="57" r="43" fill="none" stroke="#edf2ff" stroke-width="12"/><g transform="rotate(-90 57 57)">${slices}</g><text x="57" y="63" text-anchor="middle">${today.length}</text></svg>${Object.entries(statusNames).filter(([k])=>today.some(o=>o.status===k)).map(([k,label])=>'<div class="status-line"><span>'+label+'</span><strong>'+today.filter(o=>o.status===k).length+'</strong></div>').join('')||empty('No orders due today.')}</section></div>`+
     listPart('Priorities',priorities,{extra:button('View all orders','nav:orders','ghost')});
 }
 function orderTable(orders, options = {}) {
@@ -577,7 +585,7 @@ const actions = {
   accept: ['Accept for Production', 'Your account will be recorded as the person who accepted this order.'],
   ack_revision: ['Acknowledge revision','Confirm you reviewed the revised cake specifications.'],
   assign_maker: ['Assign maker',''],
-  line_ready: ['Record preparation','Confirm quality release. Batch and ingredient notes are optional.'],
+  line_ready: ['Record preparation',''],
   release_hold: ['Release for corrections','Send the held line back to preparation and complete its quality check again.'],
   revise: ['Revise inscription','Any existing packing verification will need to be repeated.'],
   pack: ['Record packing checks',''],
@@ -611,14 +619,13 @@ function actionForm(action, itemId) {
     });
     fields += select(role === 'production' ? 'Production employee' : 'Delivery rider','staffId',options,line?.assigneeId);
   }
-  if ((action === 'assign_maker' && line?.assigneeId) || (action === 'line_ready' && line?.assigneeId !== user.id) ||
+  if ((action === 'assign_maker' && line?.assigneeId) ||
     ['hold','revise','reassign','fail','return_pending','return','release_hold'].includes(action))
     fields += area('Reason','reason','required maxlength="200"');
   if (action === 'revise') fields += text('New exact inscription','inscription','maxlength="250" value="' + esc(line?.inscription) + '"');
   if(action.startsWith('branch_'))fields+=text('Quantity','quantity','type="number" min="0" required');
   if(action==='branch_receive')fields+=text('Short quantity','short','type="number" min="0" value="0"')+area('Shortage reason','reason','maxlength="250"');
-  if (action === 'line_ready') fields += text('Batch reference','batch','maxlength="90"') +
-    area('Actual ingredients, quantities and lot numbers','ingredients','maxlength="500"') + check('Cake and batch passed the quality check','qc','required');
+  if (action === 'line_ready') fields=check('Cake and batch passed the quality check','qc','required');
   if (action === 'pack' || action === 'verify') fields += check('I checked the current revision, flavour, weight, quantity, inscription, design, accessories, packaging, batch and quality release','checked','required');
   if (action === 'assign' || action === 'reassign') fields += text('Vehicle / day log','vehicle','required maxlength="100"') +
     check('Confirmed time, place, availability, outstanding balance, payment method and delivery charge','confirmed','required') +
@@ -770,7 +777,7 @@ function animateReadyRows() {
   readyMotion = [];
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   for (const row of app.querySelectorAll('[data-order-row]')) {
-    if (changed.has(row.dataset.orderRow)) row.animate([{ opacity:.55, transform:'translateY(-5px)' }, { opacity:1, transform:'none' }], { duration:250, easing:'ease-out' });
+    if (changed.has(row.dataset.orderRow)) row.animate([{ opacity:.55, transform:'translateY(-5px)' }, { opacity:1, transform:'none' }], { duration:250, easing:'cubic-bezier(.16,1,.3,1)' });
   }
 }
 function nav(target) {
@@ -779,7 +786,7 @@ function nav(target) {
     filters = {};
     menuOpen = false;
     render({ slide:true });
-    if(!matchMedia('(prefers-reduced-motion: reduce)').matches) app.querySelector('.main')?.animate([{opacity:.72,transform:'translateY(5px)'},{opacity:1,transform:'none'}],{duration:260,easing:'cubic-bezier(.16,1,.3,1)'});
+    if(!matchMedia('(prefers-reduced-motion: reduce)').matches) app.querySelector('.main')?.animate([{opacity:.72,transform:'translateY(5px)'},{opacity:1,transform:'none'}],{duration:350,easing:'cubic-bezier(.16,1,.3,1)'});
     if(target==='invoices')void loadInvoices();
     if (target === 'stock') void loadStock();
     document.querySelector('#content h1')?.setAttribute('tabindex','-1');
@@ -994,7 +1001,7 @@ async function openInvoice(id,trigger,previousPanel=null) {
   const data=await api('/api/invoices/'+encodeURIComponent(id));
   if(tvPending||tv.isActive()||(previousPanel && (!dialog.open || !previousPanel.isConnected)))return;
   const d=data.document,m=data.current;
-  openDialog(esc(d.invoice_number),`<section class="details-section" data-invoice="${esc(id)}"><div class="invoice-brand">ACCADIO<small>The Bake Cafe</small></div><h3>Customer Invoice</h3>
+  openDialog(esc(d.invoice_number),`<section class="details-section" data-invoice="${esc(id)}">${brand()}<h3>Customer Invoice</h3>
     <p>${esc(d.state.customer)} · ${esc(d.brand_name)}</p>
     <p class="row-secondary">${esc(d.number)} · ${esc(d.booking_name)} · ${fmtStamp(data.issuedAt)}</p>
     <table><thead><tr><th>Cake</th><th>Qty</th><th>Unit price</th><th>Amount</th></tr></thead><tbody>${d.state.lines.map(l=>`<tr><td>${esc(l.flavour)} · ${esc(l.weight)}</td><td>${l.quantity}</td><td>${money(l.price)}</td><td>${money(l.price*l.quantity)}</td></tr>`).join('')}</tbody></table>
@@ -1008,7 +1015,7 @@ async function openInvoice(id,trigger,previousPanel=null) {
   dialog.dataset.returnOrder=fromOrder?id:'';
   if(trigger && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
     const r=trigger.getBoundingClientRect();
-    dialog.animate([{transform:'translateX(32px)',clipPath:'inset('+Math.max(0,Math.min(innerHeight*.85,r.y))+'px 0 0 0)',opacity:.45},{transform:'none',clipPath:'inset(0)',opacity:1}],{duration:400,easing:'cubic-bezier(.16,1,.3,1)'});
+    dialog.animate([{transform:'translateX(32px)',clipPath:'inset('+Math.max(0,Math.min(innerHeight*.85,r.y))+'px 0 0 0)',opacity:.45},{transform:'none',clipPath:'inset(0)',opacity:1}],{duration:600,easing:'cubic-bezier(.16,1,.3,1)'});
   }
 }
 let reportData=null,reportKey='',reportRequest=0;
@@ -1422,6 +1429,9 @@ async function start() {
     if (!user) return showLogin();
     context = await api('/api/workspace');
     render();
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      app.querySelector('.main')?.animate([{opacity:0,transform:'translateY(6px)'},{opacity:1,transform:'none'}], {duration:500,easing:'cubic-bezier(.16,1,.3,1)'});
+    }
     await restoreDraft();
     await openScannedOrder();
   } catch (error) {

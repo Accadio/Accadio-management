@@ -1,3 +1,6 @@
+import logo from '../public/accadio.png';
+import inter from '../public/fonts/inter.woff2';
+import manrope from '../public/fonts/manrope.woff2';
 import { changeFund } from './funds.js';
 import { drafts, saveDraft } from './drafts.js';
 import { invoice, invoicePdf, invoiceReport, reportBytes } from './invoices.js';
@@ -16,6 +19,9 @@ import { availableForLine, listReadyStock, recordCakeLot, releaseCake, reserveCa
 import { body, ensure, HttpError, limitedBytes, output, query } from './shared.js';
 
 const assets = new Map([
+  ['/accadio.png',[logo,'image/png']],
+  ['/inter.woff2',[inter,'font/woff2']],
+  ['/manrope.woff2',[manrope,'font/woff2']],
   ['/', [page, 'text/html; charset=utf-8']],
   ['/app.css', [styles, 'text/css; charset=utf-8']],
   ['/app.js', [script, 'application/javascript; charset=utf-8']],

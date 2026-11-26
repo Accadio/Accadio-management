@@ -24,7 +24,7 @@ export function printOrder(order, kind, format, origin, guard = false) {
   return `<!doctype html><html lang="en"${guard ? ' class="privacy-shielded"' : ''}><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
     <title>${safe(type)} ${safe(number)}</title><link rel="stylesheet" href="/app.css">${guard ? '<script type="module" src="/print-guard.js"></script>' : ''}</head>
     <body class="print-page ${format === 'thermal' ? 'thermal' : ''}">${guard ? '<div id="privacy-shield" role="status">Checking document access…</div>' : ''}<main class="print-sheet" ${guard ? 'inert' : ''}>
-     ${invoice?'<div class="invoice-brand">ACCADIO<small>The Bake Cafe</small></div>':''}<h1>${safe(type)}</h1><p>${safe(order.brand_name)} · ${safe(order.booking_name)}</p>
+     ${invoice?'<img class="wordmark" src="/accadio.png" alt="ACCADIO – The Bake Cafe">':''}<h1>${safe(type)}</h1><p>${safe(order.brand_name)} · ${safe(order.booking_name)}</p>
     <dl><dt>Document</dt><dd>${safe(number)}</dd><dt>Order</dt><dd>${safe(order.number)}</dd><dt>Due</dt><dd>${dates.format(new Date(order.due_at))} IST</dd>
     <dt>${invoice ? 'Billed to' : 'Recipient'}</dt><dd>${safe(invoice ? state.customer : state.recipient)}</dd>
     ${invoice ? '' : '<dt>Revision</dt><dd>' + order.revision + '</dd><dt>Delivery instructions</dt><dd>' + safe(state.instructions || '—') + '</dd>'}
