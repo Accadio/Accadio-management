@@ -48,9 +48,10 @@ function presentOrder(order, user, payments, events = [], readyEvidence = []) {
   }
   const result = { ...record, state, money: ledger(payments, orderTotal(state)), payments, events, evidence: readyEvidence };
   if (user.role === 'production') {
-    const { contact, recipient, address, landmark, instructions, dispatch, delivery, ...productionState } = state;
+    const { contact, recipient, address, landmark, instructions, dispatch, delivery, discount, deliveryCharge, ...productionState } = state;
     const lines = state.lines.map(({ price, ...line }) => line);
-    return { ...record, state: { ...productionState, lines, instructions }, payments: [], evidence: readyEvidence.filter(item => item.kind === 'design'),
+    const { invoice_number, packing_number, ...productionRecord } = record;
+    return { ...productionRecord, state: { ...productionState, lines, instructions }, payments: [], evidence: readyEvidence.filter(item => item.kind === 'design'),
       events: events.filter(event => !['receipt','handover','verify_payment','refund','allocate'].includes(event.action)) };
   }
   return result;

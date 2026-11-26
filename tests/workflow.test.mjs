@@ -169,6 +169,16 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     printInvoice = verify(await request('/print/' + order.id + '/invoice','packing'));
     printPacking = verify(await request('/print/' + order.id + '/packing?format=thermal','packing'));
     assert.ok(printInvoice.includes(order.invoice_number) && printInvoice.includes('Fictional two-line customer'));
+    const kitchen=await read('production',order.id);
+    assert.equal(kitchen.status,'verified');
+    assert.equal(kitchen.invoice_number,undefined);
+    assert.equal(kitchen.state.deliveryCharge,undefined);
+    assert.equal(kitchen.state.discount,undefined);
+    verify(await request('/api/invoices/'+order.id,'production'),403);
+    const packingCopy=verify(await request('/api/invoices/'+order.id,'packing'));
+    const adminCopy=verify(await request('/api/invoices/'+order.id,'admin'));
+    assert.deepEqual(packingCopy.document,adminCopy.document);
+    assert.equal(packingCopy.document.invoice_number,order.invoice_number);
     assert.ok(printPacking.includes(order.packing_number) && printPacking.includes('Happy birthday!') && printPacking.includes('TEST-BATCH'));
     assert.ok(!printInvoice.includes('TEST-BATCH') && !printInvoice.includes('Happy birthday!') && !printInvoice.includes('Staff handover QR code'));
     assert.ok(printPacking.includes('Staff handover QR code'));

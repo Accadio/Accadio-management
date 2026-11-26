@@ -703,10 +703,23 @@ async function refresh(quiet = false) {
     }
     if(quiet && dialog.open) {
       renderQueued=true;
-      const shown=dialog.querySelector('[data-invoice]')?.dataset.invoice || (dialog.querySelector('.detail-top')&&detailOrder?.id);
-      if(shown && next.orders.find(o=>o.id===shown)?.version!==previousVersions.get(shown)){
-        if(dialog.querySelector('[data-invoice]'))await openInvoice(shown);
-        else showOrder(await api('/api/orders/'+encodeURIComponent(shown)));
+      const invoicePanel=dialog.querySelector('[data-invoice]');
+      const displayed=invoicePanel || dialog.querySelector('.detail-top');
+      const shown=invoicePanel?.dataset.invoice || (displayed && detailOrder?.id);
+      if (shown && next.orders.find(o=>o.id===shown)?.version!==previousVersions.get(shown)) {
+        try {
+          if (invoicePanel) await openInvoice(shown,null,invoicePanel);
+          else {
+            const fresh=await api('/api/orders/'+encodeURIComponent(shown));
+            if (dialog.open && displayed.isConnected) showOrder(fresh);
+          }
+        } catch(error) {
+          if ([403,404].includes(error.status) && displayed.isConnected) {
+            detailOrder=null;
+            dialog.close();
+            dialog.replaceChildren();
+          } else throw error;
+        }
       }
     }
     else render({ preserve:true });
@@ -935,10 +948,10 @@ async function submitShift(form) {
 function invoiceLink(order) {
   return order.invoice_number && user.role!=='production' ? button(esc(order.invoice_number),'invoice:'+esc(order.id),'ghost','print'):'';
 }
-async function openInvoice(id,trigger) {
+async function openInvoice(id,trigger,previousPanel=null) {
   const fromOrder=dialog.open && (dialog.querySelector('.detail-top') || dialog.dataset.returnOrder);
   const data=await api('/api/invoices/'+encodeURIComponent(id));
-  if(tvPending||tv.isActive())return;
+  if(tvPending||tv.isActive()||(previousPanel && (!dialog.open || !previousPanel.isConnected)))return;
   const d=data.document,m=data.current;
   openDialog(esc(d.invoice_number),`<section class="details-section" data-invoice="${esc(id)}"><h3>Customer Invoice</h3>
     <p>${esc(d.state.customer)} · ${esc(d.brand_name)}</p>
