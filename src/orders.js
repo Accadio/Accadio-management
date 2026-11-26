@@ -68,9 +68,11 @@ export async function reportOrders(db,user,from,until){
 export async function workspace(db, user) {
   const today = businessDate();
   const results = await db.batch([
-    query(db, selectOrders + ' WHERE ' + scoped + ` AND (?<>'rider' OR o.rider_id=?)
-      AND (?<>'production' OR o.status<>'draft') ORDER BY o.due_at DESC, o.created_at DESC LIMIT 250`,
-    user.id, user.id, user.role, user.id, user.role),
+    query(db, `WITH authorised AS (` + selectOrders + ' WHERE ' + scoped + ` AND (?<>'rider' OR o.rider_id=?)
+      AND (?<>'production' OR o.status<>'draft'))
+      SELECT * FROM authorised WHERE status NOT IN ('completed','delivered','returned')
+        OR substr(due_at,1,10)=? OR id IN (SELECT id FROM authorised ORDER BY due_at DESC,created_at DESC LIMIT 250)
+      ORDER BY due_at DESC,created_at DESC`,user.id,user.id,user.role,user.id,user.role,today),
     query(db, `SELECT DISTINCT s.brand_id,s.branch_id,brands.name AS brand,branches.name AS branch
       FROM staff_scopes s JOIN brands ON s.brand_id=brands.id JOIN branches ON s.branch_id=branches.id WHERE s.staff_id=? ORDER BY s.branch_id`, user.id),
     query(db, `SELECT DISTINCT staff.id,staff.name,staff.role,s.brand_id,s.branch_id FROM staff

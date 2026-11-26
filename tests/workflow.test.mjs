@@ -189,6 +189,15 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     order=await act('packing',verifiedOrder,'assign',dispatch);
     verify(await action('packing',verifiedOrder,'assign',dispatch));
     assert.equal((await read('packing',order.id)).events.filter(e=>e.action==='assign').length,1);
+    // A full history must never displace an assigned delivery from the live queue.
+    await db.prepare(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<251)
+      INSERT INTO orders(id,number,brand_id,branch_id,booking_branch,status,state,due_at,rider_id,created_by,created_at,updated_at)
+      SELECT 'history-'||n,'H-'||n,o.brand_id,o.branch_id,o.booking_branch,'completed',o.state,'2099-01-01',o.rider_id,o.created_by,o.created_at,o.updated_at
+      FROM orders o,seq WHERE o.id=?`).bind(order.id).run();
+    for(const account of ['packing','admin','rider2']) {
+      assert.ok(verify(await request('/api/workspace',account)).orders.some(o=>o.id===order.id),'Missing active handoff for '+account);
+    }
+    await db.prepare("DELETE FROM orders WHERE id LIKE 'history-%'").run();
     order = await act('packing',order,'reassign',{staffId:'rider-1',confirmed:true,checks:true,vehicle:'Fictional inspection',reason:'Rider shift change'});
     assert.ok(order.events.some(event => event.action === 'reassign' && event.note.includes('Nila Thomas')));
     verify(await action('rider2',order,'accept_pickup'),404);
