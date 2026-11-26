@@ -52,9 +52,11 @@ export async function recordCakeLot(request, db, user) {
   ensure(scoped,'This branch or brand is outside your scope.',403);
   await query(db, `INSERT OR IGNORE INTO finished_cake_lots
     (id,brand_id,branch_id,flavour,weight,flavour_key,weight_key,batch_reference,quantity,prepared_by,released_at,expires_on)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, data.requestId,brandId,branchId,flavour,weight,key(flavour),key(weight),batch,quantity,user.id,new Date().toISOString(),expiry).run();
+    SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM finished_cake_lots
+      WHERE brand_id=? AND branch_id=? AND lower(trim(batch_reference))=lower(trim(?)) AND flavour_key=? AND weight_key=?)`, data.requestId,brandId,branchId,flavour,weight,key(flavour),key(weight),batch,quantity,user.id,new Date().toISOString(),expiry,brandId,branchId,batch,key(flavour),key(weight)).run();
   const lot = await query(db,'SELECT id,prepared_by FROM finished_cake_lots WHERE id=?',data.requestId).first();
-  ensure(lot?.prepared_by === user.id,'This request ID was already used.',409);
+  ensure(lot,'This batch, cake and weight already exist at this location.',409);
+  ensure(lot.prepared_by === user.id,'This request ID was already used.',409);
   return output({ id:lot.id },201);
 }
 function orderLine(order, lineId) {

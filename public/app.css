@@ -381,3 +381,22 @@ dialog.invoice-drawer[open] {animation:drawer-in .42s var(--ease-out);}
 @media print { .print-page,.print-sheet,.print-sheet tbody {background:white;} }
 .tv-summary {grid-row:4;}
 .tv-footer {grid-row:5;}
+.operations-charts {display:grid;grid-template-columns:minmax(0,2fr) minmax(220px,1fr);gap:16px;margin:16px 0;}
+.operations-charts svg {width:100%;display:block;margin-top:14px;font:11px system-ui;fill:#315a47;}
+.status-line,.admin-title {display:flex;align-items:center;justify-content:space-between;gap:12px;}
+.status-line {border-bottom:1px solid var(--line);padding:9px 0;}
+.invoice-brand {font:600 2.1rem/1 Georgia,serif;letter-spacing:.05em;color:#174637;border-bottom:1px solid #aabdac;padding:12px 0 18px;margin-bottom:10px;}
+.invoice-brand small {display:block;font:italic 14px Georgia,serif;letter-spacing:0;margin-top:4px;}
+.tv-summary {grid-row:4;} .tv-footer {grid-row:5;}
+.login-card,.panel,.metric,dialog {box-shadow:inset 0 1px 0 #fff,0 12px 30px -22px #153f30a6;}
+.login-content {background:radial-gradient(ellipse at 90% 5%,#d4e9df,transparent 55%),#f9f8ef;}
+.login-card {padding:clamp(18px,3vw,40px);}
+.sidebar {border-right:1px solid #779d88;}
+@media(min-width:861px){.shell{grid-template-columns:214px minmax(0,1fr);}}
+@media(max-width:720px){.operations-charts{grid-template-columns:1fr;}}
+@media(prefers-reduced-motion:no-preference){.login-card{animation:panel-open .35s var(--ease-out);}}
+.print-sheet td:last-child,.print-sheet th:last-child {text-align:right;font-variant-numeric:tabular-nums;}
+.print-sheet table {width:100%;border-collapse:collapse;}
+.print-sheet thead {border-block:1px solid #afc3b7;}
+.print-sheet dl:last-of-type dd {font-variant-numeric:tabular-nums;}
+@media print {.print-sheet tr{break-inside:avoid;}}

@@ -105,7 +105,8 @@ async function handle(request, env) {
   const print = /^\/print\/([\w-]+)\/(invoice|packing)$/.exec(path);
   if ((method === 'GET' || method === 'HEAD') && print) {
     if(print[2]==='invoice') {
-      const {document}=await invoice(env.DB,user,print[1]);
+      const {document,current}=await invoice(env.DB,user,print[1]);
+      document.money=current;
       return new Response(method==='HEAD'?null:printOrder(document,'invoice',url.searchParams.get('format'),url.origin,true),
         {headers:{'Content-Type':'text/html; charset=utf-8',...securityHeaders}});
     }

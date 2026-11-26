@@ -225,9 +225,13 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     assert.equal(order.money.cashHeld,0);
     order = await act('rider1',order,'receipt',{method:'cash',amount:40000});
     assert.equal(order.money.pending,100000);
-    for (const payment of order.payments) order = await act('verify',order,'verify_payment',{paymentId:payment.id});
+    for (const payment of order.payments) order = await act('admin',order,'verify_payment',{paymentId:payment.id});
     assert.equal(order.money.due,0);
     assert.equal(order.money.cashHeld,40000);
+    const invoice=verify(await request('/api/invoices/'+order.id,'admin'));
+    assert.equal(invoice.current.due,order.money.due);
+    assert.equal(invoice.current.verified,100000);
+    verify(await action('rider1',order,'receipt',{method:'cash',amount:1}),400);
     order = await read('rider1',order.id);
     const requestId = makeId();
     const before = order;
@@ -252,6 +256,7 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     verify(await request('/api/ready-stock','maker',{...lotInput,qc:false}),400);
     const lot = verify(await request('/api/ready-stock','maker',lotInput),201);
     verify(await request('/api/ready-stock','maker',lotInput),201);
+    verify(await request('/api/ready-stock','maker',{...lotInput,requestId:makeId()}),409);
     const fresher = verify(await request('/api/ready-stock','maker',{
       ...lotInput, requestId:makeId(), batch:'FICTIONAL-LATER-LOT', expiry:addBusinessDays(businessDate(),3)
     }),201);
@@ -353,6 +358,21 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     const report=verify(await request('/api/invoice-report?ref=INV-ALLOC','owner'));
     assert.equal(report.totals.paid,140000);assert.equal(report.totals.due,60000);
     assert.equal((verify(await request('/api/workspace','admin')).funds.find(v=>v.id===f.id)).available,0);
+  });
+  await t.test('Branch dispatch, partial receipt and shortage share the original order',async()=>{
+    let o=verify(await request('/api/orders','packing',draft('Fictional branch request',{type:'branch',lines:[{flavour:'Chocolate',weight:'1 kg',quantity:4,price:0}]})),201);
+    assert.equal(o.status,'submitted');
+    o=await act('production',o,'accept');
+    const lineId=o.state.lines[0].id;
+    o=await act('production',o,'assign_maker',{lineId,staffId:'maker'});
+    o=await act('maker',o,'line_ready',{lineId,qc:true});
+    assert.equal(o.state.lines[0].ingredients,'');assert.equal(o.state.lines[0].batch,'');
+    o=await act('packing',o,'pack',{checked:true});o=await act('verify',o,'verify',{checked:true});
+    o=await act('packing',o,'branch_send',{lineId,quantity:4});
+    o=await act('verify',o,'branch_receive',{lineId,quantity:2});
+    verify(await action('verify',o,'branch_receive',{lineId,quantity:3}),400);
+    o=await act('verify',o,'branch_receive',{lineId,quantity:1,short:1,reason:'One cake missing'});
+    assert.deepEqual(o.state.lines[0].transfer,{sent:4,received:3,short:1});assert.equal(o.status,'completed');
   });
   await t.test('H: TV branch scope, display allowlist, concurrent sessions and authenticated return', async () => {
     const draftId = makeId();

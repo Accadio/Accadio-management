@@ -20,14 +20,7 @@ export async function invoice(db,user,id) {
     entries:receipts.results.filter(p=>user.role!=='rider'||p.rider_id===user.id||p.reported_by===user.id)
       .map(({rider_id,reported_by,...entry})=>entry)};
 }
-const rupees=n=>'INR '+(n/100).toFixed(2);
-export function invoicePdf(data) {
-  const d=data.document,s=d.state;
-  return pdfRegister('Customer Invoice '+d.invoice_number,[d.brand_name+' · '+d.booking_name,'Order '+d.number,
-    'Billed to '+s.customer,'Issued '+data.issuedAt, ...s.lines.map(l=>l.flavour+' · '+l.weight+' × '+l.quantity+'   '+rupees(l.quantity*l.price)),
-    'Delivery '+rupees(s.deliveryCharge),'Discount '+rupees(s.discount),'Total '+rupees(d.money.total),
-    'Verified at issue '+rupees(d.money.verified),'Balance at issue '+rupees(d.money.due)]);
-}
+export { customerInvoicePdf as invoicePdf } from './exports.js';
 
 export async function invoiceReport(db,user,params) {
   ensure(['packing','admin'].includes(user.role),'Invoice report access is required.',403);

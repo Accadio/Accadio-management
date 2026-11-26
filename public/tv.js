@@ -1,7 +1,7 @@
 const dayFormat = new Intl.DateTimeFormat('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Kolkata' });
 const timeFormat = new Intl.DateTimeFormat('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' });
 const metrics = [
-  ['today', 'Today’s Orders', 'board'],
+  ['today', 'Orders Today', 'board'],
   ['preparing', 'In Preparation', 'cake'],
   ['ready', 'Ready to Pack', 'box'],
   ['out', 'Out for Delivery', 'truck'],

@@ -47,7 +47,7 @@ const payStatus = order => '<span class="status status-' + (order.money.due ? 'd
 const initials = str => str.split(' ').slice(0, 2).map(part => part[0]).join('');
 const menu = {
   admin: [['home','home','Overview'],['orders','board','Orders'],['stock','box','Ready Stock'],['delivery','truck','Delivery'],['shift','clock','Rider shifts'],['invoices','board','Invoice report'],['cash','money','Receivables & Cash'],['reports','chart','Reports & Analytics'],['alerts','bell','Alerts'],['tv','tv','TV Mode'],['settings','gear','Business Settings']],
-  packing: [['home','home','Packing Home'],['orders','board','Order Queue'],['dispatch','truck','Dispatch'],['stock','box','Ready Stock'],['invoices','board','Invoice report'],['reports','chart','Packing Reports'],['alerts','bell','Alerts']],
+  packing: [['home','home','Packing Home'],['orders','board','Order Queue'],['dispatch','truck','Dispatch'],['branch','box','Branch Orders'],['stock','box','Ready Stock'],['invoices','board','Invoice report'],['reports','chart','Packing Reports'],['alerts','bell','Alerts']],
   production: [['home','home','Production Home'],['orders','calendar','Production Sheet'],['branch','box','Branch Orders'],['stock','box','Ready Stock'],['reports','chart','Production Reports'],['alerts','bell','Alerts']],
   rider: [['home','home','Rider Home'],['delivery','truck','My Deliveries'],['shift','clock','My Shift'],['cash','money','Cash Settlements'],['reports','chart','Reports & Analytics'],['alerts','bell','Alerts']]
 };
@@ -151,6 +151,7 @@ function uniqueBy(list, key) {
 function render({ preserve = false, slide = false } = {}) {
   if (!user || tv.isActive() || tvPending) return;
   const saved = preserve ? saveView() : null;
+  const counts=new Map(Array.from(app.querySelectorAll('.metric'),el=>[el.querySelector('h2').textContent,el.querySelector('strong').textContent]));
   const previousNav = slide ? app.querySelector('.nav.active')?.getBoundingClientRect().top : null;
   const items = menu[user.role];
   const active = items.find(([key]) => key === current) ?? items[0];
@@ -184,6 +185,12 @@ function render({ preserve = false, slide = false } = {}) {
   if (slide && indicator && previousNav != null && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
     const offset = previousNav - indicator.closest('.nav').getBoundingClientRect().top;
     if (offset) indicator.animate([{ transform:'translateY(' + offset + 'px)' }, { transform:'translateY(0)' }], { duration:240, easing:'cubic-bezier(.2,.8,.2,1)' });
+  }
+  if(preserve && !matchMedia('(prefers-reduced-motion: reduce)').matches){
+    for(const metric of app.querySelectorAll('.metric')){
+      const value=metric.querySelector('strong'),label=metric.querySelector('h2').textContent;
+      if(counts.has(label)&&counts.get(label)!==value.textContent)value.animate([{opacity:.55,transform:'translateY(4px)'},{opacity:1,transform:'none'}],{duration:260,easing:'cubic-bezier(.16,1,.3,1)'});
+    }
   }
   animateReadyRows();
 }
@@ -232,15 +239,26 @@ function home() {
       ${count('check','Completed',today.filter(order => order.status === 'completed'),'Operationally closed','filter:completed')}</div>
       <div class="dashboard-grid"><div class="stack">${readyPanel}${listPart('Packing queue', active.filter(order => order.status !== 'ready').sort((a,b) => a.due_at.localeCompare(b.due_at)), { extra: button('Open queue','nav:orders','ghost') })}</div><div class="stack">${alertPanel}${studio}</div></div>`;
   }
-  const deadline=active.slice().sort((a,b)=>a.due_at.localeCompare(b.due_at))[0];
-  return hero('Admin / Owner','Operations overview',deadline?'Next open order · '+esc(deadline.number)+' · '+fmtTime(deadline.due_at)+' IST':'No open orders due today.',button('Open TV Mode','nav:tv','light','tv')) +
-    `<div class="metrics">${count('board','Today’s orders',today,'Due across the selected branches','nav:orders')}
-    ${count('cake','In preparation',preparing,'Accepted by Production','filter:preparing')}
+  const days=Array.from({length:7},(_,index)=>{
+    const d=new Date(context.today+'T12:00:00Z');d.setUTCDate(d.getUTCDate()-6+index);
+    const key=d.toISOString().slice(0,10);
+    return {day:key.slice(5),value:orders.filter(o=>o.due_at.startsWith(key)&&o.status!=='draft').length};
+  });
+  const peak=Math.max(1,...days.map(d=>d.value));
+  const points=days.map((d,i)=>[16+i*80,102-d.value/peak*80]);
+  const priorities=orders.filter(o=>!['draft','delivered','completed','returned'].includes(o.status)).sort((a,b)=>a.due_at.localeCompare(b.due_at));
+  return '<div class="page-title admin-title"><h1>Operations overview</h1>'+button('Open TV Mode','nav:tv','primary','tv')+'</div>'+
+    `<div class="metrics">${count('board','Today’s orders',today,'Due today','nav:orders')}
+    ${count('cake','In preparation',preparing,'In the kitchen','filter:preparing')}
     ${count('truck','In delivery',assigned,'Assigned to riders','nav:delivery')}
-    ${metric('money','Payment due',money(explicitTotals(due)),'Delivered orders with a balance','nav:cash')}</div>
-    <div class="dashboard-grid">${listPart('Today’s orders', today.slice().sort((a,b) => a.due_at.localeCompare(b.due_at)), {
-      sub: 'Cake bookings, handovers and collections', extra: button('View all orders','nav:orders','ghost') })}
-      <div class="stack">${alertPanel}${studio}</div></div>`;
+    ${metric('money','Payment due',money(explicitTotals(due)),'Delivered orders','nav:cash')}</div>
+    <div class="operations-charts"><section class="panel panel-body"><h2>Order trend</h2><p>Orders by due date · last seven days</p>
+    <svg viewBox="0 0 512 133" role="img" aria-label="${days.map(d=>d.day+' '+d.value+' orders').join(', ')}">
+    <path d="M16 102 H496 M16 62 H496 M16 22 H496" fill="none" stroke="#d3dfd5"/>
+    <polyline points="${points.map(p=>p.join(',')).join(' ')}" fill="none" stroke="#286c50" stroke-width="3"/>
+    ${points.map(([x,y],i)=>'<circle cx="'+x+'" cy="'+y+'" r="4" fill="#286c50"/><text x="'+x+'" y="'+(y-8)+'" text-anchor="middle">'+days[i].value+'</text><text x="'+x+'" y="126" text-anchor="middle">'+days[i].day+'</text>').join('')}</svg></section>
+    <section class="panel panel-body"><h2>Today’s status</h2>${Object.entries(statusNames).filter(([k])=>today.some(o=>o.status===k)).map(([k,label])=>'<div class="status-line"><span>'+label+'</span><strong>'+today.filter(o=>o.status===k).length+'</strong></div>').join('')||empty('No orders due today.')}</section></div>`+
+    listPart('Priorities',priorities,{extra:button('View all orders','nav:orders','ghost')});
 }
 function orderTable(orders, options = {}) {
   if (!orders.length) return empty(options.empty ?? 'No orders match this view.');
@@ -264,7 +282,7 @@ function riderCards(orders) {
     <div class="delivery-meta"><strong>${esc(order.number)}</strong>${status(order)}</div><h2>${esc(order.state.recipient)}</h2>
     <p>${esc(order.state.address || 'Counter pickup')}${order.state.landmark ? ' · ' + esc(order.state.landmark) : ''}</p>
     <div class="delivery-meta"><span>Due ${fmtTime(order.due_at)}</span><strong>${money(order.money.due)} due</strong></div>
-    ${invoiceLink(order)}${button(order.status === 'assigned' ? 'Review pickup' : 'Open delivery','order:' + esc(order.id),'primary','truck')}
+    ${invoiceLink(order)}${button('Open Order','order:' + esc(order.id),'primary','truck')}
     </section>`).join('')}</div>`;
 }
 function headings(title, description) {
@@ -301,7 +319,7 @@ function view() {
       current === 'dispatch' ? orders.filter(order => order.state.type === 'delivery' && ['verified','assigned','picked_up','out','arrived','delivered','completed','failed','return_pending','returned'].includes(order.status)) : orders;
     const title = current === 'branch' ? 'Branch Orders' : current === 'dispatch' ? 'Dispatch' : menu[user.role][1][2];
     return headings(title, prod ? 'Review cake lines, batches and maker assignments.' : 'Find orders by date, status or booking details.') +
-      listPart('Order records', applyFilters(rows), { production: prod, filters: tableFilters(prod) });
+      (current==='branch'&&canPack()?button('+ New Branch Order','new-branch','primary'):'')+listPart('Order records', applyFilters(rows), { production: prod, filters: tableFilters(prod) });
   }
   if (current === 'delivery') {
     if (user.role === 'rider') return headings('My Deliveries', 'Only your assigned deliveries appear here.') + riderCards(orders);
@@ -355,6 +373,12 @@ function actionButton(label, action, id = '', style = 'secondary') {
 function lineActions(order, line) {
   const canMake = ['admin','production'].includes(user.role);
   const actions = [];
+  if(canPack() && order.state.type==='branch' && order.status==='verified'){
+    const t=line.transfer||{sent:0,received:0,short:0};
+    actions.push('<span>'+t.sent+' dispatched · '+t.received+' received · '+t.short+' short</span>');
+    if(t.sent<line.quantity)actions.push(actionButton('Dispatch cakes','branch_send',line.id));
+    if(t.sent>t.received+t.short)actions.push(actionButton('Receive cakes','branch_receive',line.id));
+  }
   if (canMake && order.status === 'preparing' && !order.state.needsAck && !line.ready) {
     actions.push(actionButton(line.assigneeId ? 'Change maker' : 'Assign maker','assign_maker', line.id));
     if (line.assigneeId && user.role === 'production') actions.push(actionButton('Record preparation','line_ready',line.id,'primary'));
@@ -378,7 +402,7 @@ function orderActions(order) {
       else if (state.check.packerId !== user.id) add('Verify packing','verify','primary');
       add('Hold for correction','hold','danger');
     }
-    if (status === 'verified') add(state.type === 'delivery' ? 'Assign rider' : 'Confirm counter handover',state.type === 'delivery' ? 'assign' : 'counter','primary');
+    if (status === 'verified' && state.type!=='branch') add(state.type === 'delivery' ? 'Assign rider' : 'Confirm counter handover',state.type === 'delivery' ? 'assign' : 'counter','primary');
     if (status === 'assigned' || status === 'failed' && !state.dispatch?.pickedUpAt) add('Reassign rider','reassign');
     if (status === 'delivered') add('Mark Completed','complete','primary');
     if (status === 'return_pending') add('Receive and inspect return','return','primary');
@@ -407,16 +431,16 @@ function funds(order) {
   const buttons = [];
   if(user.role==='admin' && order.invoice_number && m.due>m.pending && eligibleFunds(order).length)buttons.push(actionButton('Allocate customer advance','allocate'));
   if (m.due > m.pending && (canPack() || user.role === 'rider' && order.state.dispatch?.pickedUpAt) && order.status !== 'returned')
-    buttons.push(actionButton('Report customer payment','receipt'));
+    buttons.push(actionButton('Record Payment','receipt'));
   if (user.role === 'rider' && m.cashHeld > m.pendingSettlement) buttons.push(actionButton('Report cash handover','handover'));
   return `<section class="details-section"><h3>Payments & settlement</h3><div class="detail-grid">
-    ${rowBox('Customer balance',money(m.due),money(m.verified) + ' verified · ' + money(m.pending) + ' pending')}
+    ${rowBox('Invoice total',money(m.total))}${user.role==='rider'?rowBox('Verified advance',money(m.advance)):''}${rowBox('Customer balance',money(m.due),money(m.verified) + ' verified · ' + money(m.pending) + ' pending')}
     ${rowBox('Rider cash held',money(m.cashHeld),money(m.handedOver) + ' verified handover · ' + money(m.pendingSettlement) + ' pending')}
     ${order.state.dispatch ? rowBox('Collectible at assignment',money(order.state.dispatch.collectible)) : ''}
     </div><div class="line-actions">${buttons.join('')}</div>
     ${order.payments?.length ? `<div class="table-scroll"><table><thead><tr><th>Entry</th><th>Amount</th><th>Status</th><th>Staff</th></tr></thead><tbody>
       ${order.payments.map(payment => `<tr><td>${payment.kind === 'handover' ? 'Cash handover' : payment.kind==='refund'?'Company refund':paymentNames[payment.method] + ' receipt'}</td>
-      <td>${money(payment.amount)}</td><td>${payment.verified_at ? 'Verified' : 'Pending'} ${!payment.verified_at && canPack() && (payment.kind!=='refund'||user.role==='admin') && payment.reported_by !== user.id ? actionButton('Verify','verify_payment',payment.id) : ''}</td>
+      <td>${money(payment.amount)}</td><td>${payment.verified_at ? 'Verified' : 'Pending'} ${!payment.verified_at && canPack() && (payment.kind!=='refund'||user.role==='admin') && (payment.kind!=='receipt'||payment.reporter_role!=='rider'||user.role==='admin') && payment.reported_by !== user.id ? actionButton('Verify','verify_payment',payment.id) : ''}</td>
       <td>${payment.kind==='receipt'&&payment.verified_at&&user.role==='admin'&&order.invoice_number?actionButton('Report refund','refund',payment.id):''}${invoiceLink(order)}${esc(payment.reporter_name)}${payment.verifier_name ? '<span class="row-secondary">Verified by ' + esc(payment.verifier_name) + '</span>' : ''}</td></tr>`).join('')}
       </tbody></table></div>` : ''}</section>`;
 }
@@ -511,6 +535,10 @@ function newForm() {
 }
 function updateBooking(form) {
   const delivery=form.elements.type.value==='delivery';
+  const branchOrder=form.elements.type.value==='branch';
+  form.elements.bookingBranch.parentElement.firstChild.textContent=branchOrder?'Receiving branch':'Booking branch';
+  form.elements.branch.parentElement.firstChild.textContent=branchOrder?'Sending branch':'Fulfilment branch';
+  form.querySelector('button[type=submit]').textContent=branchOrder?'Save & send to Production':'Save order';
   form.querySelector('#delivery-fields').hidden=!delivery;
   for(const input of form.querySelectorAll('#delivery-fields input')) input.disabled=!delivery;
   form.elements.address.required=delivery;
@@ -541,13 +569,15 @@ async function resumeBooking(id) {
 }
 const paymentOptions = [['cash','Cash'],['upi','UPI'],['bank','Bank'],['card','Card'],['prepaid','Prepaid']];
 const actions = {
+  branch_send:['Dispatch cakes','Record the actual quantity leaving the fulfilment branch.'],
+  branch_receive:['Receive cakes','Confirm actual quantities at the booking branch.'],
   allocate:['Allocate customer advance','Apply a verified company receipt to this invoice.'],
   refund:['Report company refund','Enter the amount paid back by the company. A different administrator must verify the reference.'],
   submit: ['Submit to Production', 'Send this order’s current revision to Production.'],
   accept: ['Accept for Production', 'Your account will be recorded as the person who accepted this order.'],
   ack_revision: ['Acknowledge revision','Confirm you reviewed the revised cake specifications.'],
   assign_maker: ['Assign maker',''],
-  line_ready: ['Record preparation','Record the actual batch, ingredient lots and outcome for this cake line.'],
+  line_ready: ['Record preparation','Confirm quality release. Batch and ingredient notes are optional.'],
   release_hold: ['Release for corrections','Send the held line back to preparation and complete its quality check again.'],
   revise: ['Revise inscription','Any existing packing verification will need to be repeated.'],
   pack: ['Record packing checks',''],
@@ -564,7 +594,7 @@ const actions = {
   fail: ['Report failed delivery','Record the reason the handover could not be completed.'],
   return_pending: ['Request return','Record why the goods are being handed back to Packing.'],
   return: ['Receive and inspect return','Record the inspection before the returned goods are accepted.'],
-  receipt: ['Report customer payment','This entry stays pending until a different authorised person verifies it.'],
+  receipt: ['Record Payment','This entry stays pending until a different authorised person verifies it.'],
   handover: ['Report cash handover','Record the actual amount handed over for independent verification.'],
   verify_payment: ['Verify payment entry','Confirm you checked the receipt or cash handover evidence.']
 };
@@ -585,8 +615,10 @@ function actionForm(action, itemId) {
     ['hold','revise','reassign','fail','return_pending','return','release_hold'].includes(action))
     fields += area('Reason','reason','required maxlength="200"');
   if (action === 'revise') fields += text('New exact inscription','inscription','maxlength="250" value="' + esc(line?.inscription) + '"');
-  if (action === 'line_ready') fields += text('Batch reference','batch','required maxlength="90"') +
-    area('Actual ingredients, quantities and lot numbers','ingredients','required maxlength="500"') + check('Cake and batch passed the quality check','qc','required');
+  if(action.startsWith('branch_'))fields+=text('Quantity','quantity','type="number" min="0" required');
+  if(action==='branch_receive')fields+=text('Short quantity','short','type="number" min="0" value="0"')+area('Shortage reason','reason','maxlength="250"');
+  if (action === 'line_ready') fields += text('Batch reference','batch','maxlength="90"') +
+    area('Actual ingredients, quantities and lot numbers','ingredients','maxlength="500"') + check('Cake and batch passed the quality check','qc','required');
   if (action === 'pack' || action === 'verify') fields += check('I checked the current revision, flavour, weight, quantity, inscription, design, accessories, packaging, batch and quality release','checked','required');
   if (action === 'assign' || action === 'reassign') fields += text('Vehicle / day log','vehicle','required maxlength="100"') +
     check('Confirmed time, place, availability, outstanding balance, payment method and delivery charge','confirmed','required') +
@@ -597,7 +629,7 @@ function actionForm(action, itemId) {
   if(action==='allocate')fields+=select('Verified advance','fundId',eligibleFunds(order).map(f=>[f.id,f.reference+' · '+money(f.available)]))+text('Amount (₹)','amount','type="number" required min=".01" step=".01"');
   if(action==='refund')fields+=text('Refund amount (₹)','amount','type="number" required min=".01" step=".01"')+text('Refund reference','reference','required maxlength="120"')+area('Reason','reason','required maxlength="250"');
   if (['receipt','handover'].includes(action)) fields += text('Amount (₹)','amount','required type="number" min=".01" step=".01"') +
-    (action === 'receipt' ? select('Payment method','method',paymentOptions) : '') +
+    (action === 'receipt' ? select('Payment method','method',user.role==='rider'?paymentOptions.slice(0,2):paymentOptions) : '') +
     text(action === 'receipt' ? 'Payment reference (required for non-cash)' : 'Handover reference (optional)','reference','maxlength="120"');
   openDialog(label,`<form id="action-form" class="form" data-action="${action}" data-item="${esc(itemId)}" data-version="${order.version}" data-request="${crypto.randomUUID()}">
     ${intro ? '<p>' + intro + '</p>' : ''}${fields}<p class="feedback" aria-live="polite" hidden></p>
@@ -662,6 +694,7 @@ async function submitAction(form) {
   const { action, item, request, version } = form.dataset;
   const data = Object.fromEntries(new FormData(form));
   for (const key of ['checked','confirmed','checks','qc']) data[key] = data[key] === 'on';
+  for(const k of ['quantity','short'])if(k in data)data[k]=Number(data[k]);
   if (data.amount) data.amount = paise(data.amount);
   if (data.photo?.size) {
     if (!form.dataset.uploaded) form.dataset.uploaded = (await upload(data.photo,'delivery')).id;
@@ -680,6 +713,7 @@ async function refresh(quiet = false) {
     const next = await api('/api/workspace');
     document.querySelector('#sync-warning')?.remove();
     if(current==='invoices')void loadInvoices();
+    if(current==='stock'&&!dialog.open)void loadStock();
     if (quiet && JSON.stringify(next) === JSON.stringify(context)) {
       if (renderQueued && !dialog.open) { renderQueued = false; render({ preserve:true }); }
       return;
@@ -745,6 +779,7 @@ function nav(target) {
     filters = {};
     menuOpen = false;
     render({ slide:true });
+    if(!matchMedia('(prefers-reduced-motion: reduce)').matches) app.querySelector('.main')?.animate([{opacity:.72,transform:'translateY(5px)'},{opacity:1,transform:'none'}],{duration:260,easing:'cubic-bezier(.16,1,.3,1)'});
     if(target==='invoices')void loadInvoices();
     if (target === 'stock') void loadStock();
     document.querySelector('#content h1')?.setAttribute('tabindex','-1');
@@ -783,6 +818,12 @@ document.addEventListener('click', async event => {
       case 'fund-verify': await api('/api/customer-funds',{data:{action:'verify',id:params[0]}});await refresh();break;
       case 'asset': case 'shift': shiftForm(params[0],params[1]);break;
       case 'invoice': await openInvoice(params[0],control);break;
+      case 'new-branch': {
+        newForm();
+        const f=dialog.querySelector('form');
+        f.elements.type.value='branch';f.querySelector('#booking-details').open=true;
+        updateBooking(f);break;
+      }
       case 'new': newForm(); break;
       case 'stock-new': stockLotForm(); break;
       case 'stock-allocate': await stockAllocationForm(params[0]); break;
@@ -946,18 +987,18 @@ async function submitShift(form) {
   dialog.close();await refresh();toast('Saved.');
 }
 function invoiceLink(order) {
-  return order.invoice_number && user.role!=='production' ? button(esc(order.invoice_number),'invoice:'+esc(order.id),'ghost','print'):'';
+  return order.invoice_number && user.role!=='production' ? button('View Invoice · '+esc(order.invoice_number),'invoice:'+esc(order.id),'ghost','print'):'';
 }
 async function openInvoice(id,trigger,previousPanel=null) {
   const fromOrder=dialog.open && (dialog.querySelector('.detail-top') || dialog.dataset.returnOrder);
   const data=await api('/api/invoices/'+encodeURIComponent(id));
   if(tvPending||tv.isActive()||(previousPanel && (!dialog.open || !previousPanel.isConnected)))return;
   const d=data.document,m=data.current;
-  openDialog(esc(d.invoice_number),`<section class="details-section" data-invoice="${esc(id)}"><h3>Customer Invoice</h3>
+  openDialog(esc(d.invoice_number),`<section class="details-section" data-invoice="${esc(id)}"><div class="invoice-brand">ACCADIO<small>The Bake Cafe</small></div><h3>Customer Invoice</h3>
     <p>${esc(d.state.customer)} · ${esc(d.brand_name)}</p>
     <p class="row-secondary">${esc(d.number)} · ${esc(d.booking_name)} · ${fmtStamp(data.issuedAt)}</p>
-    <table><thead><tr><th>Cake</th><th>Qty</th><th>Amount</th></tr></thead><tbody>${d.state.lines.map(l=>`<tr><td>${esc(l.flavour)} · ${esc(l.weight)}</td><td>${l.quantity}</td><td>${money(l.price*l.quantity)}</td></tr>`).join('')}</tbody></table>
-    <div class="detail-grid">${rowBox('Invoice amount',money(m.total))}${rowBox('Current balance',money(m.due))}${rowBox('Verified receipts',money(m.verified))}${rowBox('Pending verification',money(m.pending))}</div>
+    <table><thead><tr><th>Cake</th><th>Qty</th><th>Unit price</th><th>Amount</th></tr></thead><tbody>${d.state.lines.map(l=>`<tr><td>${esc(l.flavour)} · ${esc(l.weight)}</td><td>${l.quantity}</td><td>${money(l.price)}</td><td>${money(l.price*l.quantity)}</td></tr>`).join('')}</tbody></table>
+    <div class="detail-grid">${rowBox('Delivery charge',money(d.state.deliveryCharge))}${rowBox('Discount',money(d.state.discount))}${rowBox('Invoice amount',money(m.total))}${rowBox('Current balance',money(m.due))}${rowBox('Verified receipts',money(m.verified))}${rowBox('Pending verification',money(m.pending))}</div>
     ${data.entries.map(p=>`<div class="info-block"><strong>${p.kind==='handover'?'Cash handover':p.kind==='refund'?'Company refund':esc(p.method.toUpperCase())+' receipt'} · ${money(p.amount)}</strong><span>${p.verified_at?'Verified':'Pending'} · ${esc(p.reference)}</span></div>`).join('')}
     <div class="line-actions"><a class="btn primary" href="/api/invoices/${encodeURIComponent(id)}.pdf" download>Download PDF</a>
     <a class="btn secondary" href="/print/${encodeURIComponent(id)}/invoice" target="_blank" rel="noopener">Print A4</a>
@@ -996,7 +1037,7 @@ function invoiceView() {
 
 function stockView() {
   const scopes = headings('Ready Stock','Review released batches and the cakes already reserved against order lines.');
-  const action = user.role === 'production' ? button('Release finished batch','stock-new','primary','plus') : '';
+  const action = user.role === 'production' ? button('+ Add Ready Stock','stock-new','primary','plus') : '';
   const lots = stock?.lots.filter(lot => (!selectedBrand || lot.brand_id === selectedBrand) && (!selectedBranch || lot.branch_id === selectedBranch));
   return scopes + `<section class="panel"><div class="panel-head"><h2>Finished cake lots</h2>${action}</div>
     ${!stock ? empty('Loading ready stock…') : stock.error ? empty('Ready stock could not be loaded. Use Refresh to try again.') : !lots.length ? empty('No finished cake lots in this view.') :
@@ -1013,7 +1054,7 @@ function stockView() {
       }).join('')}</tbody></table></div>`}</section>`;
 }
 async function loadStock() {
-  try { stock = await api('/api/ready-stock'); }
+  try { const next=await api('/api/ready-stock');if(JSON.stringify(stock)===JSON.stringify(next))return;stock=next; }
   catch (error) {
     if (error.status === 423 || error.name === 'AbortError') return;
     stock = { lots:[],reservations:[],error:true };
@@ -1024,7 +1065,7 @@ function stockLotForm() {
   const brands = uniqueBy(context.scopes,'brand_id').map(item => [item.brand_id,item.brand]);
   const brand = selectedBrand || brands[0]?.[0];
   const branches = context.scopes.filter(item => item.brand_id === brand).map(item => [item.branch_id,item.branch]);
-  openDialog('Release finished batch',`<form id="stock-lot-form" class="form" data-request="${crypto.randomUUID()}"><div class="field-grid">
+  openDialog('+ Add Ready Stock',`<form id="stock-lot-form" class="form" data-request="${crypto.randomUUID()}"><div class="field-grid">
     ${select('Brand','brandId',brands,brand)}${select('Branch','branchId',branches,selectedBranch)}
     ${text('Batch reference','batch','required maxlength="90"')}${text('Flavour','flavour','required maxlength="80"')}
     ${text('Weight','weight','required maxlength="35" placeholder="e.g. 1 kg"')}${text('Quantity released','quantity','required type="number" min="1" max="500"')}
@@ -1420,5 +1461,5 @@ setInterval(()=>{
   checkIdle();
 },1000);
 setInterval(() => { if (user?.role === 'admin' || tv.isActive()) void checkAccess(); }, 5000);
-setInterval(() => { if (!document.hidden) void refresh(true); }, 9000);
+setInterval(() => { if (!document.hidden) void refresh(true); }, 2000);
 start();

@@ -40,7 +40,7 @@ function presentOrder(order, user, payments, events = [], readyEvidence = []) {
       ...record, state: { type: state.type, recipient: state.recipient, contact: state.contact, address: state.address,
         landmark: state.landmark, instructions: state.instructions, dispatch: state.dispatch, delivery: state.delivery,
         lines: state.lines.map(({ id, flavour, weight, quantity, shape }) => ({ id, flavour, weight, quantity, shape })) },
-      money: ledger(payments, orderTotal(state), user.id),
+      money: {...ledger(payments, orderTotal(state), user.id),advance:payments.filter(p=>p.kind==='receipt'&&p.verified_at&&p.is_advance).reduce((sum,p)=>sum+p.amount,0)},
       payments: payments.filter(payment => payment.rider_id === user.id || payment.reported_by === user.id),
       events: events.filter(event => ['assign', 'reassign', 'accept_pickup', 'out', 'arrive', 'deliver', 'fail', 'return_pending', 'return', 'complete'].includes(event.action)),
       evidence: readyEvidence.filter(item => item.kind === 'delivery')
@@ -67,7 +67,7 @@ export async function workspace(db, user) {
     query(db, `SELECT DISTINCT staff.id,staff.name,staff.role,s.brand_id,s.branch_id FROM staff
       JOIN staff_scopes s ON s.staff_id=staff.id JOIN staff_scopes mine ON mine.staff_id=? AND mine.brand_id=s.brand_id AND mine.branch_id=s.branch_id
       WHERE staff.active=1 AND staff.role IN ('production','rider') AND ?<>'rider' ORDER BY staff.name`, user.id, user.role),
-    query(db, `SELECT p.*, reporter.name AS reporter_name, verifier.name AS verifier_name FROM customer_ledger p
+    query(db, `SELECT p.*, EXISTS(SELECT 1 FROM audit_events a WHERE a.id=p.id AND (a.note='Advance reported. Verification pending.' OR a.action='allocate')) AS is_advance, reporter.role AS reporter_role, reporter.name AS reporter_name, verifier.name AS verifier_name FROM customer_ledger p
       JOIN orders o ON p.order_id=o.id JOIN staff reporter ON reporter.id=p.reported_by
       LEFT JOIN staff verifier ON verifier.id=p.verified_by WHERE ` + scoped + " AND (?<>'rider' OR o.rider_id=?)",
     user.id, user.id, user.role, user.id),
@@ -100,7 +100,7 @@ export async function detail(db, user, id) {
   const order = await findOrder(db, user, id);
   ensure(user.role !== 'production' || order.status !== 'draft', 'Order not found.', 404);
   const [payments, events, evidence] = await db.batch([
-    query(db, `SELECT p.*, reporter.name AS reporter_name, verifier.name AS verifier_name FROM customer_ledger p
+    query(db, `SELECT p.*, EXISTS(SELECT 1 FROM audit_events a WHERE a.id=p.id AND (a.note='Advance reported. Verification pending.' OR a.action='allocate')) AS is_advance, reporter.role AS reporter_role, reporter.name AS reporter_name, verifier.name AS verifier_name FROM customer_ledger p
       JOIN staff reporter ON reporter.id=p.reported_by LEFT JOIN staff verifier ON verifier.id=p.verified_by WHERE p.order_id=? ORDER BY reported_at`, id),
     query(db, 'SELECT id,actor_name,action,revision,note,at FROM audit_events WHERE order_id=? ORDER BY at DESC, rowid DESC', id),
     query(db, 'SELECT id,kind,mime,created_at FROM evidence WHERE order_id=? ORDER BY created_at', id)
@@ -152,6 +152,7 @@ export async function createOrder(db, user, data) {
   const branch = textField(data.branch, 30, true);
   const booking = textField(data.bookingBranch, 30, true);
   ensure(await staffScope(db, user.id, brand, branch) && await staffScope(db, user.id, brand, booking), 'This branch or brand is outside your scope.', 403);
+  if(state.type==='branch')ensure(branch!==booking,'Select different sending and receiving branches.');
   const duplicate = await query(db, `SELECT number FROM orders WHERE brand_id=? AND booking_branch=?
     AND substr(due_at,1,10)=? AND lower(json_extract(state,'$.customer'))=lower(?) LIMIT 1`,
   brand, booking, dueAt.slice(0, 10), state.customer).first();
@@ -162,10 +163,11 @@ export async function createOrder(db, user, data) {
   const statements = [
     query(db, `INSERT INTO orders (id,number,brand_id,branch_id,booking_branch,status,state,due_at,created_by,created_at,updated_at)
       SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE (COALESCE((SELECT version FROM booking_drafts WHERE id=? AND actor=?),0)=?
-      AND NOT EXISTS(SELECT 1 FROM booking_drafts WHERE id=? AND actor<>?))`, id, number, brand, branch, booking, 'draft', JSON.stringify(state), dueAt, user.id, at, at,
+      AND NOT EXISTS(SELECT 1 FROM booking_drafts WHERE id=? AND actor<>?))`, id, number, brand, branch, booking, state.type==='branch'?'submitted':'draft', JSON.stringify(state), dueAt, user.id, at, at,
       data.requestId,user.id,data.draftVersion??0,data.requestId,user.id),
     audit(db, data.requestId, id, user, 'create', 1, duplicate ? 'Draft booked after confirming duplicate warning for ' + duplicate.number + '.' : 'Order draft booked.', at)
   ];
+  if(state.type==='branch')statements.push(audit(db,crypto.randomUUID(),id,user,'submit',1,'Branch order submitted to Production.',at));
   const advance = integer(data.advance ?? 0, 0, orderTotal(state), 'advance');
   if (advance) {
     const event = crypto.randomUUID();
@@ -265,17 +267,18 @@ export async function changeOrder(db, user, id, data) {
       ensure(line.assigneeId, 'Assign a Production employee before recording preparation.');
       if (line.assigneeId !== user.id) note = ' Prepared by a different employee. ' + textField(data.reason, 200, true);
       ensure(data.qc === true, 'Confirm the line’s quality check.');
-      line.batch = textField(data.batch, 90, true);
-      line.ingredients = textField(data.ingredients, 500, true);
+      line.batch = textField(data.batch, 90);
+      line.ingredients = textField(data.ingredients, 500);
       line.makerId = user.id;
       line.makerName = user.name;
       line.ready = true;
       line.qualityReleasedAt = at;
       if (state.lines.every(item => item.ready)) order.status = 'ready';
-      note = line.flavour + ' released from batch ' + line.batch + '.' + note + (order.status === 'ready' ? ' All lines ready for Packing.' : '');
+      note = line.flavour + (line.batch?' released from batch '+line.batch:' released') + '.' + note + (order.status === 'ready' ? ' All lines ready for Packing.' : '');
       break;
     }
     case 'revise': {
+      ensure(!state.lines.some(l=>l.transfer?.sent),'A branch transfer is already in progress.',409);
       assertAction(packing, ['draft', 'submitted', 'preparing', 'ready', 'hold', 'verified'], user, order);
       const line = prepareLine(state, data.lineId);
       const reason = textField(data.reason, 220, true);
@@ -372,10 +375,31 @@ export async function changeOrder(db, user, id, data) {
       order.status = 'arrived';
       note = 'Rider arrived at the delivery address.';
       break;
+    case 'branch_send':
+    case 'branch_receive': {
+      assertAction(packing,['verified'],user,order);
+      ensure(state.type==='branch','Choose a branch order.');
+      const line=prepareLine(state,data.lineId);
+      const movement=line.transfer ??= {sent:0,received:0,short:0};
+      if(action==='branch_send'){
+        const qty=integer(data.quantity,1,line.quantity-movement.sent,'dispatch quantity');
+        movement.sent+=qty;note='Dispatched '+qty+' × '+line.flavour+' to '+order.booking_name;
+      }else{
+        const pending=movement.sent-movement.received-movement.short;
+        const qty=integer(data.quantity,0,pending,'received quantity');
+        const short=integer(data.short??0,0,pending-qty,'shortage');
+        ensure(qty+short>0,'Enter the received quantity or shortage.');
+        const reason=textField(data.reason,250,short>0);
+        movement.received+=qty;movement.short+=short;
+        note='Received '+qty+' × '+line.flavour+'; shortage '+short+'. '+reason;
+        if(state.lines.every(l=>l.transfer && l.transfer.received+l.transfer.short===l.quantity))order.status='completed';
+      }
+      break;
+    }
     case 'deliver':
     case 'counter': {
       assertAction(action === 'deliver' ? onlyRider : packing, action === 'deliver' ? ['arrived'] : ['verified'], user, order);
-      ensure(action === 'deliver' || state.type !== 'delivery', 'A rider must record a delivery.', 403);
+      ensure(action === 'deliver' || state.type === 'pickup', 'A rider must record a delivery.', 403);
       const receiver = textField(data.receiver, 120, true);
       const method = data.evidenceId ? 'photo' : 'confirmation';
       if (data.evidenceId) {
@@ -440,7 +464,7 @@ export async function changeOrder(db, user, id, data) {
     case 'verify_payment':
       await paymentAction(db, order, user, data, at, extras);
       note = action === 'verify_payment' ? 'Independently verified payment entry.' :
-        action === 'handover' ? 'Cash handover reported. Verification pending.' : 'Customer payment reported. Verification pending.';
+        action === 'handover' ? 'Cash handover reported. Verification pending.' : data.advance===true?'Advance reported. Verification pending.':'Customer payment reported. Verification pending.';
       break;
     default:
       ensure(false, 'Unknown order action.', 404);
@@ -461,6 +485,8 @@ async function paymentAction(db, order, user, data, at, extras) {
     ensure(payment && !payment.verified_at, 'This payment is no longer pending verification.', 409);
     ensure(payment.reported_by !== user.id, 'Another authorised employee must verify this entry.', 403);
     const table=payment.kind==='refund'?'receipt_refunds':'payment_events';
+    if(payment.kind==='receipt' && (await query(db,'SELECT role FROM staff WHERE id=?',payment.reported_by).first())?.role==='rider')
+      ensure(user.role==='admin','Admin must verify a rider payment.',403);
     if(payment.kind==='refund')ensure(user.role==='admin','Admin access is required to verify a refund.',403);
     extras.push(query(db, 'UPDATE '+table+' SET verified_by=?,verified_at=? WHERE id=? AND EXISTS (SELECT 1 FROM audit_events WHERE id=?)',
       user.id, at, payment.id, requestId));
@@ -469,7 +495,7 @@ async function paymentAction(db, order, user, data, at, extras) {
   const isHandover = action === 'handover';
   const amount = integer(data.amount, 1, 1_000_000_000, 'payment amount');
   const method = isHandover ? 'cash' : data.method;
-  ensure(paymentMethods.includes(method), 'Choose a payment method.');
+  ensure((user.role==='rider'?['cash','upi']:paymentMethods).includes(method), 'Choose a payment method.');
   let rider = null;
   if (user.role === 'rider') {
     ensure(['picked_up', 'out', 'arrived', 'delivered', 'completed', 'failed', 'return_pending', 'returned'].includes(order.status) && order.state.dispatch?.pickedUpAt,
