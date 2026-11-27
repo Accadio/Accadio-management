@@ -598,3 +598,12 @@ tbody, input,select,textarea{background:white}
 .account-menu summary{display:grid;place-items:center;list-style:none;width:36px;height:36px;border:1px solid #c8dacf;background:#e7f2e9;border-radius:50%;font-weight:650;cursor:pointer}
 .account-menu summary::-webkit-details-marker{display:none}
 .account-menu>div{position:absolute;right:0;top:calc(100% + 6px);min-width:160px;background:#fff;padding:12px;border:1px solid var(--line);border-radius:12px;box-shadow:var(--clear-edge);display:grid}
+
+.sidebar { scrollbar-width:none; }
+.sidebar::-webkit-scrollbar { display:none; }
+@media screen {
+  .sidebar { background:linear-gradient(155deg,#0a2e23f8 10%,#134d36f5 68%,#226742f5); }
+  .primary,.admin-title+.metrics .metric:first-child,.analytics .metric:first-child {
+    background:linear-gradient(115deg,#074c36 0%,#127345 58%,#407b37 100%);
+  }
+}
