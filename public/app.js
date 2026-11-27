@@ -57,10 +57,10 @@ const status = order => '<span class="status status-' + order.status + '">' + st
 const payStatus = order => '<span class="status status-' + (order.money.due ? 'due">Pending Payment' : 'paid">Paid') + '</span>';
 const initials = str => str.split(' ').slice(0, 2).map(part => part[0]).join('');
 const menu = {
-  admin: [['home','home','Overview'],['orders','board','Orders'],['stock','box','Ready Stock'],['delivery','truck','Delivery'],['shift','clock','Rider shifts'],['invoices','board','Invoice report'],['cash','money','Receivables & Cash'],['reports','chart','Reports & Analytics'],['alerts','bell','Alerts'],['tv','tv','TV Mode'],['settings','gear','Business Settings']],
-  packing: [['home','home','Packing Home'],['orders','board','Order Queue'],['dispatch','dispatch','Dispatch'],['branch','box','Branch Orders'],['stock','box','Ready Stock'],['invoices','board','Invoice report'],['reports','chart','Packing Reports'],['alerts','bell','Alerts']],
-  production: [['home','home','Production Home'],['orders','calendar','Production Sheet'],['branch','box','Branch Orders'],['stock','box','Ready Stock'],['reports','chart','Production Reports'],['alerts','bell','Alerts']],
-  rider: [['home','home','Rider Home'],['delivery','truck','My Deliveries'],['shift','clock','My Shift'],['cash','money','Cash Settlements'],['reports','chart','Reports & Analytics'],['alerts','bell','Alerts']]
+  admin: [['home','home','Overview'],['orders','board','Orders'],['stock','box','Ready Stock'],['delivery','truck','Delivery'],['shift','clock','Rider shifts'],['invoices','board','Invoice report'],['cash','money','Receivables & Cash'],['reports','chart','Reports & Analytics'],['alerts','bell','Alerts'],['exceptions','clock','Today’s Exceptions'],['tv','tv','TV Mode'],['settings','gear','Business Settings']],
+  packing: [['home','home','Packing Home'],['orders','board','Order Queue'],['dispatch','dispatch','Dispatch'],['branch','box','Branch Orders'],['stock','box','Ready Stock'],['invoices','board','Invoice report'],['reports','chart','Packing Reports'],['alerts','bell','Alerts'],['exceptions','clock','Today’s Exceptions']],
+  production: [['home','home','Production Home'],['orders','calendar','Production Sheet'],['branch','box','Branch Orders'],['stock','box','Ready Stock'],['reports','chart','Production Reports'],['alerts','bell','Alerts'],['exceptions','clock','Today’s Exceptions']],
+  rider: [['home','home','Rider Home'],['delivery','truck','My Deliveries'],['shift','clock','My Shift'],['cash','money','Cash Settlements'],['reports','chart','Reports & Analytics'],['alerts','bell','Alerts'],['exceptions','clock','Today’s Exceptions']]
 };
 const roleIcon = { admin: 'chart', packing: 'box', production: 'cake', rider: 'truck' };
 const alertIcon = { ready: 'check', overdue: 'clock', design: 'calendar', revision: 'board', failed: 'alert', cash: 'money' };
@@ -368,13 +368,22 @@ function headings(title, description) {
 }
 function tableFilters(production, report = false) {
   return `<form id="filter-form" class="filters">
-    ${text('Search','q','type="search" placeholder="Order or cake" value="' + esc(filters.q) + '"')}
+    ${text('Search','q','type="search" placeholder="'+(production?'Order or cake':'Order, invoice, phone or rider')+'" value="' + esc(filters.q) + '"')}
     ${text(report ? 'From date' : 'Due date','day','type="date" value="' + esc(filters.day) + '"')}
     ${report ? text('To date','until','type="date" value="' + esc(filters.until) + '"') : ''}
     ${select('Status','state',[['','Any status'], ...Object.entries(statusNames)],filters.state)}
     ${production ? text('Weight','weight','placeholder="e.g. 1 kg" value="' + esc(filters.weight) + '"') + text('Due by','time','type="time" value="' + esc(filters.time) + '"') : ''}
     <button class="btn primary" type="submit">Apply</button>${button('Clear', 'clear-filters', 'ghost')}
   </form>`;
+}
+function matchesOrderSearch(order,q) {
+  if (!q) return true;
+  const state = order.state;
+  const searchable = [order.number,order.invoice_number,state.customer,state.recipient,state.contact,order.rider_name,
+    ...state.lines.map(line=>line.flavour)].join(' ').toLowerCase();
+  const phone = q.replace(/\D/g,'');
+  return searchable.includes(q.toLowerCase()) ||
+    (/^[+()\d .-]+$/.test(q) && phone.length>=4 && (state.contact ?? '').replace(/\D/g,'').includes(phone));
 }
 function applyFilters(orders, range = false) {
   return orders.filter(order => {
@@ -384,7 +393,7 @@ function applyFilters(orders, range = false) {
       && (!filters.until || order.due_at.slice(0, 10) <= filters.until)
       && (!filters.time || order.due_at.slice(11, 16) <= filters.time)
       && (!filters.weight || state.lines.some(line => line.weight.toLowerCase().includes(filters.weight.toLowerCase())))
-      && (!filters.q || [order.number, state.customer, state.recipient, state.lines.map(line => line.flavour).join(' ')].join(' ').toLowerCase().includes(filters.q.toLowerCase()));
+      && matchesOrderSearch(order,filters.q);
   });
 }
 let analyticsCache=null, analyticsPending=null;
@@ -416,7 +425,7 @@ function analytics() {
   }
   if(analyticsCache.error)return controls+empty('Analytics unavailable. Use Refresh to retry.');
   const orders=filterBrand(analyticsCache.data);
-  const rows=orders.filter(o=>(!filters.state || o.status===filters.state) && (!filters.q || [o.number,o.state.customer,o.state.recipient,...o.state.lines.map(l=>l.flavour)].join(' ').toLowerCase().includes(filters.q.toLowerCase())));
+  const rows=orders.filter(o=>(!filters.state || o.status===filters.state) && matchesOrderSearch(o,filters.q));
   const groups=Object.groupBy(rows,o=>o.due_at.slice(0,10));
   const values=(days,measure)=>days.map(d=>(groups[d]||[]).reduce((n,o)=>n+Number(measure(o)),0));
   const points=(v,max)=> (v.length===1?[v[0],v[0]]:v).map((n,i,a)=> (3+294*i/(a.length-1))+','+(54-48*n/max)).join(' ');
@@ -432,11 +441,47 @@ function analytics() {
     '<div class="status-line"><span class="status status-'+esc(key)+'">'+esc(statusNames[key])+'</span><strong>'+items.length+'</strong></div>').join('')||empty('No orders in the selected period.');
   return title+controls+'<div class="metrics analytics">'+cards+'</div><div class="operations-charts"><section class="panel panel-body trend"><h2>'+metrics[0][0]+'</h2><p>Emerald · selected period &nbsp; Orange · '+prior[0]+' to '+prior.at(-1)+'</p><svg viewBox="0 0 300 60" role="img" aria-label="Daily counts: '+a.join(', ')+'; previous: '+b.join(', ')+'"><polyline class="comparison" points="'+points(b,max)+'"/><polyline points="'+points(a,max)+'"/></svg></section><section class="panel panel-body"><h2>Status breakdown</h2>'+breakdown+'</section></div>';
 }
+function exceptionView(orders) {
+  const now = Date.now();
+  const entries = [];
+  const admin = user.role==='admin';
+  const rider = user.role==='rider';
+  for (const order of orders) {
+    const {state,status} = order;
+    const late = Date.parse(order.due_at)<now;
+    const add = (issue,team,next,since)=>entries.push({order,issue,team,next,since});
+    if (!rider && late && ['submitted','preparing','hold'].includes(status))
+      add('Overdue preparation','Production','Review preparation',order.due_at);
+    if (canPack() && status==='ready') {
+      if(state.packingAcknowledged?.revision!==order.revision)
+        add('Unacknowledged Packing handoff','Packing','Acknowledge handoff',state.readyForPackingAt);
+      else add('Waiting for packing','Packing','Review packing checks',state.readyForPackingAt);
+    }
+    if ((canPack() || rider) && ['failed','return_pending'].includes(status))
+      add('Delivery exception',order.rider_name || 'Delivery Rider',rider?'Review return options':'Review failed delivery',state.deliveryFailure?.at);
+    if ((canPack() || rider) && late && ['assigned','picked_up','out','arrived'].includes(status))
+      add('Delayed delivery',order.rider_name || 'Delivery Rider','Review delivery status',order.due_at);
+    if (!rider && state.lines.some(line=>line.transfer?.short))
+      add('Branch shortage','Packing','Review transfer quantities');
+    if ((admin || rider) && order.money.cashHeld>0)
+      add('Unsettled rider cash',order.rider_name || 'Delivery Rider',rider?'Report cash handover':'Review cash handover');
+  }
+  entries.sort((a,b)=>(Date.parse(a.since)||Infinity)-(Date.parse(b.since)||Infinity));
+  return headings('Today’s Exceptions','Open issues across your current branch and brand, including earlier orders that still need attention.') +
+    (entries.length ? `<section class="panel table-scroll"><table><thead><tr><th>Order</th><th>Exception</th><th>Waiting</th><th>Responsible</th><th>Next action</th></tr></thead>
+      <tbody>${entries.map(({order,issue,team,next,since})=>{
+        const hours = Math.floor(Math.max(0,now-Date.parse(since))/3600000);
+        const age = hours>=24 ? Math.floor(hours/24)+'d '+(hours%24)+'h' : hours ? hours+'h' : 'Under 1h';
+        return `<tr><td>${orderLink(order)}</td><td>${issue}</td><td>${since ? age : '—'}</td><td>${esc(team)}</td>
+          <td>${button(next,'order:'+esc(order.id),'secondary')}</td></tr>`;
+      }).join('')}</tbody></table></section>` : empty('No exceptions need attention in this view.'));
+}
 function view() {
   const orders = allOrders();
   const prod = user.role === 'production';
   if (current === 'stock') return stockView();
   if (current === 'home') return home();
+  if (current === 'exceptions') return exceptionView(orders);
   if (current === 'orders' || current === 'branch' || current === 'dispatch') {
     const rows = current === 'branch' ? orders.filter(order => order.state.type === 'branch') :
       current === 'dispatch' ? orders.filter(order => order.state.type === 'delivery' && ['verified','assigned','picked_up','out','arrived','delivered','completed','failed','return_pending','returned'].includes(order.status)) : orders;

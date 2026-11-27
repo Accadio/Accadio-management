@@ -40,6 +40,7 @@ function presentOrder(order, user, payments, events = [], readyEvidence = []) {
     return {
       ...record, state: { type: state.type, recipient: state.recipient, contact: state.contact, address: state.address,
         landmark: state.landmark, instructions: state.instructions, dispatch: state.dispatch, delivery: state.delivery,
+        deliveryFailure: state.deliveryFailure,
         lines: state.lines.map(({ id, flavour, weight, quantity, shape }) => ({ id, flavour, weight, quantity, shape })) },
       money: {...ledger(payments, orderTotal(state), user.id),advance:payments.filter(p=>p.kind==='receipt'&&p.verified_at&&p.is_advance).reduce((sum,p)=>sum+p.amount,0)},
       payments: payments.filter(payment => payment.rider_id === user.id || payment.reported_by === user.id),
