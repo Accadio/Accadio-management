@@ -602,15 +602,15 @@ tbody, input,select,textarea{background:white}
 .sidebar { scrollbar-width:none; }
 .sidebar::-webkit-scrollbar { display:none; }
 @media screen {
-  .sidebar { background:linear-gradient(155deg,#0a2e23f8 10%,#134d36f5 68%,#226742f5); }
+  .sidebar { background:linear-gradient(155deg,#082a20 0%,#154c32 60%,#44753e); }
   .primary,.admin-title+.metrics .metric:first-child,.analytics .metric:first-child {
-    background:linear-gradient(115deg,#074c36 0%,#127345 58%,#407b37 100%);
+    background:linear-gradient(115deg,#073d2c 0%,#17653c 52%,#537a38 100%);
   }
 }
 
 #mouse-arrow {
   display:none;position:fixed;inset:0 auto auto 0;margin:0;padding:0;border:0;
-  width:24px;height:24px;background:transparent;overflow:visible;pointer-events:none;
+  width:16px;height:16px;background:transparent;overflow:visible;pointer-events:none;
 }
 @media (any-hover:hover) and (any-pointer:fine) and (forced-colors:none) {
   html:has(#mouse-arrow:popover-open),html:has(#mouse-arrow:popover-open) * {cursor:none}
@@ -619,11 +619,11 @@ tbody, input,select,textarea{background:white}
   #mouse-arrow i {transition:transform 260ms cubic-bezier(.2,1.55,.4,1);filter:drop-shadow(0 0 1px #fff)}
   #mouse-arrow i::before {
     content:"";background:#000;
-    clip-path:path("M 4.5 2 Q 1 -0.2 1.8 4.3 L 9.1 21 Q 11.1 25 12.4 20.9 L 14.1 14.3 L 21.4 12.8 Q 25.2 11.8 21.8 9.9 Z");
+    clip-path:path("M 3 1.5 Q 1 .4 1.5 3 L 6.1 14 Q 7.4 16.4 8.3 14 L 9.4 9.5 L 14.3 8.5 Q 16.6 7.9 14.5 6.6 Z");
     animation:arrow-breathe 1.7s ease-in-out infinite alternate;
   }
-  html:has(:is(a,button,[role=button],summary):hover) #mouse-arrow i {transform:rotate(-7deg) scale(1.25)}
-  html:has(:active) #mouse-arrow:popover-open i {transform:scale(.85);transition-duration:65ms}
-  @keyframes arrow-breathe {to{scale:1.08}}
+  html:has(:is(a,button,[role=button],summary):hover) #mouse-arrow i {transform:rotate(-3deg) scale(1.08)}
+  html:has(:active) #mouse-arrow:popover-open i {transform:scale(.94);transition-duration:65ms}
+  @keyframes arrow-breathe {to{scale:1.025}}
 }
 @media(prefers-reduced-motion:reduce){#mouse-arrow i {transform:none!important} }
