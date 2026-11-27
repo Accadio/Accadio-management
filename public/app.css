@@ -515,7 +515,7 @@ tbody, input,select,textarea{background:white}
 }
 @supports not (backdrop-filter:blur(1px)) { :root { --clear-pane: #f9fefc; } }
 @media (hover:hover) and (pointer:fine) {
-  body { cursor:url(/cursor.png) 2 2, auto; }
+
   :is(button,a,summary,select,input,textarea,[contenteditable],label,th,[role=button]) { cursor:auto; }
   a[href], button:enabled, summary { cursor:pointer; }
   :disabled { cursor:not-allowed; }
@@ -607,3 +607,23 @@ tbody, input,select,textarea{background:white}
     background:linear-gradient(115deg,#074c36 0%,#127345 58%,#407b37 100%);
   }
 }
+
+#mouse-arrow {
+  display:none;position:fixed;inset:0 auto auto 0;margin:0;padding:0;border:0;
+  width:24px;height:24px;background:transparent;overflow:visible;pointer-events:none;
+}
+@media (any-hover:hover) and (any-pointer:fine) and (forced-colors:none) {
+  html:has(#mouse-arrow:popover-open),html:has(#mouse-arrow:popover-open) * {cursor:none}
+  #mouse-arrow:popover-open {display:block}
+  #mouse-arrow i,#mouse-arrow i::before {display:block;width:100%;height:100%;transform-origin:2px 2px}
+  #mouse-arrow i {transition:transform 260ms cubic-bezier(.2,1.55,.4,1);filter:drop-shadow(0 0 1px #fff)}
+  #mouse-arrow i::before {
+    content:"";background:#000;
+    clip-path:path("M 4.5 2 Q 1 -0.2 1.8 4.3 L 9.1 21 Q 11.1 25 12.4 20.9 L 14.1 14.3 L 21.4 12.8 Q 25.2 11.8 21.8 9.9 Z");
+    animation:arrow-breathe 1.7s ease-in-out infinite alternate;
+  }
+  html:has(:is(a,button,[role=button],summary):hover) #mouse-arrow i {transform:rotate(-7deg) scale(1.25)}
+  html:has(:active) #mouse-arrow:popover-open i {transform:scale(.85);transition-duration:65ms}
+  @keyframes arrow-breathe {to{scale:1.08}}
+}
+@media(prefers-reduced-motion:reduce){#mouse-arrow i {transform:none!important} }

@@ -1600,3 +1600,29 @@ setInterval(()=>{
 setInterval(() => { if (user?.role === 'admin' || tv.isActive()) void checkAccess(); }, 5000);
 setInterval(() => { if (!document.hidden) void refresh(true); }, 2000);
 start();
+
+const mouseArrow = document.querySelector('#mouse-arrow');
+const mouseDisplay = matchMedia('(any-hover:hover) and (any-pointer:fine) and (forced-colors:none)');
+if (mouseArrow.showPopover) {
+  const hideArrow = () => {
+    if (mouseArrow.matches(':popover-open')) mouseArrow.hidePopover();
+  };
+  function positionArrow(event) {
+    if (!mouseDisplay.matches || event.pointerType !== 'mouse' ||
+        event.target.closest('input, textarea, select, [contenteditable], :disabled, [aria-disabled=true]')) {
+      hideArrow();
+      return;
+    }
+    mouseArrow.style.transform = 'translate3d('+(event.clientX-2)+'px,'+(event.clientY-2)+'px,0)';
+    if (!mouseArrow.matches(':popover-open')) mouseArrow.showPopover();
+  }
+  document.addEventListener('pointermove',positionArrow,{passive:true});
+  document.addEventListener('pointerdown',positionArrow,{passive:true});
+  document.documentElement.addEventListener('pointerleave',hideArrow);
+  document.addEventListener('keydown',hideArrow);
+  document.addEventListener('visibilitychange',hideArrow);
+  document.addEventListener('fullscreenchange',hideArrow);
+  document.querySelector('#dialog').addEventListener('toggle',hideArrow);
+  window.addEventListener('blur',hideArrow);
+  mouseDisplay.addEventListener('change',hideArrow);
+}

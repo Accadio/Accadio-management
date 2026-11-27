@@ -1,4 +1,3 @@
-import cursor from '../public/cursor.png';
 import logo from '../public/accadio.png';
 import inter from '../public/fonts/inter.woff2';
 import manrope from '../public/fonts/manrope.woff2';
@@ -20,7 +19,6 @@ import { availableForLine, listReadyStock, recordCakeLot, releaseCake, reserveCa
 import { body, ensure, HttpError, limitedBytes, output, query, textField } from './shared.js';
 
 const assets = new Map([
-  ['/cursor.png',[cursor,'image/png']],
   ['/accadio.png',[logo,'image/png']],
   ['/inter.woff2',[inter,'font/woff2']],
   ['/manrope.woff2',[manrope,'font/woff2']],
