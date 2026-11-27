@@ -252,7 +252,7 @@ function home() {
     return {day:key.slice(5),value:orders.filter(o=>o.due_at.startsWith(key)&&o.status!=='draft').length};
   });
   const peak=Math.max(1,...days.map(d=>d.value));
-  const points=days.map((d,i)=>[16+i*80,102-d.value/peak*80]);
+
   let offset=0;
   const slices=Object.keys(statusNames).map((k,i)=>{
     const n=today.filter(o=>o.status===k).length;
@@ -267,11 +267,14 @@ function home() {
     ${count('cake','In preparation',preparing,'In the kitchen','filter:preparing')}
     ${count('truck','In delivery',assigned,'Assigned to riders','nav:delivery')}
     ${metric('money','Payment due',money(explicitTotals(due)),'Delivered orders','nav:cash')}</div>
-    <div class="operations-charts"><section class="panel panel-body"><h2>Order trend</h2><p>Orders by due date · last seven days</p>
+    <div class="operations-charts home-charts"><section class="panel panel-body"><h2>Order volume</h2><p>Orders by due date · last seven days</p>
     <svg viewBox="0 0 512 133" role="img" aria-label="${days.map(d=>d.day+' '+d.value+' orders').join(', ')}">
     <path d="M16 102 H496 M16 62 H496 M16 22 H496" fill="none" stroke="#E2E8F0"/>
-    <polyline points="${points.map(p=>p.join(',')).join(' ')}" fill="none" stroke="#087853" stroke-width="3"/>
-    ${points.map(([x,y],i)=>'<circle cx="'+x+'" cy="'+y+'" r="4" fill="#087853"/><text x="'+x+'" y="'+(y-8)+'" text-anchor="middle">'+days[i].value+'</text><text x="'+x+'" y="126" text-anchor="middle">'+days[i].day+'</text>').join('')}</svg></section>
+    <defs><linearGradient id="order-volume" x2="0" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#89c995"/><stop offset="1" stop-color="#126646"/></linearGradient></defs>
+    ${days.map((day,i)=>{
+      const h=day.value/peak*74,x=30+i*74;
+      return '<rect x="'+x+'" y="'+(102-h)+'" width="30" height="'+h+'" rx="6" fill="url(#order-volume)"/><text x="'+(x+15)+'" y="'+(94-h)+'" text-anchor="middle">'+day.value+'</text><text x="'+(x+15)+'" y="126" text-anchor="middle">'+day.day+'</text>';
+    }).join('')}</svg></section>
     <section class="panel panel-body"><h2>Today’s status</h2><svg class="donut" viewBox="0 0 114 114" aria-hidden="true"><circle cx="57" cy="57" r="43" fill="none" stroke="#e3efe8" stroke-width="12"/><g transform="rotate(-90 57 57)">${slices}</g><text x="57" y="63" text-anchor="middle">${today.length}</text></svg>${Object.entries(statusNames).filter(([k])=>today.some(o=>o.status===k)).map(([k,label])=>'<div class="status-line"><span>'+label+'</span><strong>'+today.filter(o=>o.status===k).length+'</strong></div>').join('')||empty('No orders due today.')}</section></div>`+
     listPart('Priorities',priorities,{extra:button('View all orders','nav:orders','ghost')});
 }
@@ -1604,18 +1607,35 @@ start();
 const mouseArrow = document.querySelector('#mouse-arrow');
 const mouseDisplay = matchMedia('(any-hover:hover) and (any-pointer:fine) and (forced-colors:none)');
 if (mouseArrow.showPopover) {
+  let frame=0, x=0, y=0, target=null;
   const hideArrow = () => {
+    cancelAnimationFrame(frame);
+    frame=0;
+    target=null;
+    document.documentElement.classList.remove('custom-mouse');
     if (mouseArrow.matches(':popover-open')) mouseArrow.hidePopover();
   };
-  function positionArrow(event) {
-    if (!mouseDisplay.matches || event.pointerType !== 'mouse' ||
-        event.target.closest('input, textarea, select, [contenteditable], :disabled, [aria-disabled=true]')) {
-      hideArrow();
-      return;
+  function paintArrow(){
+    frame=0;
+    mouseArrow.style.transform='translate3d('+(x-2)+'px,'+(y-2)+'px,0)';
+    if (!mouseArrow.matches(':popover-open')){
+      mouseArrow.showPopover();
+      document.documentElement.classList.add('custom-mouse');
     }
-    mouseArrow.style.transform = 'translate3d('+(event.clientX-2)+'px,'+(event.clientY-2)+'px,0)';
-    if (!mouseArrow.matches(':popover-open')) mouseArrow.showPopover();
   }
+  function positionArrow(event) {
+    if (!mouseDisplay.matches || event.pointerType !== 'mouse') return hideArrow();
+    if(target!==event.target){
+      if(event.target.closest('input,textarea,select,[contenteditable],:disabled,[aria-disabled=true]')) return hideArrow();
+      target=event.target;
+      mouseArrow.classList.toggle('over-control',Boolean(target.closest('a,button,[role=button],summary')));
+    }
+    mouseArrow.classList.toggle('pressed',Boolean(event.buttons));
+    x=event.clientX;
+    y=event.clientY;
+    if(!frame) frame=requestAnimationFrame(paintArrow);
+  }
+  document.addEventListener('pointerup',positionArrow,{passive:true});
   document.addEventListener('pointermove',positionArrow,{passive:true});
   document.addEventListener('pointerdown',positionArrow,{passive:true});
   document.documentElement.addEventListener('pointerleave',hideArrow);
