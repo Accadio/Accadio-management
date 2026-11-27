@@ -70,8 +70,12 @@ export function createTv({ app, api, brand, close, escape, icon, statusNames, on
   }
   function updateClock() {
     const now = new Date();
-    app.querySelector('#tv-time')?.replaceChildren(timeFormat.format(now));
-    app.querySelector('#tv-today')?.replaceChildren(dayFormat.format(now) + ' · IST');
+    const time = app.querySelector('#tv-time');
+    const date = app.querySelector('#tv-today');
+    const timeLabel = timeFormat.format(now);
+    const dateLabel = dayFormat.format(now) + ' · IST';
+    if (time && time.textContent !== timeLabel) time.textContent = timeLabel;
+    if (date && date.textContent !== dateLabel) date.textContent = dateLabel;
   }
   function markStale(message) {
     app.querySelector('#tv-connection')?.replaceChildren('Updates paused');
@@ -91,7 +95,7 @@ export function createTv({ app, api, brand, close, escape, icon, statusNames, on
         value.textContent = next.counts[key];
         value.getAnimations().forEach(animation => animation.cancel());
         if (latest && !matchMedia('(prefers-reduced-motion: reduce)').matches)
-          value.animate([{opacity:.5, transform:'translateY(4px)'},{opacity:1, transform:'translateY(0)'}],{duration:220,easing:'ease-out'});
+          value.animate([{opacity:.5, transform:'translateY(4px)'},{opacity:1, transform:'translateY(0)'}],{duration:350,easing:'cubic-bezier(.16,1,.3,1)'});
       }
     }
     const empty=next.counts.today===next.counts.completed;

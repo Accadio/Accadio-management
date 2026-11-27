@@ -127,6 +127,22 @@ function showLogin() {
 }
 const motion = Object.fromEntries(Object.entries({entry:580,selection:400,update:350,drawer:680})
   .map(([key,duration])=>[key,{duration,easing:'cubic-bezier(.16,1,.3,1)'}]));
+// Stagger the opening viewport on navigation. Live data updates keep their own row/count motion.
+function revealWorkspace() {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const main = app.querySelector('.main');
+  if (!main) return;
+  const groups = main.querySelectorAll(':scope > :not(.context,.metrics,.operations-charts), :scope > .metrics > .metric, :scope > .operations-charts > .panel');
+  let index = 0;
+  for (const group of groups) {
+    const rect = group.getBoundingClientRect();
+    if (!rect.height || rect.bottom < 0 || rect.top >= innerHeight) continue;
+    group.animate(
+      [{opacity: .65, transform: 'translateY(8px)'}, {opacity: 1, transform: 'none'}],
+      {...motion.entry, delay: Math.min(index++, 5) * 32, fill: 'backwards'}
+    );
+  }
+}
 function logInForm(event) {
   event.preventDefault();
   const form = event.target;
@@ -137,9 +153,7 @@ function logInForm(event) {
     current = 'home';
     context = await api('/api/workspace');
     render();
-    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      app.querySelector('.main')?.animate([{opacity:0,transform:'translateY(6px)'},{opacity:1,transform:'none'}], motion.entry);
-    }
+    revealWorkspace();
     await restoreDraft();
     await openScannedOrder();
   });
@@ -246,21 +260,35 @@ function home() {
       ${count('check','Completed',today.filter(order => order.status === 'completed'),'Operationally closed','filter:completed')}</div>
       <div class="dashboard-grid"><div class="stack">${readyPanel}${listPart('Upcoming handovers', active.filter(order => ['verified','assigned'].includes(order.status)).sort((a,b) => a.due_at.localeCompare(b.due_at)), { extra: button('Open queue','nav:orders','ghost') })}</div><div class="stack">${alertPanel}${studio}</div></div>`;
   }
-  const days=Array.from({length:7},(_,index)=>{
-    const d=new Date(context.today+'T12:00:00Z');d.setUTCDate(d.getUTCDate()-6+index);
-    const key=d.toISOString().slice(0,10);
-    return {day:key.slice(5),value:orders.filter(o=>o.due_at.startsWith(key)&&o.status!=='draft').length};
+  const weekday = new Intl.DateTimeFormat('en-IN', {weekday: 'short', timeZone: 'Asia/Kolkata'});
+  const days = Array.from({length: 7}, (_, index) => {
+    const date = new Date(context.today + 'T12:00:00Z');
+    date.setUTCDate(date.getUTCDate() - 6 + index);
+    const day = date.toISOString().slice(0,10);
+    return {day, label: index === 6 ? 'Today' : weekday.format(date),
+      value: orders.filter(order => order.due_at.startsWith(day) && order.status !== 'draft').length};
   });
-  const peak=Math.max(1,...days.map(d=>d.value));
-
-  let offset=0;
-  const slices=Object.keys(statusNames).map((k,i)=>{
-    const n=today.filter(o=>o.status===k).length;
-    const share=today.length?n/today.length*100:0;
-    const color=['#12674e','#74ac92','#c1dfbb','#4b856d','#db9760'][i%5];
-    const arc=n?`<circle cx="57" cy="57" r="43" fill="none" stroke="${color}" stroke-width="12" pathLength="100" stroke-dasharray="${share} ${100-share}" stroke-dashoffset="${-offset}"/>`:'';
-    offset+=share;return arc;
+  const peak = Math.max(1, ...days.map(day => day.value));
+  const statusColors = {
+    submitted: '#557565', preparing: '#a36537', ready: '#8861a5', hold: '#ad7138',
+    verified: '#4c8869', assigned: '#668b9c', picked_up: '#437780', out: '#3972aa',
+    arrived: '#477d97', delivered: '#358851', completed: '#145837', failed: '#a15144',
+    return_pending: '#ab7857', returned: '#8c6e67'
+  };
+  const groups = Object.groupBy(today, order => order.status);
+  const statuses = Object.entries(statusNames).filter(([key]) => groups[key]).map(([key,label]) => ({
+    label, color: statusColors[key], count: groups[key].length
+  }));
+  let offset = 0;
+  const slices = statuses.map(({count,color}) => {
+    const share = count / today.length * 100;
+    const arc = `<circle cx="57" cy="57" r="44" fill="none" stroke="${color}" stroke-width="10" pathLength="100" stroke-dasharray="${share} ${100-share}" stroke-dashoffset="${-offset}"/>`;
+    offset += share;
+    return arc;
   }).join('');
+  const legend = statuses.length ? '<ul>' + statuses.map(({label,color,count}) =>
+    `<li><svg class="status-dot" viewBox="0 0 10 10" aria-hidden="true"><circle cx="5" cy="5" r="4" fill="${color}"/></svg>${label}<strong>${count}</strong></li>`
+  ).join('') + '</ul>' : empty('No orders due today.');
   const priorities=orders.filter(o=>!['draft','delivered','completed','returned'].includes(o.status)).sort((a,b)=>a.due_at.localeCompare(b.due_at));
   return '<div class="page-title admin-title"><h1>Welcome, '+esc(user.name.split(' ')[0])+'</h1></div>'+
     `<div class="metrics">${count('board','Today’s orders',today,'Due today','nav:orders')}
@@ -268,14 +296,20 @@ function home() {
     ${count('truck','In delivery',assigned,'Assigned to riders','nav:delivery')}
     ${metric('money','Payment due',money(explicitTotals(due)),'Delivered orders','nav:cash')}</div>
     <div class="operations-charts home-charts"><section class="panel panel-body"><h2>Order volume</h2><p>Orders by due date · last seven days</p>
-    <svg viewBox="0 0 512 133" role="img" aria-label="${days.map(d=>d.day+' '+d.value+' orders').join(', ')}">
-    <path d="M16 102 H496 M16 62 H496 M16 22 H496" fill="none" stroke="#E2E8F0"/>
-    <defs><linearGradient id="order-volume" x2="0" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#89c995"/><stop offset="1" stop-color="#126646"/></linearGradient></defs>
-    ${days.map((day,i)=>{
-      const h=day.value/peak*74,x=30+i*74;
-      return '<rect x="'+x+'" y="'+(102-h)+'" width="30" height="'+h+'" rx="6" fill="url(#order-volume)"/><text x="'+(x+15)+'" y="'+(94-h)+'" text-anchor="middle">'+day.value+'</text><text x="'+(x+15)+'" y="126" text-anchor="middle">'+day.day+'</text>';
+    <svg class="volume-chart" viewBox="0 0 512 143" role="img" aria-label="${days.map(d=>d.day+' '+d.value+' orders').join(', ')}">
+    <path d="M10 111 H502 M10 68 H502 M10 25 H502" fill="none" stroke="#dae5dc" stroke-dasharray="3 4"/>
+    <defs><linearGradient id="order-volume" x2="0" y2="100%"><stop stop-color="#7fb589"/><stop offset="1" stop-color="#3e855e"/></linearGradient></defs>
+    ${days.map(({label,value},i) => {
+      const height = value / peak * 76, x = 23 + i * 72;
+      const isToday = i === days.length - 1;
+      return `<rect x="${x}" y="${111-height}" width="33" height="${height}" rx="6" fill="${isToday ? '#185a3b' : 'url(#order-volume)'}"/>
+        <text class="day-total" x="${x+16.5}" y="${102-height}" text-anchor="middle">${value}</text>
+        <text class="${isToday ? 'today-label' : ''}" x="${x+16.5}" y="134" text-anchor="middle">${label}</text>`;
     }).join('')}</svg></section>
-    <section class="panel panel-body"><h2>Today’s status</h2><svg class="donut" viewBox="0 0 114 114" aria-hidden="true"><circle cx="57" cy="57" r="43" fill="none" stroke="#e3efe8" stroke-width="12"/><g transform="rotate(-90 57 57)">${slices}</g><text x="57" y="63" text-anchor="middle">${today.length}</text></svg>${Object.entries(statusNames).filter(([k])=>today.some(o=>o.status===k)).map(([k,label])=>'<div class="status-line"><span>'+label+'</span><strong>'+today.filter(o=>o.status===k).length+'</strong></div>').join('')||empty('No orders due today.')}</section></div>`+
+    <section class="panel panel-body"><h2>Today’s status</h2><div class="status-summary">
+    <svg class="donut" viewBox="0 0 114 114" aria-hidden="true"><circle cx="57" cy="57" r="44" fill="none" stroke="#d5e4d6" stroke-width="10"/>
+      <g transform="rotate(-90 57 57)">${slices}</g><text class="ring-total" x="57" y="58" text-anchor="middle">${today.length}</text>
+      <text class="ring-label" x="57" y="74" text-anchor="middle">Orders</text></svg>${legend}</div></section></div>`+
     listPart('Priorities',priorities,{extra:button('View all orders','nav:orders','ghost')});
 }
 function orderTable(orders, options = {}) {
@@ -855,7 +889,7 @@ function nav(target) {
     filters = {};
     menuOpen = false;
     render({ slide:true });
-    if(!matchMedia('(prefers-reduced-motion: reduce)').matches) app.querySelector('.main')?.animate([{opacity:.72,transform:'translateY(5px)'},{opacity:1,transform:'none'}],motion.entry);
+    revealWorkspace();
     if(target==='invoices')void loadInvoices();
     if (target === 'stock') void loadStock();
     document.querySelector('#content h1')?.setAttribute('tabindex','-1');
@@ -1559,9 +1593,7 @@ async function start() {
     if (!user) return showLogin();
     context = await api('/api/workspace');
     render();
-    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      app.querySelector('.main')?.animate([{opacity:0,transform:'translateY(6px)'},{opacity:1,transform:'none'}], motion.entry);
-    }
+    revealWorkspace();
     await restoreDraft();
     await openScannedOrder();
   } catch (error) {

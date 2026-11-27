@@ -444,7 +444,7 @@ input,select,textarea,tbody,.info-block,.filters,.empty,.panel-head,.table-scrol
 tbody, input,select,textarea{background:white}
 .admin-title+.metrics .metric:first-child{background:linear-gradient(120deg,#1bd07e,#399c6f);color:white}
 .admin-title+.metrics .metric:first-child :is(h2,small,strong){color:white}
-.operations-charts svg{fill:var(--muted)}.operations-charts .donut{width:108px;float:left;margin:5px 16px 6px 0}.donut text{font:700 20px Manrope}
+.operations-charts svg{fill:var(--muted)}.donut text{font:700 20px Manrope}
 .tv{background:#17432f}.tv::before{background:radial-gradient(ellipse 94% 108% at 100% -43%,transparent 65%,#9ff2cc 66%,#3c8865 69%,transparent 76%),radial-gradient(ellipse 104% 98% at -14% 135%,transparent 62%,#b9f6da 63%,#418c69 69%,transparent 80%),linear-gradient(138deg,#153b2a,#31815d 57%,#30654d)}
 .tv::after{background:radial-gradient(ellipse 107% 83% at 111% 133%,transparent 66%,#9af2ca52 67%,transparent 76%)}
 .tv-metrics{animation-duration:800ms}.tv-metric{background:linear-gradient(145deg,#ddfbed30,#7fe6b730);border-color:#e0fbef66}.tv-metric-symbol,.tv-identity p,.tv-clock span,.tv-health,.tv-summary{color:#e5fcf1}
@@ -549,19 +549,36 @@ tbody, input,select,textarea{background:white}
   .operations-charts .trend svg {color:#087853}
   .trend .comparison {stroke:#dc7725}
 }
-@media screen and (hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference) {
-  button.metric:enabled:hover {transform:none}
-  :is(.panel,.metric,.tv-metric,.login-card) {overflow:clip}
-  :is(.panel,.metric,.tv-metric,.login-card)::after {
-    content:"";position:absolute;inset:-1px;pointer-events:none;border-radius:inherit;
-    background:linear-gradient(112deg,transparent 36%,#ffffff45 48%,#ffffff18 54%,transparent 65%);
-    opacity:0;transform:translateX(-105%);
+/* A cool edge makes the sweep legible on white. The pearl centre catches dark glass. */
+@media screen and (hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference) and (forced-colors:none) and (prefers-contrast:no-preference) and (not (prefers-reduced-transparency:reduce)) {
+  button.metric:enabled:hover, button.account:enabled:hover { transform: none; }
+  :is(.panel, .metric, .hero, .tv-metric, .tv-clock, .login-card, .side-workspace,
+      .booking-summary, .info-block, .alert-row, .account, .cake-line, .user-box, details.panel:not([open]) > summary) {
+    position: relative;
+    overflow: clip;
+
+    &::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      width: auto;
+      height: auto;
+      z-index: 1;
+      border: 0;
+      border-radius: inherit;
+      box-shadow: none;
+      pointer-events: none;
+      background: linear-gradient(112deg,
+        transparent 28%, rgb(75 129 102 / 9%) 40%, rgb(160 203 178 / 21%) 45%,
+        rgb(255 255 244 / 42%) 51%, rgb(191 225 204 / 17%) 57%, transparent 69%);
+      opacity: 0;
+    }
+    &:hover::after { animation: surface-glaze 3.8s cubic-bezier(.36,.12,.4,.94) both; }
   }
-  :is(.panel,.metric,.tv-metric,.login-card):hover::after {animation:surface-glaze 800ms var(--ease-out) both}
   @keyframes surface-glaze {
-    0% {opacity:0;transform:translateX(-105%)}
-    22% {opacity:.9}
-    100% {opacity:0;transform:translateX(105%)}
+    0% { opacity: 0; transform: translate3d(-90%,0,0); }
+    18%, 76% { opacity: 1; }
+    100% { opacity: 0; transform: translate3d(90%,0,0); }
   }
 }
 @media (prefers-reduced-transparency:reduce),(prefers-contrast:more) {.sidebar{background:#123629}}
@@ -619,10 +636,10 @@ tbody, input,select,textarea{background:white}
   #mouse-arrow i {transition:transform 260ms cubic-bezier(.2,1.55,.4,1);filter:drop-shadow(0 0 1px #fff)}
   #mouse-arrow i::before {
     content:"";background:#000;
-    clip-path:path("M 3 1.5 Q 1 .4 1.5 3 L 6.1 14 Q 7.4 16.4 8.3 14 L 9.4 9.5 L 14.3 8.5 Q 16.6 7.9 14.5 6.6 Z");
+    clip-path:path("M 1.9 1.6 Q 1.2 1.1 1.3 2.3 L 1.9 13.9 Q 2 15.1 2.9 14.2 L 5.8 11.1 L 8 15.2 Q 8.2 15.7 8.7 15.4 L 10 14.8 Q 10.5 14.6 10.2 14.1 L 8 10 L 12.9 10.2 Q 14 10.2 13.1 9.4 Z");
     animation:arrow-breathe 1.7s ease-in-out infinite alternate;
   }
-  #mouse-arrow.over-control i {transform:rotate(-3deg) scale(1.08)}
+  #mouse-arrow.over-control i {transform:scale(1.06)}
   #mouse-arrow.pressed:popover-open i {transform:scale(.94);transition-duration:65ms}
   @keyframes arrow-breathe {to{scale:1.025}}
 }
@@ -646,4 +663,45 @@ tbody, input,select,textarea{background:white}
   .tv-clock {color:#102f20;background:#f1ffdfdd;padding:10px 18px;border-radius:15px}
   .tv-clock span {color:#28513a}
   .tv-metric {background:linear-gradient(130deg,#123d2de6,#24583edb)}
+}
+
+@media screen {
+  .home-charts { grid-template-columns: minmax(0,1.65fr) minmax(290px,1fr); align-items: stretch; }
+  .home-charts > .panel { padding: clamp(17px,1.6vw,26px); }
+  .home-charts > .panel:last-child {
+    background: radial-gradient(ellipse at 100% 0%, #d9ecd6, transparent 70%), #f4f8f0;
+  }
+  .home-charts h2 { letter-spacing: -.03em; }
+  .home-charts h2 + p { color: var(--muted); font-size: .85rem; }
+  .home-charts .status-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px; margin-top: 15px; }
+  .status-summary .donut { width: 100px; flex: none; margin: 0; }
+  .donut .ring-total { font-size: 27px; fill: #163f2e; }
+  .donut .ring-label { font: 500 10px Inter,sans-serif; }
+  .status-summary ul { flex: 1 1 135px; margin: 0; padding: 0; list-style: none; }
+  .status-summary li { display: flex; align-items: center; gap: 7px; padding-block: 4px; font-size: .84rem; }
+  .status-summary li strong { margin-left: auto; font-variant-numeric: tabular-nums; }
+  .status-summary .empty { padding: 0; background: transparent; }
+  .status-summary .status-dot { width: 9px; height: 9px; margin: 0; flex: none; }
+  .admin-title + .metrics .metric:first-child, .analytics .metric:first-child, .hero {
+    background:
+      repeating-radial-gradient(ellipse at 120% -60%, transparent 0 19px, #e2ffd514 20px, transparent 22px 30px),
+      linear-gradient(115deg,#093f2f 3%,#17623f 58%,#49773d);
+    color: white;
+  }
+  .admin-title + .metrics .metric:first-child .metric-icon { background: #ffffff20; color: #efffe1; }
+  .admin-title + .metrics .metric-icon { border-radius: 50%; }
+  .home-charts .volume-chart { font-family: Inter,sans-serif; }
+  .volume-chart .day-total { font-weight: 650; fill: #254633; }
+  .volume-chart .today-label { font-weight: 700; fill: #125735; }
+  .login-brand::after { pointer-events: none; }
+}
+@media screen and (max-width:820px) {
+  .home-charts { grid-template-columns: minmax(0,1fr); }
+}
+@media screen and (prefers-reduced-motion:no-preference) {
+  .login-brand::after { animation: login-contour 1.8s var(--ease-out) both; }
+  @keyframes login-contour {
+    from { opacity: .15; transform: scale(1.045) translateX(1.2%); }
+    to { opacity: 1; transform: none; }
+  }
 }
