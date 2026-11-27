@@ -18,6 +18,8 @@ Open the localhost URL printed by Wrangler, choose an account under **Test works
 
 Migration `0007_test_workspace_archive` records confirmed legacy test orders in `order_archive` and leaves their original records in place. Review `demo_archive_review` for IDs that could not be classified. To reverse an individual archive entry in the test database, remove its row from `order_archive` after checking its audit and stock history. Released stock must be reserved again through Ready Stock. Apply this migration to each environment before serving the updated Worker.
 
+Apply migrations `0009_account_settings` and `0010_business_profile_print` before serving the Business Settings update. Admin and Owner can create one-time invitation and reset links from **Business Settings → Staff & Access**. Links expire in an hour and staff set their passwords directly from the link. Administrators share the links privately. Only owners can grant Admin access. Every role can change its own password under **My Account**.
+
 ## Walk through the milestone
 
 1. **Meera Nair · Packing.** Book a cake order, add two cake lines, choose a brand and the booking and fulfilment branches, add a due time and save the draft. Attach a design photo if needed, then submit to Production.

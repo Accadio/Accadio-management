@@ -76,7 +76,8 @@ export async function workspace(db, user) {
       SELECT * FROM authorised WHERE (status NOT IN ('completed','delivered','returned') AND json_extract(state,'$.cancellation') IS NULL)
         OR substr(due_at,1,10)=? OR id IN (SELECT id FROM authorised ORDER BY due_at DESC,created_at DESC LIMIT 250)
       ORDER BY due_at DESC,created_at DESC`,user.id,user.id,user.role,user.id,user.role,today),
-    query(db, `SELECT DISTINCT s.brand_id,s.branch_id,brands.name AS brand,branches.name AS branch
+    query(db, `SELECT DISTINCT s.brand_id,s.branch_id,brands.name AS brand,branches.name AS branch,
+      branches.address AS branch_address,branches.contact AS branch_contact,branches.opening_hours AS branch_hours
       FROM staff_scopes s JOIN brands ON s.brand_id=brands.id JOIN branches ON s.branch_id=branches.id WHERE s.staff_id=? ORDER BY s.branch_id`, user.id),
     query(db, `SELECT DISTINCT staff.id,staff.name,staff.role,s.brand_id,s.branch_id FROM staff
       JOIN staff_scopes s ON s.staff_id=staff.id JOIN staff_scopes mine ON mine.staff_id=? AND mine.brand_id=s.brand_id AND mine.branch_id=s.branch_id

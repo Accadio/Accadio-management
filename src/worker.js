@@ -11,12 +11,14 @@ import script from '../public/app.js';
 import tvScript from '../public/tv.js';
 import printGuard from '../public/print-guard.js';
 import { currentUser, identity, signIn, signOut, unlockTv } from './auth.js';
+import { accountProfile, changePassword, changeStaff, redeemPasswordLink, staffDirectory } from './accounts.js';
 import { demoPassword, demoUsers } from './demo.js';
 import { changeOrder, createOrder, detail, findOrder, reportOrders, workspace } from './orders.js';
 import { printOrder } from './print.js';
 import { enterTv, readTv, restoreTvDraft, tvLocked } from './tv.js';
 import { availableForLine, listReadyStock, recordCakeLot, releaseCake, reserveCake } from './stock.js';
 import { body, ensure, HttpError, limitedBytes, output, query, textField } from './shared.js';
+import { PDFDocument } from 'pdf-lib';
 
 const assets = new Map([
   ['/accadio.png',[logo,'image/png']],
@@ -50,7 +52,15 @@ async function handle(request, env) {
     ensure(request.headers.get('sec-fetch-site') !== 'cross-site', 'Request origin is not allowed.', 403);
   }
   ensure(path.startsWith('/api/') || path.startsWith('/print/'), 'Page not found.', 404);
+  if (method === 'POST' && path === '/api/password-link') return redeemPasswordLink(request,env);
   const user = await currentUser(request, env);
+  const logoPath=/^\/api\/business-logo\/([a-f0-9-]{36})$/.exec(path);
+  if (logoPath && method==='GET') {
+    ensure(user,'Sign in to continue.',401);
+    const image=await query(env.DB,'SELECT png FROM business_logos WHERE id=? AND demo=?',logoPath[1],user.demo).first();
+    ensure(image,'Logo not found.',404);
+    return new Response(new Uint8Array(image.png),{headers:{...securityHeaders,'Content-Type':'image/png'}});
+  }
   if (user?.tv_lock_id) {
     if (method === 'GET' && path === '/api/tv') return readTv(env, user);
     if (method === 'POST' && path === '/api/tv/unlock') return unlockTv(request, env, user);
@@ -66,6 +76,10 @@ async function handle(request, env) {
   if (method === 'POST' && path === '/api/sign-in') return signIn(request, env);
   if (method === 'POST' && path === '/api/sign-out') return signOut(request, env);
   ensure(user, 'Sign in to continue.', 401);
+  if (path==='/api/account/owner' && ['GET','POST'].includes(method)) return accountProfile(request,env.DB,user);
+  if (path==='/api/account/password' && method==='POST') return changePassword(request,env.DB,user);
+  if (path==='/api/staff-access' && method==='GET') return output(await staffDirectory(env.DB,user));
+  if (path==='/api/staff-access' && method==='POST') return changeStaff(request,env.DB,user);
   if (method === 'GET' && path === '/api/me') return output(identity(user));
   if (method === 'POST' && path === '/api/tv/enter') return enterTv(request, env, user);
   if (method === 'POST' && path === '/api/tv/draft/restore') return restoreTvDraft(request, env, user);
@@ -75,6 +89,7 @@ async function handle(request, env) {
     ensure(user.role==='admin','Admin access required.',403);
     const settings=await query(env.DB,'SELECT * FROM business_settings WHERE demo=?',user.demo).first();
     const sample={id:'test-page',number:'PRINT TEST',invoice_number:'TEST',packing_number:'TEST',brand_name:settings?.business_name||'ACCADIO',
+      issuer:settings && {address:settings.address,contact:settings.contact,paymentDetails:settings.payment_details,logoId:settings.logo_id},
       booking_name:'Printer test',due_at:new Date().toISOString(),creator_name:user.name,revision:1,money:{total:10000,verified:0,due:10000},
       state:{customer:'Sample customer',recipient:'Sample recipient',check:{packer:'Sample',verifier:'Sample'},deliveryCharge:0,discount:0,
         lines:[{flavour:'Sample cake',weight:'1 kg',quantity:1,price:10000,batch:'Sample batch'}]}};
@@ -91,34 +106,72 @@ async function handle(request, env) {
     ensure(user.role==='admin','Admin access required.',403);
     const data=await body(request), id=textField(data.id,80,true), name=textField(data.name,100,true);
     // Shared directory records can only be changed when every affected scope is managed.
-    const fields={brand:'brand_id',branch:'branch_id',staff:'staff_id'};
+    const fields={brand:'brand_id',branch:'branch_id'};
     ensure(Object.hasOwn(fields,data.kind),'Invalid directory.');
     const column=fields[data.kind];
     const allowed=await query(env.DB,`SELECT COUNT(*) AS n FROM staff_scopes s WHERE s.${column}=? GROUP BY s.${column}
       HAVING MIN(EXISTS(SELECT 1 FROM staff_scopes a WHERE a.staff_id=? AND a.brand_id=s.brand_id AND a.branch_id=s.branch_id))=1
       AND MIN((SELECT demo FROM staff WHERE id=s.staff_id)=?)=1`,id,user.id,user.demo).first();
     ensure(allowed,'This record includes another scope or environment.',403);
-    if(data.kind==='staff'){
-      ensure(['production','packing','rider'].includes(data.role),'Select a staff role.');
-      const result=await query(env.DB,"UPDATE staff SET name=?,role=? WHERE id=? AND role<>'admin' AND (role=? OR (NOT EXISTS(SELECT 1 FROM rider_shifts WHERE rider_id=? AND ended_at IS NULL) AND NOT EXISTS(SELECT 1 FROM active_orders WHERE rider_id=? AND status NOT IN ('completed','returned','delivered'))))",name,data.role,id,data.role,id,id).run();
-      ensure(result.meta.changes,'This staff account cannot be changed during an active assignment.',409);
-    }else{
-      await query(env.DB,'UPDATE '+(data.kind==='brand'?'brands':'branches')+' SET name=? WHERE id=?',name,id).run();
+    if(data.kind==='brand') await query(env.DB,'UPDATE brands SET name=? WHERE id=?',name,id).run();
+    else {
+      const values=['address','contact','openingHours'].map((field,index)=>{
+        try { return textField(data[field],[220,100,160][index]); }
+        catch(error) { error.field=field; throw error; }
+      });
+      await query(env.DB,'UPDATE branches SET name=?,address=?,contact=?,opening_hours=? WHERE id=?',name,...values,id).run();
     }
     return output({ok:true});
   }
   if (path === '/api/business-settings' && method === 'POST') {
     ensure(user.role==='admin','Admin access required.',403);
     const data=await body(request);
-    const name=textField(data.name,100,true);
-    ensure(['76mm','A4'].includes(data.width),'Choose a supported printer width.');
-    await query(env.DB,'INSERT INTO business_settings VALUES(?,?,?) ON CONFLICT(demo) DO UPDATE SET business_name=excluded.business_name,printer_width=excluded.printer_width',user.demo,name,data.width).run();
+    const settingsField=(name,max,required=false)=>{
+      try { return textField(data[name],max,required); }
+      catch(error) { error.field=name; throw error; }
+    };
+    const name=settingsField('name',100,true);
+    if (!['76mm','A4'].includes(data.width)) throw Object.assign(new HttpError(400,'Choose a supported printer size.'),{field:'width'});
+    const fields=['address','contact','openingHours','paymentDetails'].map((field,i)=>settingsField(field,[220,100,160,220][i]));
+    const defaults = [['leadMinutes',0,n=>n>=0&&n<=10080],['expiryDays',0,n=>n>=0&&n<=90],['reportDays',7,n=>[7,14,30].includes(n)]]
+      .map(([field,fallback,valid])=>{
+        const value=Number(data[field]??fallback);
+        if (!Number.isInteger(value) || !valid(value)) throw Object.assign(new HttpError(400,'Enter a supported default.'),{field});
+        return value;
+      });
+    await query(env.DB,`INSERT INTO business_settings(demo,business_name,printer_width,address,contact,opening_hours,payment_details,lead_minutes,expiry_days,report_days)
+      VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(demo) DO UPDATE SET business_name=excluded.business_name,printer_width=excluded.printer_width,
+      address=excluded.address,contact=excluded.contact,opening_hours=excluded.opening_hours,payment_details=excluded.payment_details,
+      lead_minutes=excluded.lead_minutes,expiry_days=excluded.expiry_days,report_days=excluded.report_days`,
+    user.demo,name,data.width,...fields,...defaults).run();
     return output({ok:true});
+  }
+  if (path==='/api/business-logo' && method==='POST') {
+    ensure(user.role==='admin','Admin access required.',403);
+    let bytes;
+    try {
+      ensure(request.headers.get('content-type')==='image/png','Choose a PNG logo.');
+      bytes=await limitedBytes(request,262144);
+      ensure(bytes.length>=24 && validImage(bytes,'image/png'),'Choose a valid PNG logo.');
+      const dimensions=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+      ensure(dimensions.getUint32(16)<=1024 && dimensions.getUint32(20)<=1024,'Use a logo no larger than 1024 × 1024 pixels.');
+      try { await (await PDFDocument.create()).embedPng(bytes); }
+      catch { throw new HttpError(400,'The PNG could not be opened. Export it again and retry.'); }
+    } catch(error) { error.field='logo'; throw error; }
+    const id=crypto.randomUUID();
+    await env.DB.batch([
+      query(env.DB,'INSERT INTO business_logos VALUES(?,?,?)',id,user.demo,bytes),
+      query(env.DB,`INSERT INTO business_settings(demo,business_name,printer_width,logo_id) VALUES(?,'ACCADIO','A4',?)
+        ON CONFLICT(demo) DO UPDATE SET logo_id=excluded.logo_id`,user.demo,id)
+    ]);
+    return output({id});
   }
   if (method === 'GET' && path === '/api/workspace') {
     const result=await workspace(env.DB,user);
-    if(user.role==='admin') result.directory=(await query(env.DB,`SELECT DISTINCT e.id,e.name,e.role FROM staff e JOIN staff_scopes s ON s.staff_id=e.id JOIN staff_scopes a ON a.staff_id=? AND a.brand_id=s.brand_id AND a.branch_id=s.branch_id WHERE e.demo=? AND e.role<>'admin' AND e.active=1 ORDER BY e.name`,user.id,user.demo).all()).results;
-    if(user.role==='admin') result.settings=await query(env.DB,'SELECT * FROM business_settings WHERE demo=?',user.demo).first();
+    const settings=await query(env.DB,'SELECT * FROM business_settings WHERE demo=?',user.demo).first();
+    if(user.role==='admin') result.settings=settings;
+    result.branding=settings && {name:settings.business_name,logoId:settings.logo_id,openingHours:settings.opening_hours};
+    result.defaults=settings && {leadMinutes:settings.lead_minutes,expiryDays:settings.expiry_days,reportDays:settings.report_days};
     return output(result);
   }
   if (path === '/api/orders' && method === 'POST') return output(await createOrder(env.DB, user, await body(request)), 201);
@@ -145,7 +198,10 @@ async function handle(request, env) {
   const docPath=/^\/api\/invoices\/([\w-]+?)(\.pdf)?$/.exec(path);
   if(method==='GET' && docPath) {
     const data=await invoice(env.DB,user,docPath[1]);
-    return docPath[2]?download(await invoicePdf(data),'pdf',data.document.invoice_number):output(data);
+    if (!docPath[2]) return output(data);
+    const customLogo=data.document.issuer?.logoId &&
+      await query(env.DB,'SELECT png FROM business_logos WHERE id=? AND demo=?',data.document.issuer.logoId,user.demo).first();
+    return download(await invoicePdf(data,customLogo ? new Uint8Array(customLogo.png) : undefined),'pdf',data.document.invoice_number);
   }
   if(method==='GET' && path==='/api/invoice-report') {
     const report=await invoiceReport(env.DB,user,url.searchParams);
@@ -155,16 +211,18 @@ async function handle(request, env) {
   }
   const print = /^\/print\/([\w-]+)\/(invoice|packing)$/.exec(path);
   if ((method === 'GET' || method === 'HEAD') && print) {
+    const preferred=await query(env.DB,'SELECT printer_width FROM business_settings WHERE demo=?',user.demo).first();
+    const format=url.searchParams.get('format') ?? (preferred?.printer_width==='76mm' ? 'thermal' : 'a4');
     if(print[2]==='invoice') {
       const {document,current}=await invoice(env.DB,user,print[1]);
       document.money=current;
-      return new Response(method==='HEAD'?null:printOrder(document,'invoice',url.searchParams.get('format'),url.origin,true),
+      return new Response(method==='HEAD'?null:printOrder(document,'invoice',format,url.origin,true),
         {headers:{'Content-Type':'text/html; charset=utf-8',...securityHeaders}});
     }
     ensure(['admin', 'packing'].includes(user.role), 'Packing access is required.', 403);
     const order = await detail(env.DB, user, print[1]);
     ensure(order.state.check?.verifier && order.invoice_number && order.packing_number, 'Verify packing for the current revision first.', 409);
-    return new Response(method === 'HEAD' ? null : printOrder(order, print[2], url.searchParams.get('format'), url.origin, user.role === 'admin'), {
+    return new Response(method === 'HEAD' ? null : printOrder(order, print[2], format, url.origin, user.role === 'admin'), {
       headers: { 'Content-Type': 'text/html; charset=utf-8', ...securityHeaders }
     });
   }
@@ -228,7 +286,7 @@ export default {
     try {
       return await handle(request, env);
     } catch (error) {
-      if (error instanceof HttpError) return output({ error: error.message }, error.status);
+      if (error instanceof HttpError) return output({ error: error.message, ...(error.field && {field:error.field}) }, error.status);
       const message = String(error.message ?? '');
       if (/CHECK constraint failed: available/.test(message)) return output({error:'Advance balance changed. Reopen it before allocating.'},409);
       if (/duplicate company reference|UNIQUE constraint failed/.test(message)) return output({ error: 'That action or payment reference was already recorded. Reopen the order.' }, 409);

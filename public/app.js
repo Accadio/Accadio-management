@@ -52,6 +52,7 @@ const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&a
 const money = value => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: value % 100 ? 2 : 0 }).format((value ?? 0) / 100);
 const fmtDate = value => new Intl.DateTimeFormat('en-IN', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric', timeZone: 'Asia/Kolkata' }).format(new Date(value.slice(0, 10) + 'T12:00:00+05:30'));
 const fmtTime = value => new Intl.DateTimeFormat('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' }).format(new Date(value));
+const dateInIST = value => new Intl.DateTimeFormat('en-CA',{year:'numeric',month:'2-digit',day:'2-digit',timeZone:'Asia/Kolkata'}).format(value);
 const fmtStamp = value => value ? fmtDate(new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit', timeZone: 'Asia/Kolkata' }).format(new Date(value))) + ' · ' + fmtTime(value) : '—';
 const status = order => '<span class="status status-' + order.status + '">' + statusNames[order.status] + '</span>';
 const payStatus = order => '<span class="status status-' + (order.money.due ? 'due">Pending Payment' : 'paid">Paid') + '</span>';
@@ -91,7 +92,8 @@ async function openScannedOrder() {
 }
 
 const button = (label, action, style = 'secondary', symbol = '') => `<button type="button" class="btn ${style}" data-click="${action}">${symbol ? icon(symbol) : ''}${label}</button>`;
-const brand = () => '<img class="wordmark" src="/accadio.png" alt="ACCADIO – The Bake Cafe">';
+const brand = (logoId=context?.branding?.logoId) => '<img class="wordmark" src="'+
+  (logoId ? '/api/business-logo/'+encodeURIComponent(logoId) : '/accadio.png')+'" alt="Business logo">';
 
 const orderLink = order => `<button class="order-link" type="button" data-order="${esc(order.id)}">${esc(order.number)}</button>`;
 const text = (label, name, attrs = '') => `<label>${label}<input name="${name}" ${attrs}></label>`;
@@ -117,6 +119,7 @@ async function api(path, options = {}) {
     if (result.status === 423 && payload.code === 'tv_locked') showLockedTv();
     const error = new Error(payload.error || 'The service could not be reached.');
     error.status = result.status;
+    error.field = payload.field;
     throw error;
   }
   return payload;
@@ -203,6 +206,7 @@ function render({ preserve = false, slide = false } = {}) {
       <div><span class="sidebar-label">Workspace</span><div class="side-workspace">${icon(roleIcon[user.role])}<div><strong>${names[user.role]}</strong><span>${user.is_owner ? 'Owner access' : 'Staff access'}</span></div></div></div>
       <nav aria-label="Workspace navigation">${items.map(([key, symbol, label]) => `<button type="button" class="nav ${current === key ? 'active' : ''}" ${current === key ? 'aria-current="page"' : ''} data-click="nav:${key}"><span class="nav-indicator" aria-hidden="true"></span>${icon(symbol)}${label}${key === 'alerts' && pending ? '<span class="count">' + pending + '</span>' : ''}</button>`).join('')}</nav>
       <div class="side-foot"><div class="user-box"><span class="avatar">${esc(initials(user.name))}</span><div><strong>${esc(user.name)}</strong><small>${user.is_owner ? 'Owner' : names[user.role]}</small></div></div>
+        ${button('My Account','my-account','nav','user')}
         <button class="nav" type="button" data-click="signout">${icon('exit')} Sign out</button></div>
     </aside>
     <div><header class="mast"><button type="button" class="icon-btn menu-button" aria-label="Workspace menu" aria-expanded="${menuOpen}" data-click="menu">${icon('menu')}</button>
@@ -399,7 +403,7 @@ function applyFilters(orders, range = false) {
 let analyticsCache=null, analyticsPending=null;
 function analytics() {
   const day=86400000, end=Date.parse(filters.until || context.today);
-  const start=filters.day?Date.parse(filters.day):end-6*day;
+  const start=filters.day?Date.parse(filters.day):end-((context.defaults?.reportDays ?? 7)-1)*day;
   const span=Math.round((end-start)/day)+1;
   const controls=tableFilters(false,true);
   if(!(span>0 && span<=366)) return controls+empty('Choose a period between 1 and 366 days.');
@@ -513,20 +517,94 @@ function view() {
   if(current==='invoices')return invoiceView();
   return businessSettings();
 }
-function directoryForm(kind,id,name,role) {
-  return '<form class="directory-form filters" data-kind="'+kind+'" data-id="'+esc(id)+'">'+
-    text(kind==='staff'?'Staff name':kind==='brand'?'Brand':'Branch','name','required maxlength="100" value="'+esc(name)+'"')+
-    (role?select('Role','role',['production','packing','rider'].map(k=>[k,names[k]]),role):'')+
+function directoryForm(kind,scope) {
+  return '<form class="directory-form filters" data-kind="'+kind+'" data-id="'+esc(scope[kind+'_id'])+'">'+
+    text(kind==='brand'?'Brand':'Branch','name','required maxlength="100" value="'+esc(scope[kind])+'"')+
+    (kind==='branch'?text('Branch address','address','maxlength="220" value="'+esc(scope.branch_address)+'"')+
+      text('Branch contact','contact','maxlength="100" value="'+esc(scope.branch_contact)+'"')+
+      text('Branch opening hours','openingHours','maxlength="160" value="'+esc(scope.branch_hours)+'"'):'')+
     '<button class="btn secondary">Save</button><p class="feedback" hidden></p></form>';
 }
 function businessSettings(){
   const saved=context.settings;
-  const incomplete=[!saved&&'Business Profile and Printing',!context.scopes.length&&'Brands & Branches',!context.directory?.length&&'Staff & Roles',!['phone','vehicle'].every(kind=>context.shifts?.assets?.some(a=>a.kind===kind))&&'Rider Phones & Vehicles'].filter(Boolean);
   const suffix=saved?.printer_width==='76mm'?'?format=thermal':'';
-  return headings('Business Settings', incomplete.length?'Incomplete: '+incomplete.join(', '):'')+
-    '<form id="business-settings" class="panel form panel-body"><h2>Business Profile</h2>'+text('Business name','name','required maxlength="100" value="'+esc(saved?.business_name||'')+'"')+'<p>INR · Asia/Kolkata</p><h2>Printing</h2>'+select('Printer width','width',[['A4','A4 · 210 mm'],['76mm','Thermal · 76 mm']],saved?.printer_width||'A4')+'<p class="feedback" hidden></p><button class="btn primary">Save settings</button></form>'+
+  return headings('Business Settings','')+
+    '<section class="panel panel-body"><h2>Accounts and access</h2><div class="line-actions">'+
+    (user.is_owner?button('Owner Account','owner-account'):'')+button('Staff &amp; Access','staff-access')+'</div></section>'+
+    '<form id="business-settings" class="panel form panel-body"><h2>Business Profile &amp; Branches</h2>'+
+    text('Business name','name','required maxlength="100" value="'+esc(saved?.business_name||'')+'"')+
+    text('Business address','address','maxlength="220" value="'+esc(saved?.address)+'"')+
+    text('Business contact','contact','maxlength="100" value="'+esc(saved?.contact)+'"')+
+    text('Opening hours','openingHours','maxlength="160" value="'+esc(saved?.opening_hours)+'"')+
+    '<p>Currency INR · Timezone Asia/Kolkata</p><h2>Orders &amp; Stock</h2>'+
+    text('Default order lead time in minutes','leadMinutes','type="number" min="0" max="10080" value="'+(saved?.lead_minutes ?? 0)+'"')+
+    text('Default stock expiry in days','expiryDays','type="number" min="0" max="90" value="'+(saved?.expiry_days ?? 0)+'"')+
+    '<h2>Reports &amp; Notifications</h2>'+
+    select('Default analytics period','reportDays',[[7,'Last 7 days'],[14,'Last 14 days'],[30,'Last 30 days']],saved?.report_days ?? 7)+
+    '<h2>Payments, Invoices &amp; Printing</h2>'+
+    text('Payment details for new invoices','paymentDetails','maxlength="220" value="'+esc(saved?.payment_details)+'"')+
+    select('Printer width','width',[['A4','A4 · 210 mm'],['76mm','Thermal · 76 mm']],saved?.printer_width||'A4')+
+    '<p class="feedback" hidden></p><button class="btn primary">Save settings</button></form>'+
+    '<form id="business-logo-form" class="panel form panel-body"><h2>Business Logo</h2>'+
+    brand()+text('PNG logo up to 256 KB','logo','type="file" accept="image/png" required')+
+    '<p class="feedback" hidden></p><button class="btn primary">Save logo</button></form>'+
     ('<div class="line-actions">'+['invoice','packing'].map((type,i)=>'<a class="btn secondary" target="_blank" rel="noopener" href="/print/test-page/'+type+suffix+'">'+(i?'Packing slip':'Invoice')+' preview / test print</a>').join('')+'</div>')+
-    '<details class="panel panel-body"><summary>Brands &amp; Branches</summary>'+['brand','branch'].map(k=>uniqueBy(context.scopes,k+'_id').map(v=>directoryForm(k,v[k+'_id'],v[k])).join('')).join('')+'</details><details class="panel panel-body"><summary>Staff &amp; Roles</summary>'+(context.directory||[]).map(v=>directoryForm('staff',v.id,v.name,v.role)).join('')+'</details>'+button('Rider Phones & Vehicles','nav:shift','secondary');
+    '<details class="panel panel-body"><summary>Existing brands and branches</summary>'+['brand','branch'].map(k=>uniqueBy(context.scopes,k+'_id').map(v=>directoryForm(k,v)).join('')).join('')+'</details>'+
+    '<section class="panel panel-body"><h2>Delivery</h2>'+button('Rider Phones &amp; Vehicles','nav:shift')+'</section>'+
+    '<section class="panel panel-body"><h2>Reports &amp; Notifications</h2><div class="line-actions">'+button('Reports &amp; Analytics','nav:reports')+button('Alerts','nav:alerts')+'</div></section>';
+}
+const settingsFeedback = '<p class="feedback" role="alert" hidden></p>';
+function profileFields(profile={}) {
+  return text('Name','name','required maxlength="100" value="'+esc(profile.name)+'"')+
+    text('Contact number or details','contact','maxlength="60" value="'+esc(profile.contact)+'"')+
+    text('Email','email','type="email" maxlength="254" value="'+esc(profile.email)+'"');
+}
+const currentPasswordField = () => text('Current password','currentPassword','required type="password" autocomplete="current-password" maxlength="160"');
+const newPasswordFields = () => text('New password','newPassword','required type="password" autocomplete="new-password" minlength="12" maxlength="160"')+
+  text('Confirm new password','confirmPassword','required type="password" autocomplete="new-password" minlength="12" maxlength="160"');
+function passwordForm(resetToken) {
+  const content = '<form id="'+(resetToken?'password-link-form':'password-change-form')+'" class="form">'+
+    (resetToken?'':currentPasswordField())+newPasswordFields()+settingsFeedback+'<button class="btn primary" type="submit">Save password</button></form>';
+  if (resetToken) {
+    app.innerHTML = '<main class="login-content"><section class="login-card panel"><h1>Set password</h1>'+content+'</section></main>';
+    app.querySelector('form').dataset.token=resetToken;
+  } else openDialog('Change Password',content);
+}
+async function ownerAccount() {
+  const profile=await api('/api/account/owner');
+  openDialog('Owner Account','<form id="owner-profile-form" class="form">'+profileFields(profile)+
+    settingsFeedback+'<div class="line-actions"><button class="btn primary" type="submit">Save profile</button>'+
+    button('Change Password','change-password')+'</div></form>');
+}
+let staffAccounts = [];
+async function showStaffAccess() {
+  staffAccounts = await api('/api/staff-access');
+  openDialog('Staff &amp; Access',button('Invite staff','staff-invite','primary','plus')+
+    (staffAccounts.length ? '<div class="table-scroll"><table><thead><tr><th>Staff</th><th>Role</th><th>Status</th><th>Actions</th></tr></thead><tbody>'+
+    staffAccounts.map(account=>'<tr><td>'+esc(account.name)+'<span class="row-secondary">'+esc(account.username)+'</span></td><td>'+names[account.role]+
+      '</td><td>'+(account.active?'Active':'Inactive')+'</td><td><div class="line-actions">'+button('Edit staff','staff-edit:'+esc(account.id))+
+      (account.active?button('Password reset','staff-reset:'+esc(account.id),'ghost'):'')+'</div></td></tr>').join('')+'</tbody></table></div>' :
+      empty('No staff accounts in your scope.')));
+}
+function staffForm(action,id) {
+  const account = staffAccounts.find(item=>item.id===id);
+  if (action!=='invite' && !account) return;
+  const reset=action==='reset';
+  const roles=(user.is_owner?['admin','production','packing','rider']:['production','packing','rider']).map(role=>[role,names[role]]);
+  const scopeFields=context.scopes.map(scope=>{
+    const pair = [scope.brand_id,scope.branch_id];
+    const checked = account?.scopes.some(([brand,branch])=>brand===pair[0]&&branch===pair[1]);
+    return check(esc(scope.brand+' · '+scope.branch),'scopes','value="'+esc(JSON.stringify(pair))+'"'+(checked?' checked':''));
+  }).join('');
+  const form = reset ? '<p>Create a one-time reset link for '+esc(account.name)+'. Share it privately with that person.</p>' :
+    (action==='invite'? text('Username','username','required minlength="3" maxlength="80" autocomplete="off"'):'<p>Username '+esc(account.username)+'</p>')+
+    profileFields(account)+select('Role','role',roles,account?.role??'packing')+
+    '<fieldset data-field="scopes"><legend>Authorised brands and branches</legend>'+scopeFields+'</fieldset>'+
+    (account?check('Active account','active',account.active?'checked':''):'');
+  const label=reset?'Create reset link':account?'Save staff':'Create invitation link';
+  openDialog(reset?'Password reset':account?'Edit staff':'Invite staff','<form id="staff-access-form" class="form" data-action="'+action+
+    '" data-id="'+esc(id)+'" data-version="'+esc(account?.account_version)+'">'+form+currentPasswordField()+settingsFeedback+
+    '<div class="line-actions"><button type="submit" class="btn primary">'+label+'</button>'+button('Back to Staff &amp; Access','staff-access','ghost')+'</div></form>');
 }
 function openDialog(title, contents) {
   dialog.classList.remove('invoice-drawer');delete dialog.dataset.returnOrder;
@@ -639,7 +717,7 @@ function documents(order) {
   const base = '/print/' + encodeURIComponent(order.id) + '/';
   return `<section class="details-section"><h3>Documents</h3><div class="line-actions">
     ${[['packing','Packing Slip']].map(([key,title]) =>
-      `<a class="btn secondary" href="${base + key}" target="_blank" rel="noopener">${icon('print')}${title} · A4</a><a class="btn secondary" href="${base + key}?format=thermal" target="_blank" rel="noopener">${title} · Thermal</a>`).join('')}
+      `<a class="btn secondary" href="${base + key}?format=a4" target="_blank" rel="noopener">${icon('print')}${title} · A4</a><a class="btn secondary" href="${base + key}?format=thermal" target="_blank" rel="noopener">${title} · Thermal</a>`).join('')}
     </div></section>`;
 }
 function showOrder(order) {
@@ -705,13 +783,17 @@ function newLine(index) {
     ${index>1?button('Remove cake','remove-line','ghost'):''}</fieldset>`;
 }
 function newForm() {
-  const scope=context.scopes.find(s=>(!selectedBrand||s.brand_id===selectedBrand)&&(!selectedBranch||s.branch_id===selectedBranch));
+  const scope=context.scopes.find(s=>(!selectedBrand||s.brand_id===selectedBrand)&&(!selectedBranch||s.branch_id===selectedBranch)) || context.scopes[0];
+  if (!scope) return toast('Ask Admin to assign a brand and branch before booking.');
+  const lead=context.defaults?.leadMinutes;
+  const due=lead ? new Date(Date.now()+lead*60000) : null;
+  const time=due ? new Intl.DateTimeFormat('en-GB',{hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZone:'Asia/Kolkata'}).format(due) : '';
   const brands=uniqueBy(context.scopes,'brand_id').map(s=>[s.brand_id,s.brand]);
   const branches=context.scopes.filter(s=>s.brand_id===scope.brand_id).map(s=>[s.branch_id,s.branch]);
   openDialog('New cake order',`<form id="new-form" class="form" data-request="${crypto.randomUUID()}">
     <div class="field-grid">${text('Customer name','customer','required maxlength="120"')}${text('Contact number','contact','type="tel" maxlength="40"')}
-    ${select('Order type','type',Object.entries(types),'pickup')}${text('Due date','dueDate','type="date" required value="'+context.today+'"')}
-    ${text('Due time (IST)','dueTime','type="time" required')}<small>${esc(user.name)} · <span id="booking-scope"></span></small></div>
+    ${select('Order type','type',Object.entries(types),'pickup')}${text('Due date','dueDate','type="date" required value="'+(due ? dateInIST(due) : context.today)+'"')}
+    ${text('Due time (IST)','dueTime','type="time" required value="'+time+'"')}<small>${esc(user.name)} · <span id="booking-scope"></span></small></div>
     <div id="delivery-fields" class="field-grid" hidden>${text('Delivery address','address','maxlength="350"')}${text('Recipient','recipient','maxlength="120"')}
     ${text('Landmark','landmark','maxlength="250"')}${text('Delivery charge (₹)','deliveryCharge','type="number" min="0" step=".01"')}</div>
     <div id="cake-lines" class="form">${newLine(1)}</div>
@@ -738,7 +820,9 @@ function updateBooking(form) {
   form.querySelector('#delivery-fields').hidden=!delivery;
   for(const input of form.querySelectorAll('#delivery-fields input')) input.disabled=!delivery;
   form.elements.address.required=delivery;
-  form.querySelector('#booking-scope').textContent=form.elements.brand.selectedOptions[0]?.text+' · '+form.elements.branch.selectedOptions[0]?.text;
+  const scope=context.scopes.find(item=>item.brand_id===form.elements.brand.value && item.branch_id===form.elements.branch.value);
+  form.querySelector('#booking-scope').textContent=[scope?.brand,scope?.branch,scope?.branch_address,scope?.branch_contact,
+    scope?.branch_hours || context.branding?.openingHours].filter(Boolean).join(' · ');
   try {
     const total=Array.from(form.querySelectorAll('.cake-line')).reduce((n,line)=>n+paise(line.querySelector('[name=price]').value)*Number(line.querySelector('[name=quantity]').value),0)
       +(delivery?paise(form.elements.deliveryCharge.value):0)-paise(form.elements.discount.value);
@@ -893,6 +977,10 @@ async function runForm(form, perform) {
   submit.setAttribute('aria-busy','true');
   const label = submit.innerHTML;
   const previousNotice = notice.textContent;
+  form.querySelector('[data-field-error]')?.remove();
+  const previousInvalid = form.querySelector('[aria-describedby="settings-field-error"]');
+  previousInvalid?.removeAttribute('aria-invalid');
+  previousInvalid?.removeAttribute('aria-describedby');
   submit.textContent = 'Saving…';
   if (feedback) feedback.hidden = true;
   try {
@@ -900,7 +988,22 @@ async function runForm(form, perform) {
     if (notice.textContent===previousNotice && user && !tv.isActive()) toast('Saved.');
   }
   catch (error) {
-    if (feedback) {
+    const field = error.field && (form.querySelector('[data-field="'+CSS.escape(error.field)+'"]') ||
+      form.querySelector('[name="'+CSS.escape(error.field)+'"]')?.closest('label'));
+    if (field) {
+      const message = document.createElement('small');
+      message.className = 'feedback';
+      message.dataset.fieldError = '';
+      message.id = 'settings-field-error';
+      message.setAttribute('role','alert');
+      message.textContent = error.message;
+      field.append(message);
+      const input=field.querySelector('input,select,textarea');
+      input?.setAttribute('aria-invalid','true');
+      input?.setAttribute('aria-describedby',message.id);
+      input?.focus();
+    }
+    else if (feedback) {
       feedback.textContent = 'Save failed. '+error.message;
       feedback.hidden = false;
     } else toast('Save failed. '+error.message);
@@ -1075,6 +1178,24 @@ document.addEventListener('click', async event => {
   const [action, ...params] = click.split(':');
   try {
     switch (action) {
+      case 'my-account':
+        openDialog('My Account',rowBox('Signed in as',user.name,names[user.role])+button('Change Password','change-password','primary'));
+        break;
+      case 'change-password': passwordForm(); break;
+      case 'owner-account': await ownerAccount(); break;
+      case 'staff-access': await showStaffAccess(); break;
+      case 'staff-invite': staffForm('invite'); break;
+      case 'staff-edit': staffForm('edit',params[0]); break;
+      case 'staff-reset': staffForm('reset',params[0]); break;
+      case 'copy-password-link': {
+        const link=dialog.querySelector('#staff-password-link');
+        link.select();
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(link.value);
+          toast('Link copied.');
+        }
+        break;
+      }
       case 'reserve-lot': reserveLot(params[0]); break;
       case 'nav': nav(params[0]); break;
       case 'filter': nav('orders'); filters = { state: params[0], day: params[1] === 'all' ? '' : context.today }; render(); break;
@@ -1182,6 +1303,46 @@ document.addEventListener('submit', event => {
   if(form.id==='business-settings') return runForm(form,async()=>{
     await api('/api/business-settings',{data:Object.fromEntries(new FormData(form))}); delete form.dataset.editing;await refresh();toast('Settings saved.');
   });
+  if(form.id==='business-logo-form') return runForm(form,async()=>{
+    await api('/api/business-logo',{file:form.elements.logo.files[0]});
+    await refresh();
+    toast('Business logo saved.');
+  });
+  if(form.id==='owner-profile-form') return runForm(form,async()=>{
+    const saved=await api('/api/account/owner',{data:Object.fromEntries(new FormData(form))});
+    user={...user,name:saved.name};
+    render({preserve:true});
+    toast('Owner profile saved.');
+  });
+  if(form.id==='password-change-form') return runForm(form,async()=>{
+    await api('/api/account/password',{data:Object.fromEntries(new FormData(form))});
+    dialog.close();
+    toast('Password changed. Other sessions signed out.');
+  });
+  if(form.id==='password-link-form') return runForm(form,async()=>{
+    await api('/api/password-link',{data:{...Object.fromEntries(new FormData(form)),token:form.dataset.token}});
+    demo=await api('/api/demo');
+    showLogin();
+    toast('Password saved. Sign in with your new password.');
+  });
+  if(form.id==='staff-access-form') return runForm(form,async()=>{
+    const fields=new FormData(form);
+    const {action,id,version}=form.dataset;
+    const result=await api('/api/staff-access',{data:{...Object.fromEntries(fields),action,id,version,
+      active:fields.has('active'),scopes:fields.getAll('scopes').map(value=>JSON.parse(value))}});
+    await refresh();
+    if (result.resetToken) {
+      const link=new URL('/',location.origin);
+      link.hash='password='+result.resetToken;
+      openDialog(action==='invite'?'Invitation link':'Password reset link',
+        '<p>Share this one-time link privately with the staff member. It expires in one hour.</p>'+
+        '<label>One-time link<input id="staff-password-link" readonly value="'+esc(link.href)+'"></label>'+
+        '<div class="line-actions">'+button('Copy link','copy-password-link','primary')+button('Back to Staff &amp; Access','staff-access')+'</div>');
+    } else {
+      await showStaffAccess();
+      toast('Staff details and access saved.');
+    }
+  });
   if (form.id === 'stock-lot-form') return runForm(form, () => saveStockLot(form));
   if (form.id === 'stock-allocation-form') return runForm(form, () => saveStockAllocation(form));
   if (form.id === 'tv-unlock-form') return runForm(form, () => unlock(form));
@@ -1279,14 +1440,15 @@ async function openInvoice(id,trigger,previousPanel=null) {
   const data=await api('/api/invoices/'+encodeURIComponent(id));
   if(tvPending||tv.isActive()||(previousPanel && (!dialog.open || !previousPanel.isConnected)))return;
   const d=data.document,m=data.current;
-  openDialog(esc(d.invoice_number),`<section class="details-section" data-invoice="${esc(id)}">${brand()}<h3>Customer Invoice</h3>
+  openDialog(esc(d.invoice_number),`<section class="details-section" data-invoice="${esc(id)}">${brand(d.issuer?.logoId ?? null)}<h3>Customer Invoice</h3>
+    ${d.issuer ? [d.issuer.name,d.issuer.address,d.issuer.contact,d.issuer.paymentDetails].filter(Boolean).map(value=>'<p>'+esc(value)+'</p>').join('') : ''}
     <p>${esc(d.state.customer)} · ${esc(d.brand_name)}</p>
     <p class="row-secondary">${esc(d.number)} · ${esc(d.booking_name)} · ${fmtStamp(data.issuedAt)}</p>
     <table><thead><tr><th>Cake</th><th>Qty</th><th>Unit price</th><th>Amount</th></tr></thead><tbody>${d.state.lines.map(l=>`<tr><td>${esc(l.flavour)} · ${esc(l.weight)}</td><td>${l.quantity}</td><td>${money(l.price)}</td><td>${money(l.price*l.quantity)}</td></tr>`).join('')}</tbody></table>
     <div class="detail-grid">${rowBox('Delivery charge',money(d.state.deliveryCharge))}${rowBox('Discount',money(d.state.discount))}${rowBox('Invoice amount',money(m.total))}${rowBox('Current balance',money(m.due))}${rowBox('Verified receipts',money(m.verified))}${rowBox('Pending verification',money(m.pending))}</div>
     ${data.entries.map(p=>`<div class="info-block"><strong>${p.kind==='handover'?'Cash handover':p.kind==='refund'?'Company refund':esc(p.method.toUpperCase())+' receipt'} · ${money(p.amount)}</strong><span>${p.verified_at?'Verified':'Pending'} · ${esc(p.reference)}</span></div>`).join('')}
     <div class="line-actions"><a class="btn primary" href="/api/invoices/${encodeURIComponent(id)}.pdf" download>Download PDF</a>
-    <a class="btn secondary" href="/print/${encodeURIComponent(id)}/invoice" target="_blank" rel="noopener">Print A4</a>
+    <a class="btn secondary" href="/print/${encodeURIComponent(id)}/invoice?format=a4" target="_blank" rel="noopener">Print A4</a>
     <a class="btn secondary" href="/print/${encodeURIComponent(id)}/invoice?format=thermal" target="_blank" rel="noopener">Print thermal</a>
     ${button('View order','order:'+esc(id))}</div></section>`);
   dialog.classList.add('invoice-drawer');dialog.scrollTop=0;
@@ -1396,11 +1558,12 @@ function stockLotForm(lotId) {
   const brands = uniqueBy(context.scopes,'brand_id').map(item => [item.brand_id,item.brand]);
   const brand = lot?.brand_id || selectedBrand || brands[0]?.[0];
   const branches = context.scopes.filter(item => item.brand_id === brand).map(item => [item.branch_id,item.branch]);
+  const expiry = context.defaults?.expiryDays ? dateInIST(new Date(Date.now()+context.defaults.expiryDays*86400000)) : '';
   openDialog(lot ? 'Edit batch' : '+ Add Ready Stock',`<form id="stock-lot-form" class="form" data-request="${crypto.randomUUID()}" data-lot="${esc(lot?.id)}" data-version="${esc(lot?.version)}"><div class="field-grid">
     ${lot ? rowBox('Brand and branch',lot.brand,lot.branch) : select('Brand','brandId',brands,brand)+select('Branch','branchId',branches,selectedBranch)}
     ${text('Batch reference','batch','required maxlength="90"')}${text('Flavour','flavour','required maxlength="80"')}
     ${text('Weight','weight','required maxlength="35" placeholder="e.g. 1 kg"')}${text('Quantity released','quantity','required type="number" min="1" max="500"')}
-    ${text('Expiry date (IST)','expiry','required type="date" min="' + esc(context.today) + '"')}
+    ${text('Expiry date (IST)','expiry','required type="date" min="' + esc(context.today) + '" value="'+expiry+'"')}
     ${check('I recorded the actual batch and completed the quality check','qc','required')}</div>
     <p class="feedback" aria-live="polite" hidden></p><div class="line-actions"><button class="btn primary" type="submit">${lot ? 'Save batch' : 'Release to Ready Stock'}</button></div></form>`);
   if (lot) {
@@ -1761,6 +1924,11 @@ async function checkAccess(covered = false) {
 }
 async function start() {
   try {
+    const resetToken=new URLSearchParams(location.hash.slice(1)).get('password');
+    if (resetToken) {
+      history.replaceState(null,'',location.pathname+location.search);
+      return passwordForm(resetToken);
+    }
     user = await api('/api/me').catch(error => {
       if ([401,423].includes(error.status)) return null;
       throw error;

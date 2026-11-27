@@ -18,7 +18,7 @@ export async function prepareDemo(db, passwordHash) {
   if (await query(db, 'SELECT id FROM demo_ready WHERE id=1').first()) return demoShiftAssets(db);
   const inserts = [
     ...Object.entries(brandNames).map(([id, name]) => query(db, 'INSERT OR IGNORE INTO brands VALUES (?,?)', id, name)),
-    ...Object.entries(branchNames).map(([id, name]) => query(db, 'INSERT OR IGNORE INTO branches VALUES (?,?)', id, name))
+    ...Object.entries(branchNames).map(([id, name]) => query(db, 'INSERT OR IGNORE INTO branches(id,name) VALUES (?,?)', id, name))
   ];
   for (const user of demoUsers) {
     inserts.push(query(db, `INSERT OR IGNORE INTO staff (id,username,name,role,is_owner,password_hash,demo)

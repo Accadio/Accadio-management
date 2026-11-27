@@ -455,16 +455,43 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     verify(await action('admin',paid,'cancel_booking',{...cancellation,requestId:makeId(),orderNumber:paid.number}),409);
   });
   await t.test('Settings persist and are admin-only',async()=>{
-    const settings={name:'Test Bakery',width:'76mm'};
+    const settings={name:'Test Bakery',width:'76mm',address:'Test bakery address',contact:'Test contact',openingHours:'9 AM to 7 PM',
+      paymentDetails:'Pay using company instructions',leadMinutes:60,expiryDays:3,reportDays:14};
     verify(await request('/api/business-settings','packing',settings),403);
     verify(await request('/api/business-settings','admin',{...settings,width:'invalid'}),400);
     verify(await request('/api/business-settings','admin',settings));
     assert.equal(verify(await request('/api/workspace','owner')).settings.printer_width,'76mm');
+    assert.deepEqual(verify(await request('/api/workspace','maker')).defaults,{leadMinutes:60,expiryDays:3,reportDays:14});
+    verify(await request('/api/business-logo','maker',png,'image/png'),403);
+    const custom=verify(await request('/api/business-logo','owner',png,'image/png'));
+    assert.deepEqual(verify(await request('/api/business-logo/'+custom.id,'packing')),png);
+    const preview=verify(await request('/print/test-page/invoice?format=thermal','admin'));
+    assert.ok(preview.includes(settings.address) && preview.includes(settings.paymentDetails) && preview.includes(custom.id));
+    verify(await request('/api/setup-directory','owner',{kind:'branch',id:'central',name:'Central Test Branch',
+      address:'Branch address',contact:'Branch contact',openingHours:'8 AM to 6 PM'}));
+    assert.equal(verify(await request('/api/workspace','maker')).scopes.find(row=>row.branch_id==='central').branch_hours,'8 AM to 6 PM');
     verify(await request('/api/setup-directory','maker',{kind:'brand',id:'accadio',name:'Test brand'}),403);
     verify(await request('/api/setup-directory','admin',{kind:'brand',id:'accadio',name:'Test brand'}));
     assert.ok(verify(await request('/api/workspace','admin')).scopes.some(s=>s.brand==='Test brand'));
     verify(await request('/api/setup-directory','admin',{kind:'staff',id:'maker',role:'admin',name:'Maker'}),400);
     verify(await request('/print/test-page/invoice','rider1'),403);
+    const booking=verify(await request('/api/orders','packing',draft('Configured invoice')),201);
+    let configured=await act('packing',booking,'submit');
+    configured=await act('production',configured,'accept');
+    for(const line of configured.state.lines) {
+      configured=await act('production',configured,'assign_maker',{lineId:line.id,staffId:'maker'});
+      configured=await prep(configured,line);
+    }
+    configured=await act('packing',configured,'pack',{checked:true});
+    configured=await act('verify',configured,'verify',{checked:true});
+    const issued=verify(await request('/api/invoices/'+configured.id,'owner')).document;
+    assert.equal(issued.issuer.logoId,custom.id);
+    assert.equal(issued.issuer.paymentDetails,settings.paymentDetails);
+    const pdf=await runtime.dispatchFetch('http://localhost/api/invoices/'+configured.id+'.pdf',{headers:{cookie:cookies.owner}});
+    assert.equal(pdf.status,200);
+    assert.equal(Buffer.from(await pdf.arrayBuffer()).subarray(0,4).toString(),'%PDF');
+    verify(await request('/api/business-settings','admin',{...settings,paymentDetails:'New payment instructions'}));
+    assert.deepEqual(verify(await request('/api/invoices/'+configured.id,'owner')).document,issued);
   });
   await t.test('I: incomplete booking, scoped invoice, receipt and settlement drilldown, report and downloads', async()=>{
     const id=makeId();
@@ -566,7 +593,7 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     verify(await request('/api/workspace','recoveredOwner'),423);
     const board = verify(await request('/api/tv?branchId=lavanya','owner'));
     assert.deepEqual(Object.keys(board).sort(),['branch','counts','day','generatedAt']);
-    assert.equal(board.branch,'ACCADIO Central Kitchen');
+    assert.equal(board.branch,'Central Test Branch');
     assert.equal(board.day,businessDate());
     assert.ok(board.counts.today >= board.counts.completed);
     assert.ok(!JSON.stringify(board).includes('Demo') && !JSON.stringify(board).includes('money'));
@@ -616,6 +643,55 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     assert.deepEqual(Buffer.from(attachment.photo.encoded,'base64'),png);
     const bucket = await runtime.getR2Bucket('BUCKET');
     assert.equal((await bucket.list({prefix:'tv-drafts/'})).objects.length,0);
+  });
+  await t.test('Owner profile, scoped staff access and password lifecycle',async()=>{
+    const owner={name:'Test Owner',email:'owner@example.test',contact:'+91 90000 12345'};
+    verify(await request('/api/account/owner','admin',owner),403);
+    assert.equal(verify(await request('/api/account/owner','owner',{...owner,email:'invalid'}),400).field,'email');
+    verify(await request('/api/account/owner','owner',owner));
+    assert.equal(verify(await request('/api/me','owner')).name,owner.name);
+    assert.deepEqual(verify(await request('/api/account/owner','owner')),{id:'owner',...owner});
+    verify(await request('/api/staff-access','maker'),403);
+    const invite={action:'invite',username:'settings-test.demo',name:'Settings test',email:'staff@example.test',
+      role:'production',scopes:[['accadio','central']],currentPassword:demoPassword};
+    verify(await request('/api/staff-access','admin',{...invite,role:'admin'}),403);
+    verify(await request('/api/staff-access','admin',{...invite,scopes:[['accadio','lavanya']]}),403);
+    const created=verify(await request('/api/staff-access','admin',invite),201);
+    const password='Test-account-2026-setup';
+    const redemption={token:created.resetToken,newPassword:password,confirmPassword:password};
+    const redeems=await Promise.all([request('/api/password-link','',redemption),request('/api/password-link','',redemption)]);
+    assert.deepEqual(redeems.map(row=>row.status).sort(),[200,400]);
+    async function loginStaff(pass, account) {
+      const result=await request('/api/sign-in','',{username:invite.username,password:pass});
+      if(account && result.status===200) cookies[account]=result.headers.get('set-cookie').split(';')[0];
+      return result;
+    }
+    verify(await loginStaff(password,'newStaff'));
+    let staff=verify(await request('/api/staff-access','admin')).find(row=>row.username===invite.username);
+    const edit={...staff,version:staff.account_version,action:'edit',role:'packing',scopes:[['caramello','central']],active:true,currentPassword:demoPassword};
+    verify(await request('/api/staff-access','admin',edit));
+    verify(await request('/api/me','newStaff'),401);
+    assert.equal(verify(await loginStaff(password,'newStaff')).role,'packing');
+    assert.deepEqual(verify(await request('/api/workspace','newStaff')).scopes.map(s=>[s.brand_id,s.branch_id]),edit.scopes);
+    verify(await loginStaff(password,'parallelStaff'));
+    const newPassword='Test-account-2026-changed';
+    const change={currentPassword:password,newPassword,confirmPassword:newPassword};
+    assert.equal(verify(await request('/api/account/password','newStaff',{...change,currentPassword:'incorrect'}),400).field,'currentPassword');
+    verify(await request('/api/account/password','newStaff',change));
+    verify(await request('/api/me','newStaff'));
+    verify(await request('/api/me','parallelStaff'),401);
+    verify(await loginStaff(password),401);
+    verify(await loginStaff(newPassword,'newStaff'));
+    staff=verify(await request('/api/staff-access','admin')).find(row=>row.id===staff.id);
+    const reset=verify(await request('/api/staff-access','admin',{action:'reset',id:staff.id,version:staff.account_version,currentPassword:demoPassword}));
+    verify(await request('/api/password-link','',{...redemption,token:reset.resetToken}));
+    verify(await request('/api/me','newStaff'),401);
+    verify(await loginStaff(password,'newStaff'));
+    staff=verify(await request('/api/staff-access','admin')).find(row=>row.id===staff.id);
+    verify(await request('/api/staff-access','admin',{...edit,version:staff.account_version,active:false}));
+    verify(await loginStaff(password),401);
+    verify(await request('/api/staff-access','admin',{...edit,id:'owner',active:false}),403);
+    await assert.rejects(db.prepare("UPDATE staff SET active=0 WHERE id='owner'").run(),/last active owner/);
   });
   await t.test('Session revocation and a disabled demo mode', async () => {
     const loggedOut = verify(await request('/api/sign-out','packing',{}));

@@ -52,10 +52,10 @@ export async function pdfRegister(title,lines) {
   return pdf.save();
 }
 
-export async function customerInvoicePdf(data) {
+export async function customerInvoicePdf(data, image = logo) {
   const pdf=await PDFDocument.create();
   const d=data.document;
-  const mark=await pdf.embedPng(logo);
+  const mark=await pdf.embedPng(image);
   pdf.setTitle('Customer Invoice '+d.invoice_number);
   pdf.registerFontkit(fontkit);
   const [en,ml]=await Promise.all([pdf.embedFont(latin,{subset:true}),pdf.embedFont(malayalam,{subset:true})]);
@@ -90,6 +90,9 @@ export async function customerInvoicePdf(data) {
     ['Cake / weight','Qty','Unit price','Amount'].forEach((v,i)=>words(v,[46,318,367,468][i],y,95));y-=30;
   }
   start();y=words(d.brand_name+' · '+d.booking_name,40,y,515)-24;
+  if(d.issuer?.name) y=words(d.issuer.name,40,y,515,12)-18;
+  if(d.issuer?.address) y=words(d.issuer.address,40,y,515)-16;
+  if(d.issuer?.contact) y=words(d.issuer.contact,40,y,515)-16;
   y=words('Billed to '+d.state.customer,40,y,515,13)-22;
   y=words('Order '+d.number+'   ·   Issued '+data.issuedAt.slice(0,10),40,y,515,10,muted)-35;
   headings();
@@ -102,6 +105,10 @@ export async function customerInvoicePdf(data) {
   if(y<175)start();
   for(const [label,n] of [['Delivery',d.state.deliveryCharge],['Discount',d.state.discount],['Total',data.current.total],['Verified payments',data.current.verified],['Balance due',data.current.due]]){
     words(label,265,y,155,11);words(amount(n),421,y,134,11);y-=23;
+  }
+  if(d.issuer?.paymentDetails) {
+    if(y<120) start();
+    words('Payment details · '+d.issuer.paymentDetails,40,y-14,515,10,muted);
   }
   return pdf.save();
 }
