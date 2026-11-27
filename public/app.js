@@ -8,7 +8,7 @@ const statusNames = {
   draft: 'Draft', submitted: 'Awaiting Production', preparing: 'In Preparation', ready: 'Prepared',
   hold: 'On Hold', verified: 'Packing Verified', assigned: 'Awaiting Pickup', picked_up: 'Picked Up',
   out: 'Dispatched', arrived: 'Arrived', delivered: 'Delivered', completed: 'Completed', failed: 'Delivery Failed',
-  return_pending: 'Return Pending', returned: 'Returned'
+  return_pending: 'Return Pending', returned: 'Returned', cancelled: 'Cancelled'
 };
 const types = { delivery: 'Delivery', pickup: 'Counter Pickup', branch: 'Branch Order' };
 const glyphs = {
@@ -232,7 +232,7 @@ function explicitTotals(rows) {
 }
 function home() {
   const orders = allOrders();
-  const today = orders.filter(order => order.due_at.startsWith(context.today) && order.status !== 'draft');
+  const today = orders.filter(order => order.due_at.startsWith(context.today) && !['draft','cancelled'].includes(order.status));
   const active = today.filter(order => !['completed','delivered','returned'].includes(order.status));
   const preparing = active.filter(order => order.status === 'preparing');
   const byDue = (a,b) => a.due_at.localeCompare(b.due_at);
@@ -250,7 +250,10 @@ function home() {
   if (user.role === 'production') {
     const rank=o=>o.status==='submitted'?0:o.status==='preparing'?1:2;
     const sheet=today.slice().sort((a,b)=>rank(a)-rank(b)||a.due_at.localeCompare(b.due_at));
-    return headings('Today’s production sheet','')+listPart('Due-time sheet',sheet,{production:true,extra:button('+ Add Ready Stock','stock-new','primary')});
+    const queued = orders.filter(order => ['submitted','preparing','hold'].includes(order.status) &&
+      !order.due_at.startsWith(context.today)).sort(byDue);
+    return headings('Today’s production sheet','')+listPart('Due-time sheet',sheet,{production:true,extra:button('+ Add Ready Stock','stock-new','primary')})+
+      (queued.length ? listPart('Open work from other dates',queued,{production:true}) : '');
 
   }
   if (user.role === 'packing') {
@@ -273,7 +276,7 @@ function home() {
     date.setUTCDate(date.getUTCDate() - 6 + index);
     const day = date.toISOString().slice(0,10);
     return {day, label: index === 6 ? 'Today' : weekday.format(date),
-      value: orders.filter(order => order.due_at.startsWith(day) && order.status !== 'draft').length};
+      value: orders.filter(order => order.due_at.startsWith(day) && !['draft','cancelled'].includes(order.status)).length};
   });
   const peak = Math.max(1, ...days.map(day => day.value));
   const statusColors = {
@@ -296,7 +299,7 @@ function home() {
   const legend = statuses.length ? '<ul>' + statuses.map(({label,color,count}) =>
     `<li><svg class="status-dot" viewBox="0 0 10 10" aria-hidden="true"><circle cx="5" cy="5" r="4" fill="${color}"/></svg>${label}<strong>${count}</strong></li>`
   ).join('') + '</ul>' : empty('No orders due today.');
-  const priorities=orders.filter(o=>!['draft','delivered','completed','returned'].includes(o.status)).sort((a,b)=>a.due_at.localeCompare(b.due_at));
+  const priorities=orders.filter(o=>!['draft','delivered','completed','returned','cancelled'].includes(o.status)).sort((a,b)=>a.due_at.localeCompare(b.due_at));
   return '<div class="page-title admin-title"><h1>Welcome, '+esc(user.name.split(' ')[0])+'</h1></div>'+
     `<div class="metrics">${count('board','Today’s orders',today,'Due today','nav:orders')}
     ${count('cake','In preparation',preparing,'In the kitchen','filter:preparing')}
@@ -327,7 +330,7 @@ function orderTable(orders, options = {}) {
     <td>${esc(prod ? order.state.lines.map(line => line.flavour + ' · ' + line.weight + ' × ' + line.quantity).join(', ') : order.state.customer ?? order.state.recipient)}
     <span class="row-secondary">${esc(prod ? order.branch_name : order.brand_name)}</span></td><td>${fmtTime(order.due_at)}${order.due_at.startsWith(context.today) ? '' : '<span class="row-secondary">' + esc(order.due_at.slice(0,10)) + '</span>'}</td>
     <td>${status(order)}</td><td>${prod ? esc(order.state.lines.map(line => line.makerName || line.assigneeName).filter(Boolean).join(', ') || 'Unassigned') :
-      `<span class="${order.money.due ? 'due-amount' : ''}">${money(order.money.due)}</span>${['delivered','completed'].includes(order.status) ? '<span class="row-secondary">' + (order.money.due ? 'Pending Payment' : 'Paid') + '</span>' : ''}`}</td></tr>`).join('')}</tbody></table></div>`;
+      order.status === 'cancelled' ? '—' : `<span class="${order.money.due ? 'due-amount' : ''}">${money(order.money.due)}</span>${['delivered','completed'].includes(order.status) ? '<span class="row-secondary">' + (order.money.due ? 'Pending Payment' : 'Paid') + '</span>' : ''}`}</td></tr>`).join('')}</tbody></table></div>`;
 }
 function alertsList(alerts, controls) {
   if (!alerts.length) return '<p class="row-secondary">No open alerts in this view.</p>';
@@ -482,6 +485,7 @@ function actionButton(label, action, id = '', style = 'secondary') {
 function lineActions(order, line) {
   const canMake = ['admin','production'].includes(user.role);
   const actions = [];
+  const occasional = [];
   if(canPack() && order.state.type==='branch' && order.status==='verified'){
     const t=line.transfer||{sent:0,received:0,short:0};
     actions.push('<span>'+t.sent+' dispatched · '+t.received+' received · '+t.short+' short</span>');
@@ -494,11 +498,15 @@ function lineActions(order, line) {
   }
   if (canMake && order.status === 'hold') actions.push(actionButton('Release for corrections','release_hold',line.id));
   if (canPack() && ['draft','submitted','preparing','ready','hold','verified'].includes(order.status))
-    actions.push(actionButton('Revise inscription','revise',line.id));
+    occasional.push(actionButton('Revise inscription','revise',line.id));
   if (user.role !== 'rider' && ['submitted','preparing','ready','verified','hold'].includes(order.status))
     actions.push(button('Ready stock', 'stock-allocate:' + esc(line.id)));
 
-  if(user.role==='production' && ['hold','preparing'].includes(order.status)) actions.push('<details><summary>More</summary>'+actionButton('Record wastage','wastage',line.id)+'</details>');
+  if (user.role==='production' && ['hold','preparing'].includes(order.status)) occasional.push(actionButton('Record wastage','wastage',line.id));
+  if (canMake && (user.role === 'admin' || line.makerId === user.id) && line.ready &&
+      ['preparing','ready'].includes(order.status) && !order.state.check?.packerId)
+    occasional.push(actionButton('Correct preparation details','correct_preparation',line.id));
+  if (occasional.length) actions.push('<details><summary>More</summary><div class="line-actions">'+occasional.join('')+'</div></details>');
   return actions.join('');
 }
 function orderActions(order) {
@@ -511,6 +519,8 @@ function orderActions(order) {
     if (status === 'ready') {
       if (!state.check?.packerId) add('Record packing checks','pack','primary');
       else if (state.check.packerId !== user.id) add('Verify packing','verify','primary');
+      if (state.check?.packerId && (state.check.packerId === user.id || user.role === 'admin'))
+        occasional.push(actionButton('Reset packing checks','reset_packing'));
       add('Hold for correction','hold','danger');
     }
     if (status === 'verified' && state.type!=='branch') add(state.type === 'delivery' ? 'Assign rider' : 'Confirm counter handover',state.type === 'delivery' ? 'assign' : 'counter','primary');
@@ -532,13 +542,16 @@ function orderActions(order) {
     if (state.contact && /^\+?[\d\s()\-]{5,25}$/.test(state.contact)) actions.push(`<a class="btn secondary" href="tel:${esc(state.contact.replace(/[\s()]/g,''))}">Call recipient</a>`);
     if (state.address && !state.address.startsWith('Fictional')) actions.push(`<a class="btn secondary" href="https://www.google.com/maps/dir/?api=1&amp;destination=${encodeURIComponent(state.address + ' ' + state.landmark)}" target="_blank" rel="noopener">Open navigation</a>`);
   }
-  if (canPack() && ['draft','submitted'].includes(status)) occasional.push(button('Attach design photo','upload-design','secondary'));
+  if (canPack() && ['draft','submitted'].includes(status)) {
+    occasional.push(actionButton('Edit booking details','edit_booking'), button('Attach design photo','upload-design','secondary'));
+    if (!order.invoice_number && !order.payments.length) occasional.push(actionButton('Cancel booking','cancel_booking','','danger'));
+  }
   if(occasional.length) actions.push('<details><summary>More</summary><div class="line-actions">'+occasional.join('')+'</div></details>');
   return actions.join('');
 }
 function funds(order) {
   const m = order.money;
-  if (!m) return '';
+  if (!m || order.status === 'cancelled') return '';
   const paymentNames = { upi:'UPI', cash:'Cash', bank:'Bank', card:'Card', prepaid:'Prepaid' };
   const buttons = [];
   if(user.role==='admin' && order.invoice_number && m.due>m.pending && eligibleFunds(order).length)buttons.push(actionButton('Allocate customer advance','allocate'));
@@ -572,12 +585,13 @@ function showOrder(order) {
   const rider = user.role === 'rider';
   const held = order.status === 'hold';
   openDialog(esc(order.number) + ' · ' + types[state.type], `
-    <div class="detail-top">${status(order)} ${order.money ? payStatus(order) : ''} <span class="row-secondary">Revision ${order.revision}</span></div>
+    <div class="detail-top">${status(order)} ${order.money && order.status !== 'cancelled' ? payStatus(order) : ''} <span class="row-secondary">Revision ${order.revision}</span></div>
+    ${state.cancellation ? '<p class="feedback">'+esc(state.cancellation.reason)+'</p>' : ''}
     ${rider && state.type === 'delivery' ? riderTimeline(order.status, previous) : ''}
     ${state.needsAck ? '<p class="feedback">Production must acknowledge the new revision before packing can continue.</p>' : ''}
     ${held ? '<p class="feedback">Packing is paused while Production corrects the held cake.</p>' : ''}
     <div class="detail-grid">
-      ${rowBox(rider ? 'Recipient' : 'Customer', rider ? state.recipient : state.customer, order.brand_name)}
+      ${user.role === 'production' ? rowBox('Brand',order.brand_name) : rowBox(rider ? 'Recipient' : 'Customer', rider ? state.recipient : state.customer, order.brand_name)}
       ${rowBox('Due in IST',fmtStamp(order.due_at), order.branch_name)}
       ${!rider ? rowBox('Booked by',order.creator_name,order.booking_name) : ''}
       ${state.acceptedBy ? rowBox('Production accepted by',state.acceptedBy,state.acceptedAt ? fmtStamp(state.acceptedAt) : '') : ''}
@@ -681,6 +695,10 @@ async function resumeBooking(id) {
 }
 const paymentOptions = [['cash','Cash'],['upi','UPI'],['bank','Bank'],['card','Card'],['prepaid','Prepaid']];
 const actions = {
+  correct_preparation: ['Correct preparation details','Update the recorded batch or ingredient lots. The original details are kept in the timeline.'],
+  reset_packing: ['Reset packing checks','Packing must record fresh checks before independent verification.'],
+  edit_booking: ['Edit booking details','Update the due time, contact details or instructions.'],
+  cancel_booking: ['Cancel booking','The order and reason will remain in order history. Any unused stock reservations will be released.'],
   branch_send:['Dispatch cakes','Record the actual quantity leaving the fulfilment branch.'],
   branch_receive:['Receive cakes','Confirm actual quantities at the booking branch.'],
   allocate:['Allocate customer advance','Apply a verified company receipt to this invoice.'],
@@ -731,8 +749,19 @@ function actionForm(action, itemId) {
     }
     fields += select(role === 'production' ? 'Production employee' : 'Delivery rider','staffId',options,line?.assigneeId,true);
   }
+  if (action === 'edit_booking') {
+    const state = order.state;
+    fields += text('Due date','dueDate','type="date" required value="'+esc(order.due_at.slice(0,10))+'"') +
+      text('Due time (IST)','dueTime','type="time" required value="'+esc(order.due_at.slice(11,16))+'"') +
+      text('Contact number','contact','type="tel" maxlength="40" value="'+esc(state.contact)+'"') +
+      '<label>Order instructions<textarea name="instructions" maxlength="350">'+esc(state.instructions)+'</textarea></label>';
+    if (state.type === 'delivery') fields += text('Recipient','recipient','required maxlength="120" value="'+esc(state.recipient)+'"') +
+      text('Delivery address','address','required maxlength="350" value="'+esc(state.address)+'"') +
+      text('Landmark','landmark','maxlength="250" value="'+esc(state.landmark)+'"');
+  }
+  if (action === 'cancel_booking') fields += text('Type '+esc(order.number)+' to confirm','orderNumber','required maxlength="30" autocomplete="off"');
   if ((action === 'assign_maker' && line?.assigneeId) ||
-    ['hold','revise','reassign','fail','return_pending','return','release_hold'].includes(action))
+    ['edit_booking','cancel_booking','correct_preparation','reset_packing','hold','revise','reassign','fail','return_pending','return','release_hold'].includes(action))
     fields += area('Reason','reason','required maxlength="200"');
   if(action==='wastage') fields+=text('Quantity','quantity','type="number" min="1" max="500" required')+area('Reason','reason','required maxlength="200"');
   if (action === 'revise') fields += text('New exact inscription','inscription','maxlength="250" value="' + esc(line?.inscription) + '"');
@@ -741,6 +770,8 @@ function actionForm(action, itemId) {
   if (action === 'line_ready') fields=check('Cake and batch passed the quality check','qc','required')+
     '<details><summary>Optional preparation details</summary>'+text('Batch reference','batch','maxlength="90" value="'+esc(line.batch||'')+'"')+
     '<label>Ingredient lots / actual use<textarea name="ingredients" maxlength="500">'+esc(line.ingredients||'')+'</textarea></label></details>';
+  if (action === 'correct_preparation') fields += text('Batch reference','batch','maxlength="90" value="'+esc(line.batch)+'"')+
+    '<label>Ingredient lots / actual use<textarea name="ingredients" maxlength="500">'+esc(line.ingredients)+'</textarea></label>';
   if (action === 'pack' || action === 'verify') fields += check('I checked the current revision, flavour, weight, quantity, inscription, design, accessories, packaging, batch and quality release','checked','required');
   if (action === 'assign' || action === 'reassign') fields += text('Vehicle / day log','vehicle','required maxlength="100"') +
     check('Confirmed time, place, availability, outstanding balance, payment method and delivery charge','confirmed','required') +

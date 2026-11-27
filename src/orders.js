@@ -6,7 +6,7 @@ import { addBusinessDays, businessDate, ensure, integer, ledger, orderTotal, que
 const packing = rolesIn('packing', 'admin');
 const production = rolesIn('production', 'admin');
 const paymentMethods = ['cash', 'upi', 'bank', 'card', 'prepaid'];
-const terminal = new Set(['delivered', 'completed', 'returned']);
+const terminal = new Set(['delivered', 'completed', 'returned', 'cancelled']);
 const selectOrders = `SELECT o.*, brands.name AS brand_name, branches.name AS branch_name, booking.name AS booking_name,
   creator.name AS creator_name, rider.name AS rider_name
   FROM orders o JOIN brands ON o.brand_id=brands.id JOIN branches ON o.branch_id=branches.id
@@ -31,6 +31,7 @@ export async function findOrder(db, user, id) {
     id, user.id, user.id, user.role, user.id).first();
   ensure(order, 'Order not found.', 404);
   order.state = JSON.parse(order.state);
+  if (order.state.cancellation) order.status = 'cancelled';
   return order;
 }
 function presentOrder(order, user, payments, events = [], readyEvidence = []) {
@@ -51,7 +52,8 @@ function presentOrder(order, user, payments, events = [], readyEvidence = []) {
     const { contact, recipient, address, landmark, instructions, dispatch, delivery, discount, deliveryCharge, ...productionState } = state;
     const lines = state.lines.map(({ price, ...line }) => line);
     const { invoice_number, packing_number, ...productionRecord } = record;
-    return { ...productionRecord, state: { ...productionState, lines, instructions }, payments: [], evidence: readyEvidence.filter(item => item.kind === 'design'),
+    const { customer, ...workState } = productionState;
+    return { ...productionRecord, state: { ...workState, lines, instructions }, payments: [], evidence: readyEvidence.filter(item => item.kind === 'design'),
       events: events.filter(event => !['receipt','handover','verify_payment','refund','allocate'].includes(event.action)) };
   }
   return result;
@@ -59,7 +61,7 @@ function presentOrder(order, user, payments, events = [], readyEvidence = []) {
 export async function reportOrders(db,user,from,until){
   ensure([from,until].every(d=>/^\d{4}-\d{2}-\d{2}$/.test(d)) && until>=from && Date.parse(until)-Date.parse(from)<=732*86400000,'Invalid comparison period.');
   const args=[user.id,user.id,user.role,user.id,user.role,from,until];
-  const where=scoped+" AND (?<>'rider' OR o.rider_id=?) AND (?<>'production' OR o.status<>'draft') AND substr(o.due_at,1,10) BETWEEN ? AND ?";
+  const where=scoped+" AND (?<>'rider' OR o.rider_id=?) AND (?<>'production' OR o.status<>'draft') AND json_extract(o.state,'$.cancellation') IS NULL AND substr(o.due_at,1,10) BETWEEN ? AND ?";
   const [orders,payments]=await db.batch([query(db,selectOrders+' WHERE '+where,...args),
     query(db,"SELECT p.* FROM customer_ledger p JOIN orders o ON o.id=p.order_id WHERE "+where+" AND ?<>'production'",...args,user.role)]);
   const byOrder=Object.groupBy(payments.results,p=>p.order_id);
@@ -70,7 +72,7 @@ export async function workspace(db, user) {
   const results = await db.batch([
     query(db, `WITH authorised AS (` + selectOrders + ' WHERE ' + scoped + ` AND (?<>'rider' OR o.rider_id=?)
       AND (?<>'production' OR o.status<>'draft'))
-      SELECT * FROM authorised WHERE status NOT IN ('completed','delivered','returned')
+      SELECT * FROM authorised WHERE (status NOT IN ('completed','delivered','returned') AND json_extract(state,'$.cancellation') IS NULL)
         OR substr(due_at,1,10)=? OR id IN (SELECT id FROM authorised ORDER BY due_at DESC,created_at DESC LIMIT 250)
       ORDER BY due_at DESC,created_at DESC`,user.id,user.id,user.role,user.id,user.role,today),
     query(db, `SELECT DISTINCT s.brand_id,s.branch_id,brands.name AS brand,branches.name AS branch
@@ -93,9 +95,11 @@ export async function workspace(db, user) {
   const alerts = [];
   const orders = results[0].results.map(order => {
     order.state = JSON.parse(order.state);
+    if (order.state.cancellation) order.status = 'cancelled';
     const presented = presentOrder(order, user, paymentsByOrder[order.id] ?? []);
     const notices=notifications[order.id]||[];
     for(const n of notices){
+      if (order.status === 'cancelled' && n.type !== 'cancelled') continue;
       const id=order.id+':event:'+n.event_id;
       alerts.push({id,type:n.type,message:n.message,orderId:order.id,number:order.number,acknowledged:acknowledged.has(id)});
     }
@@ -104,7 +108,7 @@ export async function workspace(db, user) {
       const id = order.id + ':' + type + ':' + token;
       alerts.push({ id, type, message, orderId: order.id, number: order.number, acknowledged: acknowledged.has(id) });
     };
-    if(user.role==='production'){
+    if(user.role==='production' && order.status !== 'cancelled'){
       if(order.status==='submitted') add('submitted','New order · accept for Production.');
       for(const line of order.state.lines.filter(l=>l.assigneeId===user.id && !l.ready))
         add('maker','Assigned cake · record preparation.',line.id+':'+order.revision);
@@ -133,7 +137,7 @@ export async function workspace(db, user) {
 }
 export async function detail(db, user, id) {
   const order = await findOrder(db, user, id);
-  ensure(user.role !== 'production' || order.status !== 'draft', 'Order not found.', 404);
+  ensure(user.role !== 'production' || (order.status !== 'draft' && order.state.cancellation?.from !== 'draft'), 'Order not found.', 404);
   const [payments, events, evidence, reservations] = await db.batch([
     query(db, `SELECT p.*, EXISTS(SELECT 1 FROM audit_events a WHERE a.id=p.id AND (a.note='Advance reported. Verification pending.' OR a.action='allocate')) AS is_advance, reporter.role AS reporter_role, reporter.name AS reporter_name, verifier.name AS verifier_name FROM customer_ledger p
       JOIN staff reporter ON reporter.id=p.reported_by LEFT JOIN staff verifier ON verifier.id=p.verified_by WHERE p.order_id=? ORDER BY reported_at`, id),
@@ -143,14 +147,18 @@ export async function detail(db, user, id) {
   ]);
   return {...presentOrder(order, user, payments.results, events.results, evidence.results),reservations:reservations.results};
 }
-function orderInput(data) {
-  ensure(['delivery', 'pickup', 'branch'].includes(data.type), 'Choose an order type.');
+function orderDueAt(data) {
   const dueDate = textField(data.dueDate, 10, true);
   const dueTime = textField(data.dueTime, 5, true);
   ensure(/^\d{4}-\d{2}-\d{2}$/.test(dueDate) && /^\d{2}:\d{2}$/.test(dueTime) &&
     Number(dueTime.slice(0, 2)) < 24 && Number(dueTime.slice(3)) < 60, 'Choose a valid due date and time.');
   const dueAt = dueDate + 'T' + dueTime + ':00+05:30';
   ensure(Number.isFinite(Date.parse(dueAt)) && businessDate(new Date(dueAt)) === dueDate, 'Choose a valid due date.');
+  return dueAt;
+}
+function orderInput(data) {
+  ensure(['delivery', 'pickup', 'branch'].includes(data.type), 'Choose an order type.');
+  const dueAt = orderDueAt(data);
   ensure(Array.isArray(data.lines) && data.lines.length >= 1 && data.lines.length <= 12, 'Add between 1 and 12 cake lines.');
   const lines = data.lines.map(line => ({
     id: crypto.randomUUID(), flavour: textField(line.flavour, 80, true), weight: textField(line.weight, 35, true),
@@ -190,6 +198,7 @@ export async function createOrder(db, user, data) {
   ensure(await staffScope(db, user.id, brand, branch) && await staffScope(db, user.id, brand, booking), 'This branch or brand is outside your scope.', 403);
   if(state.type==='branch')ensure(branch!==booking,'Select different sending and receiving branches.');
   const duplicate = await query(db, `SELECT number FROM orders WHERE brand_id=? AND booking_branch=?
+    AND json_extract(state,'$.cancellation') IS NULL
     AND substr(due_at,1,10)=? AND lower(json_extract(state,'$.customer'))=lower(?) LIMIT 1`,
   brand, booking, dueAt.slice(0, 10), state.customer).first();
   ensure(!duplicate || data.confirmDuplicate === true, 'Possible duplicate ' + (duplicate?.number ?? '') + '. Review it or confirm the duplicate warning.', 409);
@@ -240,9 +249,13 @@ function eventNotices(order,action,recipient){
   const notices=[];
   const add=(audience,type,message,to='')=>notices.push({audience,type,message,to});
   if(action==='submit') add('production','submitted','Submitted · review the Production sheet.');
+  if(action==='edit_booking' && order.status==='submitted') add('production','revision','Booking details changed · check the new due time and instructions.');
+  if(action==='cancel_booking' && order.status==='submitted') add('production','cancelled','Order cancelled · stop work on this booking.');
+  if(action==='cancel_booking') add('admin','cancelled','Order cancelled · review the reason in the timeline.');
   if(action==='assign_maker') add('production','maker','Assigned cake · review your preparation work.',recipient);
   if(action==='revise') add('production','revision','Specifications changed · review the revision.');
   if(action==='line_ready' && order.status==='ready') add('packing','ready','Ready for Packing · verify the cakes.');
+  if(action==='correct_preparation') add('packing','revision','Preparation details corrected · review the cake record.');
   if(['hold','release_hold','fail','return_pending','return'].includes(action))
     add('packing',action==='fail'||action==='return_pending'?'failed':action,'Order exception · review the timeline and coordinate handover.');
   if(['assign','reassign','out'].includes(action))
@@ -275,6 +288,7 @@ export async function changeOrder(db, user, id, data) {
     ensure(previous.actor_id === user.id && previous.order_id === id && previous.action === data.action, 'This request ID was already used.', 409);
     return detail(db, user, id);
   }
+  ensure(order.status !== 'cancelled', 'This order was cancelled.', 409);
   ensure(data.version === order.version, 'Someone updated this order. Reopen it before continuing.', 409);
   const at = new Date().toISOString();
   const { state } = order;
@@ -282,6 +296,42 @@ export async function changeOrder(db, user, id, data) {
   let note = '', shift=null;
   const extras = [];
   switch (action) {
+    case 'edit_booking': {
+      assertAction(packing, ['draft','submitted'], user, order);
+      const reason = textField(data.reason, 250, true);
+      const dueAt = orderDueAt(data);
+      const reservation = await query(db,'SELECT 1 FROM cake_reservations WHERE order_id=? AND released_at IS NULL',id).first();
+      ensure(!reservation || dueAt === order.due_at, 'Release reserved cakes before changing the due time.', 409);
+      note = 'Booking details updated. Previous due time: ' + order.due_at + '. ' + reason;
+      order.due_at = dueAt;
+      state.contact = textField(data.contact, 40);
+      state.instructions = textField(data.instructions, 350);
+      if (state.type === 'delivery') {
+        state.address = textField(data.address, 350, true);
+        state.recipient = textField(data.recipient, 120, true);
+        state.landmark = textField(data.landmark, 250);
+      }
+      order.revision++;
+      break;
+    }
+    case 'cancel_booking': {
+      assertAction(packing, ['draft','submitted'], user, order);
+      ensure(data.orderNumber === order.number, 'Enter the order number to confirm cancellation.');
+      const reason = textField(data.reason, 250, true);
+      const payment = await query(db,'SELECT 1 FROM customer_ledger WHERE order_id=? LIMIT 1',id).first();
+      ensure(!payment && !order.invoice_number, 'This booking has a payment or invoice. Ask Admin to review it before cancellation.', 409);
+      state.cancellation = { from:order.status, at, by:user.name, reason };
+      note = 'Booking cancelled. ' + reason;
+      extras.push(
+        query(db,`UPDATE finished_cake_lots SET reserved=reserved-(
+          SELECT sum(quantity) FROM cake_reservations WHERE order_id=? AND lot_id=finished_cake_lots.id AND released_at IS NULL
+        ) WHERE id IN (SELECT lot_id FROM cake_reservations WHERE order_id=? AND released_at IS NULL)
+        AND EXISTS(SELECT 1 FROM audit_events WHERE id=? AND order_id=?)`,id,id,data.requestId,id),
+        query(db,`UPDATE cake_reservations SET released_by=?,released_at=?
+          WHERE order_id=? AND released_at IS NULL AND EXISTS(SELECT 1 FROM audit_events WHERE id=? AND order_id=?)`,user.id,at,id,data.requestId,id)
+      );
+      break;
+    }
     case 'submit':
       assertAction(packing, ['draft'], user, order);
       order.status = 'submitted';
@@ -357,6 +407,21 @@ export async function changeOrder(db, user, id, data) {
       }
       break;
     }
+    case 'correct_preparation': {
+      assertAction(production, ['preparing','ready'], user, order);
+      const line = prepareLine(state, data.lineId);
+      ensure(line.ready && !state.check?.packerId, 'Preparation corrections must be made before packing checks.',409);
+      ensure(user.role === 'admin' || line.makerId === user.id, 'Only the maker or Admin can correct this preparation record.',403);
+      const reason = textField(data.reason, 250, true);
+      const batch = textField(data.batch, 90);
+      const ingredients = textField(data.ingredients, 500);
+      ensure(batch !== (line.batch ?? '') || ingredients !== (line.ingredients ?? ''), 'Change a preparation detail before saving.');
+      note = 'Corrected preparation details for ' + line.flavour + '. Previous batch: ' + (line.batch || '(blank)') +
+        '. Previous ingredient lots: ' + (line.ingredients || '(blank)') + '. ' + reason;
+      line.batch = batch;
+      line.ingredients = ingredients;
+      break;
+    }
     case 'ack_revision':
       assertAction(production, ['preparing'], user, order);
       ensure(state.needsAck, 'There is no revision to acknowledge.', 409);
@@ -379,6 +444,13 @@ export async function changeOrder(db, user, id, data) {
       order.invoice_number ??= 'INV-' + order.number.slice(3);
       order.packing_number ??= 'PK-' + order.number.slice(3);
       note = 'Independent packing verification recorded. Documents available.';
+      break;
+    case 'reset_packing':
+      assertAction(packing, ['ready'], user, order);
+      ensure(state.check?.packerId, 'There are no packing checks to reset.',409);
+      ensure(user.role === 'admin' || state.check.packerId === user.id, 'Only the checker or Admin can reset packing checks.',403);
+      note = 'Reset packing checks recorded by ' + state.check.packer + '. ' + textField(data.reason,250,true);
+      state.check = null;
       break;
     case 'hold':
       assertAction(packing, ['ready'], user, order);
@@ -419,7 +491,7 @@ export async function changeOrder(db, user, id, data) {
       assertAction(onlyRider, ['assigned'], user, order);
       shift=await query(db,`SELECT s.id,s.version,s.phone_id,s.vehicle_id,v.label AS vehicle FROM rider_shifts s
         JOIN shift_assets v ON v.id=s.vehicle_id WHERE s.rider_id=? AND s.branch_id=? AND s.ended_at IS NULL`,user.id,order.branch_id).first();
-      ensure(shift,'Start a shift with the company phone and vehicle at this branch before pickup.',409);
+      ensure(shift,'Start a shift at '+order.branch_name+' with the company phone and vehicle before accepting pickup.',409);
       Object.assign(state.dispatch,{shiftId:shift.id,phoneId:shift.phone_id,vehicleId:shift.vehicle_id,actualVehicle:shift.vehicle});
       state.dispatch.pickedUpAt = at;
       state.dispatch.pickedUpBy = user.name;
