@@ -141,7 +141,8 @@ export async function detail(db, user, id) {
   const [payments, events, evidence, reservations] = await db.batch([
     query(db, `SELECT p.*, EXISTS(SELECT 1 FROM audit_events a WHERE a.id=p.id AND (a.note='Advance reported. Verification pending.' OR a.action='allocate')) AS is_advance, reporter.role AS reporter_role, reporter.name AS reporter_name, verifier.name AS verifier_name FROM customer_ledger p
       JOIN staff reporter ON reporter.id=p.reported_by LEFT JOIN staff verifier ON verifier.id=p.verified_by WHERE p.order_id=? ORDER BY reported_at`, id),
-    query(db, 'SELECT id,actor_name,action,revision,note,at FROM audit_events WHERE order_id=? ORDER BY at DESC, rowid DESC', id),
+    query(db, `SELECT a.id,a.actor_name,a.action,a.revision,a.note,a.at,r.actor_role
+      FROM audit_events a LEFT JOIN order_event_roles r ON r.event_id=a.id WHERE a.order_id=? ORDER BY a.at DESC,a.rowid DESC`, id),
     query(db, 'SELECT id,kind,mime,created_at FROM evidence WHERE order_id=? ORDER BY created_at', id),
     query(db,'SELECT r.line_id,r.quantity,l.batch_reference,l.expires_on,l.quantity-l.reserved-l.consumed AS available FROM cake_reservations r JOIN finished_cake_lots l ON l.id=r.lot_id WHERE r.order_id=? AND r.released_at IS NULL AND ?<>\'rider\'',id,user.role)
   ]);
@@ -275,7 +276,7 @@ function updateOrder(db, order, user, action, requestId, note, at, extras = [], 
       (? IS NULL OR EXISTS(SELECT 1 FROM rider_shifts s WHERE s.id=? AND s.version=? AND s.ended_at IS NULL))`,
     order.status, JSON.stringify(order.state), order.revision, order.rider_id, at, order.invoice_number,
     order.packing_number, order.due_at, id, order.version,shift?.id??null,shift?.id??null,shift?.version??null),
-    query(db, `INSERT INTO audit_events SELECT ?,?,?,?,?,?,?,? WHERE changes()=1`,
+    query(db, `INSERT INTO audit_events SELECT ?,?,?,?,?,?,?,? WHERE changes()=1 RETURNING id`,
       requestId, id, user.id, user.name, action, order.revision, note, at),
     ...eventNotices(order,action,recipient).map(n=>query(db,`INSERT OR IGNORE INTO order_notifications
       SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM audit_events WHERE id=? AND order_id=?)`,
@@ -296,6 +297,7 @@ export async function changeOrder(db, user, id, data) {
   const at = new Date().toISOString();
   const { state } = order;
   const action = data.action;
+  const previousStatus = order.status;
   let note = '', shift=null;
   const extras = [];
   switch (action) {
@@ -305,9 +307,10 @@ export async function changeOrder(db, user, id, data) {
       ensure(!state.lines.some(line=>line.transfer?.sent),'A branch transfer is already in progress.',409);
       const reason = textField(data.reason, 250, order.status!=='draft');
       const dueAt = orderDueAt(data);
+      const dueChanged = dueAt!==order.due_at;
       const reservation = await query(db,'SELECT 1 FROM cake_reservations WHERE order_id=? AND released_at IS NULL',id).first();
       ensure(!reservation || dueAt === order.due_at, 'Release reserved cakes before changing the due time.', 409);
-      note = 'Booking details updated. Previous due time: ' + order.due_at + '. ' + reason;
+      note = 'Booking details updated. Due time (IST): ' + order.due_at + ' → ' + dueAt + '. ' + reason;
       order.due_at = dueAt;
       state.contact = textField(data.contact, 40);
       state.instructions = textField(data.instructions, 350);
@@ -320,6 +323,10 @@ export async function changeOrder(db, user, id, data) {
         order.revision++;
         state.check = null;
         if(order.status==='verified') order.status='ready';
+        if(dueChanged && state.acceptedBy) {
+          state.needsAck = true;
+          if(order.status==='ready') order.status='preparing';
+        }
       }
       break;
     }
@@ -402,10 +409,18 @@ export async function changeOrder(db, user, id, data) {
       assertAction(packing, ['draft', 'submitted', 'preparing', 'ready', 'hold', 'verified'], user, order);
       const line = prepareLine(state, data.lineId);
       const reason = textField(data.reason, 220, true);
-      const newInscription = textField(data.inscription, 250);
-      ensure(newInscription !== line.inscription, 'Change the inscription before saving a revision.');
-      note = 'Updated ' + line.flavour + ' inscription. Previous inscription: ' + (line.inscription || '(blank)') + '. ' + reason;
-      line.inscription = newInscription;
+      const changes = [
+        ['inscription','Cake message',textField(data.inscription ?? line.inscription,250)],
+        ['weight','Weight',textField(data.weight ?? line.weight,35,true)],
+        ['design','Design',textField(data.design ?? line.design,300)]
+      ].filter(([field,,value])=>value!==(line[field] ?? ''));
+      ensure(changes.length,'Change the cake message, weight or design before saving a revision.');
+      if (changes.some(([field])=>field==='weight')) {
+        const reservation=await query(db,'SELECT 1 FROM cake_reservations WHERE order_id=? AND line_id=? AND released_at IS NULL',id,line.id).first();
+        ensure(!reservation,'Release reserved stock before changing the weight.',409);
+      }
+      note = line.flavour + ' · ' + changes.map(([field,label,value])=>label+': '+(line[field]||'(blank)')+' → '+(value||'(blank)')).join(' · ') + '. '+reason;
+      for(const [field,,value] of changes) line[field]=value;
       line.ready = false;
       line.qualityReleasedAt = null;
       order.revision++;
@@ -435,6 +450,7 @@ export async function changeOrder(db, user, id, data) {
       assertAction(production, ['preparing'], user, order);
       ensure(state.needsAck, 'There is no revision to acknowledge.', 409);
       state.needsAck = false;
+      if (state.lines.every(line=>line.ready)) order.status='ready';
       note = 'Production acknowledged revision ' + order.revision + '.';
       break;
     case 'pack':
@@ -443,6 +459,13 @@ export async function changeOrder(db, user, id, data) {
       ensure(!state.check?.packerId, 'Packing checks are already recorded.', 409);
       state.check = { packer: user.name, packerId: user.id, revision: order.revision, packedAt: at };
       note = 'Cake and packaging checked against revision ' + order.revision + '.';
+      break;
+    case 'ack_packing':
+      assertAction(packing, ['ready'], user, order);
+      ensure(!state.needsAck && state.packingAcknowledged?.revision!==order.revision,
+        'This handoff was already acknowledged or is pending a Production review.',409);
+      state.packingAcknowledged = { at, by:user.name, revision:order.revision };
+      note = 'Acknowledged the Packing handoff for revision ' + order.revision + '.';
       break;
     case 'verify':
       assertAction(packing, ['ready'], user, order);
@@ -558,7 +581,11 @@ export async function changeOrder(db, user, id, data) {
     case 'fail':
       assertAction(onlyRider, ['assigned', 'picked_up', 'out', 'arrived'], user, order);
       order.status = 'failed';
-      note = textField(data.reason, 250, true);
+      if (data.failureType) {
+        ensure(['No answer','Wrong address','Customer refused','Damage','Other'].includes(data.failureType),'Choose a valid failure reason.');
+        state.deliveryFailure = { type:data.failureType, at };
+      }
+      note = (data.failureType ? data.failureType + ' · ' : '') + textField(data.reason, 250, true);
       break;
     case 'return_pending':
       assertAction(onlyRider, ['failed'], user, order);
@@ -611,8 +638,9 @@ export async function changeOrder(db, user, id, data) {
     default:
       ensure(false, 'Unknown order action.', 404);
   }
+  if (order.status==='ready' && previousStatus!=='ready') state.readyForPackingAt = at;
   const results = await updateOrder(db, order, user, action, data.requestId, note, at, extras,shift,data.staffId);
-  ensure(results[1].meta.changes === 1, 'Someone updated this order. Reopen it before continuing.', 409);
+  ensure(results[1].results[0]?.id===data.requestId, 'Someone updated this order. Reopen it before continuing.', 409);
   return detail(db, user, id);
 }
 

@@ -4,6 +4,15 @@ const app = document.querySelector('#app');
 const dialog = document.querySelector('#dialog');
 const notice = document.querySelector('#notice');
 const names = { admin: 'Admin/Owner', packing: 'Packing', production: 'Production', rider: 'Delivery Rider' };
+const eventLabels = {
+  create:'Order created', submit:'Submitted to Production', accept:'Accepted by Production', line_ready:'Preparation recorded',
+  pack:'Packing checked', verify:'Packing verified', ack_packing:'Packing handoff acknowledged',
+  assign:'Dispatch confirmed by Packing', reassign:'Rider reassigned', accept_pickup:'Rider acknowledged pickup',
+  out:'Delivery started', arrive:'Rider arrived', deliver:'Delivered', fail:'Delivery failed',
+  receipt:'Payment recorded', edit_payment:'Pending payment corrected', verify_payment:'Ledger entry verified',
+  handover:'Cash handover reported', cancel_booking:'Order cancelled', revise:'Cake specifications revised',
+  edit_booking:'Booking details revised', ack_revision:'Production revision acknowledged'
+};
 const statusNames = {
   draft: 'Draft', submitted: 'Awaiting Production', preparing: 'In Preparation', ready: 'Prepared',
   hold: 'On Hold', verified: 'Packing Verified', assigned: 'Awaiting Pickup', picked_up: 'Picked Up',
@@ -60,6 +69,12 @@ let user, context, demo, current = 'home', selectedBrand = '', selectedBranch = 
 let stock, filters = {}, refreshRunning = false, noticeTimer, sound = null;
 let tvPending = false, tvExpired = false, accessEpoch = 0, checkingAccess = false, checkAgain = false;
 let lastActivity = Date.now(), renderQueued = false, changedRows = [];
+let connectionStatus = navigator.onLine ? 'Live' : 'Offline';
+function showConnection(status) {
+  connectionStatus = status;
+  const indicator = document.querySelector('#connection-status');
+  if (indicator && indicator.textContent!==status) indicator.textContent = status;
+}
 const tvDraftStorage = 'accadio-tv-draft';
 const tvSignal = 'accadio-tv-change';
 const credentialFields = () => text('Username','username','required autocomplete="username" maxlength="80"') +
@@ -194,6 +209,7 @@ function render({ preserve = false, slide = false } = {}) {
       <div class="crumb"><span>Bakery operations</span>${icon('chevron')}<strong>${active[2]}</strong></div>
       <div class="mast-actions">${user.role==='admin' && current==='home' ? `<form id="home-search"><input aria-label="Search orders" id="home-query" type="search" placeholder="Search orders" required><button type="submit" aria-label="Find orders" class="icon-btn">${icon('search')}</button></form>
           ${button('Alerts ('+pending+')','nav:alerts','secondary','bell')}${button('Open TV Mode','nav:tv','primary','tv')}<details class="account-menu"><summary>${esc(initials(user.name))}</summary><div><strong>${esc(user.name)}</strong>${button('Sign out','signout','ghost')}</div></details>` : ''}${demo?.enabled ? '<span class="demo-badge">Test workspace</span>' : ''}
+        <span id="connection-status" class="row-secondary" role="status">${connectionStatus}</span>
         <button type="button" class="icon-btn" aria-label="Refresh" title="Refresh" data-click="refresh">${icon('refresh')}</button>
         ${canPack() && (current !== 'home' || user.role === 'admin') && context.scopes.length ? button('New order', 'new', 'primary', 'plus') : ''}</div>
     </header>
@@ -329,7 +345,7 @@ function orderTable(orders, options = {}) {
     <tbody>${orders.map(order => `<tr data-order-row="${esc(order.id)}"><td>${orderLink(order)}${invoiceLink(order)}<span class="row-secondary">${types[order.state.type]}</span></td>
     <td>${esc(prod ? order.state.lines.map(line => line.flavour + ' · ' + line.weight + ' × ' + line.quantity).join(', ') : order.state.customer ?? order.state.recipient)}
     <span class="row-secondary">${esc(prod ? order.branch_name : order.brand_name)}</span></td><td>${fmtTime(order.due_at)}${order.due_at.startsWith(context.today) ? '' : '<span class="row-secondary">' + esc(order.due_at.slice(0,10)) + '</span>'}</td>
-    <td>${status(order)}</td><td>${prod ? esc(order.state.lines.map(line => line.makerName || line.assigneeName).filter(Boolean).join(', ') || 'Unassigned') :
+    <td>${status(order)}${canPack() && order.status==='ready' && order.state.packingAcknowledged?.revision!==order.revision ? '<span class="row-secondary">Awaiting Packing acknowledgment</span>' : ''}</td><td>${prod ? esc(order.state.lines.map(line => line.makerName || line.assigneeName).filter(Boolean).join(', ') || 'Unassigned') :
       order.status === 'cancelled' ? '—' : `<span class="${order.money.due ? 'due-amount' : ''}">${money(order.money.due)}</span>${['delivered','completed'].includes(order.status) ? '<span class="row-secondary">' + (order.money.due ? 'Pending Payment' : 'Paid') + '</span>' : ''}`}</td></tr>`).join('')}</tbody></table></div>`;
 }
 function alertsList(alerts, controls) {
@@ -498,7 +514,7 @@ function lineActions(order, line) {
   }
   if (canMake && order.status === 'hold') actions.push(actionButton('Release for corrections','release_hold',line.id));
   if (canPack() && ['draft','submitted','preparing','ready','hold','verified'].includes(order.status))
-    occasional.push(actionButton('Revise inscription','revise',line.id));
+    occasional.push(actionButton('Revise cake specifications','revise',line.id));
   if (canPack() && !line.transfer?.sent && ['submitted','preparing','ready','verified','hold'].includes(order.status))
     actions.push(button('Ready stock', 'stock-allocate:' + esc(line.id)));
 
@@ -517,6 +533,7 @@ function orderActions(order) {
   if (canPack()) {
     if (status === 'draft') add('Submit to Production','submit','primary');
     if (status === 'ready') {
+      if (!state.needsAck && state.packingAcknowledged?.revision!==order.revision) add('Acknowledge Packing handoff','ack_packing');
       if (!state.check?.packerId) add('Record packing checks','pack','primary');
       else if (state.check.packerId !== user.id) add('Verify packing','verify','primary');
       if (state.check?.packerId && (state.check.packerId === user.id || user.role === 'admin'))
@@ -598,6 +615,8 @@ function showOrder(order) {
       ${rowBox('Due in IST',fmtStamp(order.due_at), order.branch_name)}
       ${!rider ? rowBox('Booked by',order.creator_name,order.booking_name) : ''}
       ${state.acceptedBy ? rowBox('Production accepted by',state.acceptedBy,state.acceptedAt ? fmtStamp(state.acceptedAt) : '') : ''}
+      ${state.readyForPackingAt ? rowBox('Ready in Packing',fmtStamp(state.readyForPackingAt)+' IST') : ''}
+      ${state.packingAcknowledged?.revision===order.revision ? rowBox('Packing acknowledged by',state.packingAcknowledged.by,fmtStamp(state.packingAcknowledged.at)+' IST') : ''}
       ${order.rider_name ? rowBox('Assigned rider',order.rider_name,state.dispatch?.pickedUpAt ? 'Custody accepted ' + fmtTime(state.dispatch.pickedUpAt) : '') : ''}
       ${state.address ? rowBox('Destination',state.address,state.landmark) : ''}
       ${state.instructions ? rowBox('Instructions',state.instructions) : ''}
@@ -617,9 +636,12 @@ function showOrder(order) {
     ${invoiceLink(order)}${documents(order)}
     ${order.evidence?.length ? `<section class="details-section"><h3>Private attachments</h3><div class="line-actions">
       ${order.evidence.map(item => `<a class="btn secondary" href="/api/orders/${esc(order.id)}/evidence/${esc(item.id)}" target="_blank" rel="noopener">${item.kind === 'delivery' ? 'Delivery proof' : 'Design photo'}</a>`).join('')}</div></section>` : ''}
-    ${order.events?.length ? `<details><summary>Activity history</summary><ul class="event-list">
-      ${order.events.map(event => `<li>${esc(event.note)}<br><small>${esc(event.actor_name)} · ${fmtStamp(event.at)} · v${event.revision}</small></li>`).join('')}
-      </ul></details>` : ''}`);
+    <details><summary>Order History</summary>${order.events?.length ? `<ul class="event-list">
+      ${order.events.map(event => `${event.action==='line_ready' && event.note.endsWith('All lines ready for Packing.') ?
+        '<li><strong>Ready to Pack · Automatic</strong><br><small>'+fmtStamp(event.at)+' IST</small></li>' : ''}
+        <li><strong>${esc(eventLabels[event.action] || event.action.replaceAll('_',' '))}</strong><br>${esc(event.note)}<br>
+        <small>${[esc(event.actor_name),names[event.actor_role],event.at && fmtStamp(event.at)+' IST','Revision '+event.revision].filter(Boolean).join(' · ')}</small></li>`).join('')}
+      </ul>` : empty('No history is available for your workspace.')}</details>`);
 }
 async function openOrder(id) {
   openDialog('Order', '<p>Loading order…</p>');
@@ -698,6 +720,7 @@ async function resumeBooking(id) {
 }
 const paymentOptions = [['cash','Cash'],['upi','UPI'],['bank','Bank'],['card','Card'],['prepaid','Prepaid']];
 const actions = {
+  ack_packing: ['Acknowledge Packing handoff','Confirm that Packing has seen this order.'],
   correct_preparation: ['Correct preparation details','Update the recorded batch or ingredient lots. The original details are kept in the timeline.'],
   reset_packing: ['Reset packing checks','Packing must record fresh checks before independent verification.'],
   edit_booking: ['Edit Order','Update the due time, contact details or instructions.'],
@@ -769,7 +792,9 @@ function actionForm(action, itemId) {
     ['edit_payment','cancel_booking','correct_preparation','reset_packing','hold','revise','reassign','fail','return_pending','return','release_hold'].includes(action))
     fields += area('Reason','reason','required maxlength="200"');
   if(action==='wastage') fields+=text('Quantity','quantity','type="number" min="1" max="500" required')+area('Reason','reason','required maxlength="200"');
-  if (action === 'revise') fields += text('New exact inscription','inscription','maxlength="250" value="' + esc(line?.inscription) + '"');
+  if (action === 'revise') fields += text('Cake message','inscription','maxlength="250" value="' + esc(line.inscription) + '"') +
+    text('Weight','weight','required maxlength="35" value="'+esc(line.weight)+'"') +
+    text('Design','design','maxlength="300" value="'+esc(line.design)+'"');
   if(action.startsWith('branch_'))fields+=text('Quantity','quantity','type="number" min="0" required');
   if(action==='branch_receive')fields+=text('Short quantity','short','type="number" min="0" value="0"')+area('Shortage reason','reason','maxlength="250"');
   if (action === 'line_ready') fields=check('Cake and batch passed the quality check','qc','required')+
@@ -778,7 +803,12 @@ function actionForm(action, itemId) {
   if (action === 'correct_preparation') fields += text('Batch reference','batch','maxlength="90" value="'+esc(line.batch)+'"')+
     '<label>Ingredient lots / actual use<textarea name="ingredients" maxlength="500">'+esc(line.ingredients)+'</textarea></label>';
   if (action === 'pack' || action === 'verify') fields += check('I checked the current revision, flavour, weight, quantity, inscription, design, accessories, packaging, batch and quality release','checked','required');
-  if (action === 'assign' || action === 'reassign') fields += text('Vehicle / day log','vehicle','required maxlength="100"') +
+  if (action === 'fail') fields += select('Failure category','failureType',
+    ['No answer','Wrong address','Customer refused','Damage','Other'].map(label=>[label,label]));
+  if (action === 'assign' || action === 'reassign') fields +=
+    rowBox('Delivery details',order.state.address,[fmtStamp(order.due_at),order.state.contact].filter(Boolean).join(' · ')) +
+    rowBox('Amount to collect',money(order.money.due),'Confirm the payment method with the customer.') +
+    text('Vehicle / day log','vehicle','required maxlength="100"') +
     check('Confirmed time, place, availability, outstanding balance, payment method and delivery charge','confirmed','required') +
     check('Checked clean delivery box, fuel and vehicle condition','checks','required');
   if (action === 'deliver' || action === 'counter') fields += text('Actual receiver','receiver','required maxlength="120"') +
@@ -815,14 +845,25 @@ async function runForm(form, perform) {
   const submit = form.querySelector('button[type="submit"],button:not([type])');
   if (submit.disabled) return;
   submit.disabled = true;
+  submit.setAttribute('aria-busy','true');
+  const label = submit.innerHTML;
+  const previousNotice = notice.textContent;
+  submit.textContent = 'Saving…';
   if (feedback) feedback.hidden = true;
-  try { await perform(); }
+  try {
+    await perform();
+    if (notice.textContent===previousNotice && user && !tv.isActive()) toast('Saved.');
+  }
   catch (error) {
     if (feedback) {
-      feedback.textContent = error.message;
+      feedback.textContent = 'Save failed. '+error.message;
       feedback.hidden = false;
-    } else toast(error.message);
-  } finally { submit.disabled = false; }
+    } else toast('Save failed. '+error.message);
+  } finally {
+    submit.disabled = false;
+    submit.removeAttribute('aria-busy');
+    submit.innerHTML = label;
+  }
 }
 async function submitOrder(form) {
   const data = Object.fromEntries(new FormData(form));
@@ -879,6 +920,7 @@ async function refresh(quiet = false) {
   refreshRunning = true;
   try {
     const next = await api('/api/workspace',{signal:AbortSignal.timeout(10000)});
+    showConnection('Live');
     document.querySelector('#sync-warning')?.remove();
     if(current==='invoices')void loadInvoices();
     if(current==='stock'&&!dialog.open)void loadStock();
@@ -938,6 +980,7 @@ async function refresh(quiet = false) {
   } catch (error) {
     if (error.status === 401 && !tv.isActive()) await signedOut();
     else if(error.status!==423 && error.name!=='AbortError'){
+      showConnection(navigator.onLine ? 'Reconnecting' : 'Offline');
       if(!document.querySelector('#sync-warning'))app.querySelector('.mast')?.insertAdjacentHTML('afterend','<p class="feedback" id="sync-warning" role="status">Updates paused. Showing the last confirmed records.</p>');
       if(!quiet)toast(error.message);
     }
@@ -1714,7 +1757,8 @@ window.addEventListener('storage', event => { if (event.key === tvSignal) void c
 dialog.addEventListener('close', () => {
   if (renderQueued && !tv.isActive() && !tvPending) { renderQueued = false; render({ preserve:true }); }
 });
-window.addEventListener('online',()=>{void refresh(true);});
+window.addEventListener('offline',()=>showConnection('Offline'));
+window.addEventListener('online',()=>{showConnection('Reconnecting');void refresh(true);});
 dialog.addEventListener('cancel',event=>{if(dialog.dataset.returnOrder){event.preventDefault();void openOrder(dialog.dataset.returnOrder);}});
 setInterval(()=>{
   const elapsed=app.querySelector('[data-elapsed]');

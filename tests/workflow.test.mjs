@@ -175,6 +175,16 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     verify(await request('/api/alerts/ack','packing',{alertId:readyAlerts[0].id}));
     assert.equal(verify(await request('/api/workspace','packing')).alerts.find(alert => alert.id === readyAlerts[0].id).acknowledged,true);
     order = await act('packing',order,'pack',{checked:true});
+    const seen={requestId:makeId()};
+    verify(await action('production',order,'ack_packing',seen),403);
+    assert.ok(order.state.readyForPackingAt);
+    const readyOrder=order;
+    order=await act('packing',order,'ack_packing',seen);
+    verify(await action('packing',readyOrder,'ack_packing',seen));
+    verify(await action('verify',order,'ack_packing'),409);
+    assert.equal(order.status,'ready');
+    assert.equal(order.rider_id,null);
+    assert.equal(order.events.find(event=>event.action==='ack_packing').actor_role,'packing');
     const correction = {lineId:order.state.lines[0].id,batch:'CORRECTED-BATCH',reason:'Corrected lot transcription'};
     verify(await action('maker',order,'correct_preparation',correction),409);
     verify(await action('verify',order,'reset_packing',{reason:'Incorrect check'}),403);
@@ -204,12 +214,15 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
       recipient:order.state.recipient,instructions:'Use the side entrance',reason:'Customer changed delivery time' };
     verify(await action('packing',order,'edit_booking',revision),403);
     order=await act('admin',order,'edit_booking',revision);
-    assert.equal(order.status,'ready');
+    assert.equal(order.status,'preparing');
+    assert.equal(order.state.needsAck,true);
     assert.equal(order.revision,3);
     assert.ok(order.state.lines.every(line=>line.ready));
     verify(await action('packing',order,'assign',{staffId:'rider-1'}),409);
     for(const role of ['production','packing'])
       assert.ok(verify(await request('/api/workspace',role)).alerts.some(alert=>alert.orderId===order.id && alert.message.startsWith('Order revised')));
+    order=await act('production',order,'ack_revision');
+    assert.equal(order.status,'ready');
     order=await act('packing',order,'pack',{checked:true});
     order=await act('verify',order,'verify',{checked:true});
     assert.deepEqual(verify(await request('/api/invoices/'+order.id,'admin')).document,issued);
