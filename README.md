@@ -14,7 +14,9 @@ npm test
 npm run dev:demo
 ```
 
-Open the localhost URL printed by Wrangler, choose a fictional account on the sign-in page and select **Sign in**. Use the app’s **Sign out** control when switching people. Each account has a separate server session and identity. The app seeds demo records on the first valid demo sign-in attempt. Wrangler persists local D1 and R2 in the isolated `.wrangler/development-demo` directory. `npm test` uses a separate fresh database and bucket.
+Open the localhost URL printed by Wrangler, choose an account under **Test workspace accounts**, and select **Sign in**. Use separate browser profiles to keep multiple roles signed in. The first sign-in provisions the practice accounts, branches and shift assets. The order list starts empty. Wrangler persists local D1 and R2 in the isolated `.wrangler/development-demo` directory. `npm test` uses a separate fresh database and bucket.
+
+Migration `0007_test_workspace_archive` records confirmed legacy test orders in `order_archive` and leaves their original records in place. Review `demo_archive_review` for IDs that could not be classified. To reverse an individual archive entry in the test database, remove its row from `order_archive` after checking its audit and stock history. Released stock must be reserved again through Ready Stock. Apply this migration to each environment before serving the updated Worker.
 
 ## Walk through the milestone
 
@@ -23,7 +25,7 @@ Open the localhost URL printed by Wrangler, choose a fictional account on the si
 3. **Meera · Packing** records the packing checks. **Leena Paul · Packing** independently verifies them. Open the customer invoice and internal packing slip from Documents. The internal slip includes a staff handover QR. Scanning opens the order after sign-in for authorised staff. The receiving rider still has to confirm custody.
 4. **Meera · Packing** confirms the dispatch details and assigns one of the three demo riders. **Arun Varghese, Nila Thomas or Ravi Menon · Delivery Rider** opens an assigned delivery, accepts pickup, starts the delivery, marks arrival and records receiver confirmation and an optional photo.
 5. **Meera · Packing** marks the delivered order Completed. View the separate payment status and balance. Report a receipt under Payments & settlement and use a different authorised account to verify it. A rider with verified cash can report a partial handover, which also requires independent verification.
-6. **Anu George · Owner** can review all scoped orders, receipts, cash handovers and the owner-only tracking setup. **Kiran Joseph · Admin** has the same workspace name with an ordinary administrative sign-in. `AC-1045` illustrates a completed order with ₹1,000 due. `AC-1044` illustrates ₹0 due and ₹150 cash held after a verified ₹250 handover. `AC-1046` starts awaiting Arun’s pickup.
+6. **Anu George · Owner** and **Kiran Joseph · Admin** can review scoped orders, receipts and cash handovers.
 
 English interface labels accept Unicode values, including Malayalam inscriptions. Dates and times use Asia/Kolkata. Amounts are stored in integer paise. Browser print views support A4 and a fixed-width thermal layout.
 

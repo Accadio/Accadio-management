@@ -16,10 +16,10 @@ export async function shifts(db, user) {
       JOIN shift_assets p ON p.id=s.phone_id JOIN shift_assets v ON v.id=s.vehicle_id JOIN staff u ON u.id=s.rider_id
       WHERE s.${scope} AND (?=0 OR s.rider_id=?) ORDER BY s.ended_at IS NULL DESC,s.started_at DESC LIMIT 100`,user.id,Number(own),user.id),
     query(db,`SELECT p.rider_id,o.branch_id,SUM(CASE p.kind WHEN 'handover' THEN -p.amount ELSE p.amount END) AS held
-      FROM payment_events p JOIN orders o ON o.id=p.order_id WHERE p.verified_at IS NOT NULL AND p.method='cash' AND p.rider_id IS NOT NULL
+      FROM payment_events p JOIN active_orders o ON o.id=p.order_id WHERE p.verified_at IS NOT NULL AND p.method='cash' AND p.rider_id IS NOT NULL
       AND EXISTS (SELECT 1 FROM staff_scopes x WHERE x.staff_id=? AND x.brand_id=o.brand_id AND x.branch_id=o.branch_id)
       AND (?=0 OR p.rider_id=?) GROUP BY p.rider_id,o.branch_id`,user.id,Number(own),user.id),
-    query(db,`SELECT rider_id,branch_id,count(*) AS outstanding FROM orders WHERE ${openDeliveries}
+    query(db,`SELECT rider_id,branch_id,count(*) AS outstanding FROM active_orders AS orders WHERE ${openDeliveries}
       AND EXISTS (SELECT 1 FROM staff_scopes x WHERE x.staff_id=? AND x.brand_id=orders.brand_id AND x.branch_id=orders.branch_id)
       AND (?=0 OR rider_id=?) GROUP BY rider_id,branch_id`,user.id,Number(own),user.id)
   ]);
@@ -64,7 +64,7 @@ export async function changeShift(db,user,data) {
     if (action==='end') {
       const note=textField(data.reason,400);
       mutation=query(db,`UPDATE rider_shifts SET ended_at=?,handover=?,version=version+1 WHERE id=? AND version=? AND ended_at IS NULL
-        AND (?<>'' OR NOT EXISTS (SELECT 1 FROM orders WHERE rider_id=? AND branch_id=? AND ${openDeliveries}))`,
+        AND (?<>'' OR NOT EXISTS (SELECT 1 FROM active_orders WHERE rider_id=? AND branch_id=? AND ${openDeliveries}))`,
       at,note,shiftId,current.version,note,user.id,branch);
       details={note,phone:current.phone_id,vehicle:current.vehicle_id};
     } else {

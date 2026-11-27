@@ -39,7 +39,7 @@ export async function invoiceReport(db,user,params) {
   const results=await query(db,`SELECT i.order_id,i.number,i.issued_at,i.document,o.number AS reference,
     coalesce(sum(CASE WHEN p.kind='refund' AND p.verified_at IS NOT NULL THEN -p.amount WHEN p.kind='receipt' AND p.verified_at IS NOT NULL THEN p.amount END),0) AS paid,
     coalesce(sum(CASE WHEN p.kind='receipt' AND p.verified_at IS NULL THEN p.amount END),0) AS pending
-    FROM issued_invoices i JOIN orders o ON o.id=i.order_id LEFT JOIN customer_ledger p ON p.order_id=o.id
+    FROM issued_invoices i JOIN active_orders o ON o.id=i.order_id LEFT JOIN customer_ledger p ON p.order_id=o.id
     WHERE EXISTS(SELECT 1 FROM staff_scopes x WHERE x.staff_id=? AND x.brand_id=o.brand_id AND x.branch_id=o.branch_id)
     AND EXISTS(SELECT 1 FROM staff_scopes x WHERE x.staff_id=? AND x.brand_id=o.brand_id AND x.branch_id=o.booking_branch)
     ${filter.length?'AND '+filter.join(' AND '):''} GROUP BY i.order_id ORDER BY i.issued_at DESC,i.number`,...args).all();

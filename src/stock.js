@@ -14,7 +14,7 @@ function authorize(user) {
 export async function listReadyStock(db, user) {
   authorize(user);
   const [lots, reservations] = await db.batch([
-    query(db, `SELECT lot.id,lot.brand_id,lot.branch_id,lot.flavour,lot.weight,lot.batch_reference,lot.quantity,lot.reserved,
+    query(db, `SELECT lot.id,lot.brand_id,lot.branch_id,lot.flavour,lot.weight,lot.batch_reference,lot.quantity,lot.reserved,lot.consumed,lot.quantity-lot.reserved-lot.consumed AS available,
       lot.released_at,lot.expires_on,maker.name AS maker,brands.name AS brand,branches.name AS branch,
       ${lotVersion} AS version,lot.prepared_by=? AND NOT EXISTS(SELECT 1 FROM cake_reservations WHERE lot_id=lot.id) AS editable
       FROM finished_cake_lots lot JOIN staff maker ON maker.id=lot.prepared_by
@@ -23,7 +23,7 @@ export async function listReadyStock(db, user) {
       ORDER BY lot.expires_on,lot.released_at,lot.id LIMIT 250`,user.id,user.id),
     query(db, `SELECT r.id,r.line_id,r.lot_id,r.quantity,r.order_id,o.number AS reference,r.revision,
       r.inscription,json_extract(line.value,'$.inscription') AS current_inscription
-      FROM cake_reservations r JOIN orders o ON o.id=r.order_id
+      FROM cake_reservations r JOIN active_orders o ON o.id=r.order_id
       LEFT JOIN json_each(o.state,'$.lines') line ON json_extract(line.value,'$.id')=r.line_id
       WHERE r.released_at IS NULL AND EXISTS (
         SELECT 1 FROM staff_scopes s WHERE s.staff_id=? AND s.brand_id=o.brand_id AND s.branch_id=o.branch_id
@@ -91,14 +91,14 @@ export async function availableForLine(db,user,id,lineId) {
   const active = await query(db, `SELECT r.id,r.quantity,l.flavour,l.weight,l.batch_reference
     FROM cake_reservations r JOIN finished_cake_lots l ON l.id=r.lot_id WHERE r.order_id=? AND r.line_id=? AND r.released_at IS NULL`,id,line.id).first();
   if (active || !reservable.has(order.status) || order.state.needsAck) return output({ active, lots:[] });
-  const lots = await query(db, `SELECT id,flavour,weight,batch_reference,expires_on,quantity-reserved AS available
+  const lots = await query(db, `SELECT id,flavour,weight,batch_reference,expires_on,quantity-reserved-consumed AS available
     FROM finished_cake_lots WHERE brand_id=? AND branch_id=? AND flavour_key=? AND weight_key=?
-    AND expires_on>=? AND quantity-reserved>=? ORDER BY expires_on,released_at,id LIMIT 1`,
+    AND expires_on>=? AND quantity-reserved-consumed>=? ORDER BY expires_on,released_at,id LIMIT 1`,
   order.brand_id,order.branch_id,key(line.flavour),key(line.weight),usableThrough(order),line.quantity).all();
   return output({ active, lots:lots.results });
 }
 export async function reserveCake(request, db, user, id) {
-  authorize(user);
+  ensure(['packing','admin'].includes(user.role),'Packing or Admin access is required to reserve cakes.',403);
   const data = await body(request);
   ensure(validId(data.requestId) && validId(data.lotId),'Invalid reservation ID.');
   ensure(data.confirmed === true,'Confirm the flavour, weight and quantity for this order line.');
@@ -111,18 +111,19 @@ export async function reserveCake(request, db, user, id) {
     return output({ id:data.requestId });
   }
   const line = orderLine(order,data.lineId);
+  ensure(!line.transfer?.sent,'This line has already begun dispatch.',409);
   ensure(reservable.has(order.status) && !order.state.needsAck && order.version === data.version,'Reopen the current order before reserving stock.',409);
   const quantity = integer(data.quantity ?? line.quantity,1,line.quantity,'reservation quantity');
   const at = new Date().toISOString();
   const [created] = await db.batch([
     query(db, `INSERT INTO cake_reservations (id,lot_id,order_id,line_id,quantity,revision,inscription,reserved_by,reserved_at)
-      SELECT ?,l.id,o.id,?,?,?,?,?,? FROM finished_cake_lots l JOIN orders o ON o.id=?
+      SELECT ?,l.id,o.id,?,?,?,?,?,? FROM finished_cake_lots l JOIN active_orders o ON o.id=?
       WHERE l.id=? AND o.version=? AND l.brand_id=o.brand_id AND l.branch_id=o.branch_id
-      AND l.flavour_key=? AND l.weight_key=? AND l.expires_on>=? AND l.quantity-l.reserved>=?
+      AND l.flavour_key=? AND l.weight_key=? AND l.expires_on>=? AND l.quantity-l.reserved-l.consumed>=?
       AND NOT EXISTS (SELECT 1 FROM cake_reservations r WHERE r.order_id=o.id AND r.line_id=? AND r.released_at IS NULL)
       AND NOT EXISTS (SELECT 1 FROM finished_cake_lots older
         WHERE older.brand_id=l.brand_id AND older.branch_id=l.branch_id AND older.flavour_key=l.flavour_key AND older.weight_key=l.weight_key
-        AND older.expires_on>=? AND older.quantity-older.reserved>=?
+        AND older.expires_on>=? AND older.quantity-older.reserved-older.consumed>=?
         AND (older.expires_on,older.released_at,older.id)<(l.expires_on,l.released_at,l.id))`,
     data.requestId,line.id,quantity,order.revision,line.inscription ?? '',user.id,at,id,data.lotId,order.version,key(line.flavour),key(line.weight),usableThrough(order),quantity,line.id,usableThrough(order),quantity),
     query(db,'UPDATE finished_cake_lots SET reserved=reserved+? WHERE id=? AND changes()=1',quantity,data.lotId),
@@ -135,7 +136,7 @@ export async function reserveCake(request, db, user, id) {
 }
 
 export async function releaseCake(request, db, user, id) {
-  authorize(user);
+  ensure(['packing','admin'].includes(user.role),'Packing or Admin access is required to release reservations.',403);
   const data = await body(request);
   ensure(validId(data.requestId) && validId(data.reservationId),'Invalid reservation ID.');
   const order = await findOrder(db,user,id);
@@ -149,11 +150,12 @@ export async function releaseCake(request, db, user, id) {
   }
   ensure((reservable.has(order.status) || order.status === 'hold') && !reservation.released_at && order.version === data.version,
     'Only a current reservation before dispatch can be released.',409);
+  ensure(!orderLine(order,reservation.line_id).transfer?.sent,'This line has already begun dispatch.',409);
   const reason = textField(data.reason,220,true);
   const at = new Date().toISOString();
   const [released] = await db.batch([
     query(db, `UPDATE cake_reservations SET released_by=?,released_at=? WHERE id=? AND released_at IS NULL
-      AND EXISTS (SELECT 1 FROM orders WHERE id=? AND version=?)`,user.id,at,reservation.id,id,order.version),
+      AND EXISTS (SELECT 1 FROM active_orders WHERE id=? AND version=?)`,user.id,at,reservation.id,id,order.version),
     query(db,'UPDATE finished_cake_lots SET reserved=reserved-? WHERE id=? AND changes()=1',reservation.quantity,reservation.lot_id),
     query(db,'UPDATE orders SET version=version+1,updated_at=? WHERE id=? AND changes()=1',at,id),
     query(db,'INSERT INTO audit_events SELECT ?,?,?,?,?,?,?,? WHERE changes()=1',

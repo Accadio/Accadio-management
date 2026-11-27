@@ -100,7 +100,7 @@ async function handle(request, env) {
     ensure(allowed,'This record includes another scope or environment.',403);
     if(data.kind==='staff'){
       ensure(['production','packing','rider'].includes(data.role),'Select a staff role.');
-      const result=await query(env.DB,"UPDATE staff SET name=?,role=? WHERE id=? AND role<>'admin' AND (role=? OR (NOT EXISTS(SELECT 1 FROM rider_shifts WHERE rider_id=? AND ended_at IS NULL) AND NOT EXISTS(SELECT 1 FROM orders WHERE rider_id=? AND status NOT IN ('completed','returned','delivered'))))",name,data.role,id,data.role,id,id).run();
+      const result=await query(env.DB,"UPDATE staff SET name=?,role=? WHERE id=? AND role<>'admin' AND (role=? OR (NOT EXISTS(SELECT 1 FROM rider_shifts WHERE rider_id=? AND ended_at IS NULL) AND NOT EXISTS(SELECT 1 FROM active_orders WHERE rider_id=? AND status NOT IN ('completed','returned','delivered'))))",name,data.role,id,data.role,id,id).run();
       ensure(result.meta.changes,'This staff account cannot be changed during an active assignment.',409);
     }else{
       await query(env.DB,'UPDATE '+(data.kind==='brand'?'brands':'branches')+' SET name=? WHERE id=?',name,id).run();
@@ -213,7 +213,7 @@ async function accessEvidence(request, env, user, id, evidenceId) {
   const key = id + '/' + newId;
   await env.BUCKET.put(key, bytes);
   try {
-    const result = await query(env.DB, 'INSERT INTO evidence SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM orders WHERE id=? AND version=?)',
+    const result = await query(env.DB, 'INSERT INTO evidence SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM active_orders WHERE id=? AND version=?)',
       newId, id, user.id, kind, mime, new Date().toISOString(), id, order.version).run();
     ensure(result.meta.changes === 1, 'Order changed. Reopen it before uploading.', 409);
   } catch (error) {

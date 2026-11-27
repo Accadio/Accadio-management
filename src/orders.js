@@ -9,7 +9,7 @@ const paymentMethods = ['cash', 'upi', 'bank', 'card', 'prepaid'];
 const terminal = new Set(['delivered', 'completed', 'returned', 'cancelled']);
 const selectOrders = `SELECT o.*, brands.name AS brand_name, branches.name AS branch_name, booking.name AS booking_name,
   creator.name AS creator_name, rider.name AS rider_name
-  FROM orders o JOIN brands ON o.brand_id=brands.id JOIN branches ON o.branch_id=branches.id
+  FROM active_orders o JOIN brands ON o.brand_id=brands.id JOIN branches ON o.branch_id=branches.id
   JOIN branches booking ON o.booking_branch=booking.id JOIN staff creator ON o.created_by=creator.id
   LEFT JOIN staff rider ON o.rider_id=rider.id`;
 const scoped = `(EXISTS (SELECT 1 FROM staff_scopes s WHERE s.staff_id=? AND s.brand_id=o.brand_id AND s.branch_id=o.branch_id)
@@ -63,7 +63,7 @@ export async function reportOrders(db,user,from,until){
   const args=[user.id,user.id,user.role,user.id,user.role,from,until];
   const where=scoped+" AND (?<>'rider' OR o.rider_id=?) AND (?<>'production' OR o.status<>'draft') AND json_extract(o.state,'$.cancellation') IS NULL AND substr(o.due_at,1,10) BETWEEN ? AND ?";
   const [orders,payments]=await db.batch([query(db,selectOrders+' WHERE '+where,...args),
-    query(db,"SELECT p.* FROM customer_ledger p JOIN orders o ON o.id=p.order_id WHERE "+where+" AND ?<>'production'",...args,user.role)]);
+    query(db,"SELECT p.* FROM customer_ledger p JOIN active_orders o ON o.id=p.order_id WHERE "+where+" AND ?<>'production'",...args,user.role)]);
   const byOrder=Object.groupBy(payments.results,p=>p.order_id);
   return orders.results.map(o=>presentOrder({...o,state:JSON.parse(o.state)},user,byOrder[o.id]||[]));
 }
@@ -81,11 +81,11 @@ export async function workspace(db, user) {
       JOIN staff_scopes s ON s.staff_id=staff.id JOIN staff_scopes mine ON mine.staff_id=? AND mine.brand_id=s.brand_id AND mine.branch_id=s.branch_id
       WHERE staff.active=1 AND staff.role IN ('production','rider') AND ?<>'rider' ORDER BY staff.name`, user.id, user.role),
     query(db, `SELECT p.*, EXISTS(SELECT 1 FROM audit_events a WHERE a.id=p.id AND (a.note='Advance reported. Verification pending.' OR a.action='allocate')) AS is_advance, reporter.role AS reporter_role, reporter.name AS reporter_name, verifier.name AS verifier_name FROM customer_ledger p
-      JOIN orders o ON p.order_id=o.id JOIN staff reporter ON reporter.id=p.reported_by
+      JOIN active_orders o ON p.order_id=o.id JOIN staff reporter ON reporter.id=p.reported_by
       LEFT JOIN staff verifier ON verifier.id=p.verified_by WHERE ` + scoped + " AND (?<>'rider' OR o.rider_id=?)",
     user.id, user.id, user.role, user.id),
     query(db, 'SELECT alert_id FROM alert_acknowledgements WHERE staff_id=?', user.id),
-    query(db,`SELECT n.* FROM order_notifications n JOIN orders o ON o.id=n.order_id WHERE `+scoped+`
+    query(db,`SELECT n.* FROM order_notifications n JOIN active_orders o ON o.id=n.order_id WHERE `+scoped+`
       AND n.audience=? AND n.recipient IN ('',?) AND (?<>'rider' OR (o.rider_id=? AND n.at>=json_extract(o.state,'$.dispatch.assignedAt')))
       ORDER BY n.at DESC`,user.id,user.id,user.role,user.id,user.role,user.id)
   ]);
@@ -143,7 +143,7 @@ export async function detail(db, user, id) {
       JOIN staff reporter ON reporter.id=p.reported_by LEFT JOIN staff verifier ON verifier.id=p.verified_by WHERE p.order_id=? ORDER BY reported_at`, id),
     query(db, 'SELECT id,actor_name,action,revision,note,at FROM audit_events WHERE order_id=? ORDER BY at DESC, rowid DESC', id),
     query(db, 'SELECT id,kind,mime,created_at FROM evidence WHERE order_id=? ORDER BY created_at', id),
-    query(db,'SELECT r.line_id,r.quantity,l.batch_reference,l.expires_on,l.quantity-l.reserved AS available FROM cake_reservations r JOIN finished_cake_lots l ON l.id=r.lot_id WHERE r.order_id=? AND r.released_at IS NULL AND ?<>\'rider\'',id,user.role)
+    query(db,'SELECT r.line_id,r.quantity,l.batch_reference,l.expires_on,l.quantity-l.reserved-l.consumed AS available FROM cake_reservations r JOIN finished_cake_lots l ON l.id=r.lot_id WHERE r.order_id=? AND r.released_at IS NULL AND ?<>\'rider\'',id,user.role)
   ]);
   return {...presentOrder(order, user, payments.results, events.results, evidence.results),reservations:reservations.results};
 }
@@ -197,7 +197,7 @@ export async function createOrder(db, user, data) {
   const booking = textField(data.bookingBranch, 30, true);
   ensure(await staffScope(db, user.id, brand, branch) && await staffScope(db, user.id, brand, booking), 'This branch or brand is outside your scope.', 403);
   if(state.type==='branch')ensure(branch!==booking,'Select different sending and receiving branches.');
-  const duplicate = await query(db, `SELECT number FROM orders WHERE brand_id=? AND booking_branch=?
+  const duplicate = await query(db, `SELECT number FROM active_orders WHERE brand_id=? AND booking_branch=?
     AND json_extract(state,'$.cancellation') IS NULL
     AND substr(due_at,1,10)=? AND lower(json_extract(state,'$.customer'))=lower(?) LIMIT 1`,
   brand, booking, dueAt.slice(0, 10), state.customer).first();

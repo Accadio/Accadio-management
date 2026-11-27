@@ -121,7 +121,7 @@ function showLogin() {
         <p class="feedback" aria-live="polite" hidden></p>
         <button class="btn primary" type="submit">Sign in</button>
       </form>
-      ${demo?.enabled ? `<div class="demo-accounts"><h3>Fictional demo accounts</h3><p>Choose a person to fill in their demo credentials.</p><div class="account-grid">
+      ${demo?.enabled ? `<div class="demo-accounts"><h3>Test workspace accounts</h3><p>Choose a person to fill in their demo credentials.</p><div class="account-grid">
       ${demo.accounts.map(account => `<button type="button" class="account" data-demo="${esc(account.username)}">${icon(roleIcon[account.role])}<span><strong>${esc(account.name)}</strong><small>${account.is_owner ? 'Owner' : account.role === 'admin' ? 'Admin' : names[account.role]}</small></span></button>`).join('')}
       </div></div>` : ''}
     </section></main></div>`;
@@ -193,7 +193,7 @@ function render({ preserve = false, slide = false } = {}) {
     <div><header class="mast"><button type="button" class="icon-btn menu-button" aria-label="Workspace menu" aria-expanded="${menuOpen}" data-click="menu">${icon('menu')}</button>
       <div class="crumb"><span>Bakery operations</span>${icon('chevron')}<strong>${active[2]}</strong></div>
       <div class="mast-actions">${user.role==='admin' && current==='home' ? `<form id="home-search"><input aria-label="Search orders" id="home-query" type="search" placeholder="Search orders" required><button type="submit" aria-label="Find orders" class="icon-btn">${icon('search')}</button></form>
-          ${button('Alerts ('+pending+')','nav:alerts','secondary','bell')}${button('Open TV Mode','nav:tv','primary','tv')}<details class="account-menu"><summary>${esc(initials(user.name))}</summary><div><strong>${esc(user.name)}</strong>${button('Sign out','signout','ghost')}</div></details>` : ''}${demo?.enabled ? '<span class="demo-badge">Demo</span>' : ''}
+          ${button('Alerts ('+pending+')','nav:alerts','secondary','bell')}${button('Open TV Mode','nav:tv','primary','tv')}<details class="account-menu"><summary>${esc(initials(user.name))}</summary><div><strong>${esc(user.name)}</strong>${button('Sign out','signout','ghost')}</div></details>` : ''}${demo?.enabled ? '<span class="demo-badge">Test workspace</span>' : ''}
         <button type="button" class="icon-btn" aria-label="Refresh" title="Refresh" data-click="refresh">${icon('refresh')}</button>
         ${canPack() && (current !== 'home' || user.role === 'admin') && context.scopes.length ? button('New order', 'new', 'primary', 'plus') : ''}</div>
     </header>
@@ -499,7 +499,7 @@ function lineActions(order, line) {
   if (canMake && order.status === 'hold') actions.push(actionButton('Release for corrections','release_hold',line.id));
   if (canPack() && ['draft','submitted','preparing','ready','hold','verified'].includes(order.status))
     occasional.push(actionButton('Revise inscription','revise',line.id));
-  if (user.role !== 'rider' && ['submitted','preparing','ready','verified','hold'].includes(order.status))
+  if (canPack() && !line.transfer?.sent && ['submitted','preparing','ready','verified','hold'].includes(order.status))
     actions.push(button('Ready stock', 'stock-allocate:' + esc(line.id)));
 
   if (user.role==='production' && ['hold','preparing'].includes(order.status)) occasional.push(actionButton('Record wastage','wastage',line.id));
@@ -1239,16 +1239,16 @@ function lotChoices(lot) {
     if (!['submitted','preparing','ready','verified'].includes(o.status) || o.state.needsAck ||
         o.brand_id !== lot.brand_id || o.branch_id !== lot.branch_id) continue;
     const through = [context.today,o.due_at.slice(0,10)].sort()[1];
-    if (lot.expires_on < through || lot.quantity <= lot.reserved) continue;
+    if (lot.expires_on < through || lot.available<=0) continue;
     for (const line of o.state.lines) {
-      if (key(line.flavour)!==key(lot.flavour) || key(line.weight)!==key(lot.weight) ||
+      if (line.transfer?.sent || key(line.flavour)!==key(lot.flavour) || key(line.weight)!==key(lot.weight) ||
           stock.reservations.some(r=>r.order_id===o.id && r.line_id===line.id)) continue;
       // Keep the existing first-expiring-batch policy for the selected quantity.
       const earlier = stock.lots.slice(0,stock.lots.indexOf(lot)).filter(l =>
         l.brand_id===lot.brand_id && l.branch_id===lot.branch_id && l.expires_on>=through &&
         key(l.flavour)===key(line.flavour) && key(l.weight)===key(line.weight));
-      const min=1+Math.max(0,...earlier.map(l=>l.quantity-l.reserved));
-      const max=Math.min(line.quantity,lot.quantity-lot.reserved);
+      const min=1+Math.max(0,...earlier.map(l=>l.available));
+      const max=Math.min(line.quantity,lot.available);
       if(min<=max) choices.push({o,line,min,max});
     }
   }
@@ -1258,12 +1258,14 @@ function reserveLot(id) {
   const lot=stock.lots.find(l=>l.id===id), choices=lotChoices(lot);
   if(!choices.length) return toast('No eligible lines for this batch.');
   openDialog('Reserve for Order','<form id="reserve-row" class="form">'+
-    rowBox(esc(lot.batch_reference),lot.flavour+' · '+lot.weight,'Expiry '+lot.expires_on+' · Available '+(lot.quantity-lot.reserved))+
+    rowBox(esc(lot.batch_reference),lot.flavour+' · '+lot.weight,'Expiry '+lot.expires_on+' · Available '+(lot.available))+
     select('Order line','choice',choices.map(({o,line},i)=>[String(i),o.number+' · '+line.flavour+' × '+line.quantity]))+
     text('Quantity','quantity','type="number" required')+
-    '<p class="feedback" hidden></p><button class="btn primary">Confirm reservation</button></form>');
+    '<p id="reservation-remaining" aria-live="polite"></p><p class="feedback" hidden></p><button class="btn primary">Confirm reservation</button></form>');
   const f=dialog.querySelector('form'), qty=f.elements.quantity, requestId=crypto.randomUUID();
-  function selectLine(){const {min,max}=choices[f.elements.choice.value];qty.min=min;qty.max=max;qty.value=max;}
+  function showRemaining(){f.querySelector('#reservation-remaining').textContent = (lot.available-Number(qty.value))+' cakes available after reservation.';}
+  function selectLine(){const {min,max}=choices[f.elements.choice.value];qty.min=min;qty.max=max;qty.value=max;showRemaining();}
+  qty.addEventListener('input',showRemaining);
   selectLine(); f.elements.choice.onchange=selectLine;
   f.onsubmit=e=>{e.preventDefault();e.stopPropagation();runForm(f,async()=>{
     const {o,line}=choices[f.elements.choice.value];
@@ -1284,7 +1286,7 @@ function stockView() {
         return `<tr><td><strong>${esc(lot.batch_reference)}</strong><span class="row-secondary">${esc(lot.flavour)} · ${esc(lot.weight)} · ${esc(lot.maker)}</span></td>
           <td>${esc(lot.brand)}<span class="row-secondary">${esc(lot.branch)}</span></td>
           <td>${esc(lot.expires_on)}${expired ? '<span class="row-secondary">Expired</span>' : ''}</td>
-          <td><strong>${expired ? 0 : lot.quantity-lot.reserved}</strong><span class="row-secondary">${lot.quantity} released</span>${canPack() && lotChoices(lot).length ? button('Reserve for Order','reserve-lot:'+lot.id,'primary') : ''}
+          <td><strong>${expired ? 0 : lot.available}</strong><span class="row-secondary">${lot.quantity} released</span>${canPack() && lotChoices(lot).length ? button('Reserve for Order','reserve-lot:'+lot.id,'primary') : ''}
           ${user.role==='production' && lot.editable ? button('Edit batch','stock-edit:'+esc(lot.id)) : ''}</td>
           <td>${lot.reserved ? '<span class="status stock-reserved">Ordered/Reserved · ' + lot.reserved + '</span>' : '—'}${reservations.map(item =>
             `<div class="stock-allocation"><button class="order-link" type="button" data-order="${esc(item.order_id)}">${esc(item.reference)}</button><span class="row-secondary">${item.quantity} × ${esc((item.current_inscription ?? item.inscription) || 'No inscription')}</span></div>`).join('')}</td></tr>`;

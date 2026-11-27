@@ -3,6 +3,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { demoPassword } from '../src/demo.js';
+import { seedLegacyDemoFixtures } from '../test-support/legacy-demo-fixtures.js';
 import { addBusinessDays, businessDate } from '../src/shared.js';
 
 test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
@@ -63,6 +64,27 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     return act('maker', order, 'line_ready', { lineId: line.id, batch: 'TEST-BATCH', ingredients: 'Flour 400 g lot TEST-01', qc: true });
   }
   let order, printInvoice, printPacking;
+  await signIn('owner');
+  assert.deepEqual(verify(await request('/api/workspace','owner')).orders,[]);
+  await seedLegacyDemoFixtures(db);
+  await t.test('Legacy test orders archive without reseeding or releasing stock twice', async () => {
+    const cleanup = (await readFile('drizzle/0007_test_workspace_archive.sql','utf8'))
+      .split(/^--> statement-breakpoint$/gm).find(sql=>sql.trim().startsWith('INSERT OR IGNORE INTO order_archive'));
+    await db.batch([
+      db.prepare("INSERT INTO finished_cake_lots(id,brand_id,branch_id,flavour,weight,flavour_key,weight_key,batch_reference,quantity,reserved,prepared_by,released_at,expires_on) VALUES('legacy-stock','caramello','central','Red Velvet','1 kg','red velvet','1 kg','ARCHIVE-TEST',5,2,'maker','2000-01-01','2000-01-02')"),
+      db.prepare("INSERT INTO cake_reservations(id,lot_id,order_id,line_id,quantity,revision,inscription,reserved_by,reserved_at) VALUES('legacy-reservation','legacy-stock','demo-1047','line-1047',2,1,'','packer','2000-01-01')"),
+      db.prepare(cleanup)
+    ]);
+    assert.equal((await db.prepare('SELECT count(*) n FROM order_archive').first()).n,8);
+    verify(await request('/api/orders/demo-1047','owner'),404);
+    assert.deepEqual(verify(await request('/api/workspace','owner')).orders,[]);
+    await db.prepare(cleanup).run();
+    assert.equal((await db.prepare("SELECT reserved FROM finished_cake_lots WHERE id='legacy-stock'").first()).reserved,0);
+    await signIn('owner');
+    assert.deepEqual(verify(await request('/api/workspace','owner')).orders,[]);
+    // Restore fixtures only inside this throwaway test database for the remaining workflow tests.
+    await db.prepare('DELETE FROM order_archive').run();
+  });
   await t.test('A and F: individual identities, scoped workspace data and fleet route checks', async () => {
     const users = {};
     for (const login of ['owner','admin','packing','verify','production','maker','rider1','rider2','rider3']) users[login] = await signIn(login);
@@ -210,6 +232,12 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     assert.ok(!printInvoice.includes('TEST-BATCH') && !printInvoice.includes('Happy birthday!') && !printInvoice.includes('Staff handover QR code'));
     assert.ok(printPacking.includes('Staff handover QR code'));
     verify(await request('/api/orders/'+order.id,'rider2'),404);
+    const lot=verify(await request('/api/ready-stock','maker',{requestId:makeId(),brandId:order.brand_id,branchId:order.branch_id,
+      flavour:order.state.lines[0].flavour,weight:order.state.lines[0].weight,batch:'HANDOFF-TEST',quantity:5,
+      expiry:addBusinessDays(businessDate(),3),qc:true}),201);
+    verify(await request('/api/orders/'+order.id+'/ready-stock','packing',{requestId:makeId(),lotId:lot.id,
+      lineId:order.state.lines[0].id,quantity:1,confirmed:true,version:order.version}),201);
+    order=await read('packing',order.id);
     const dispatch={staffId:'rider-2',confirmed:true,checks:true,vehicle:'Fictional inspection',requestId:makeId()};
     const verifiedOrder=order;
     order=await act('packing',verifiedOrder,'assign',dispatch);
@@ -233,6 +261,8 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     verify(await request('/api/shifts','rider1',{action:'start',branchId:'central',phoneId:'demo-phone-1',vehicleId:'demo-vehicle-1',requestId:makeId()}));
     const pickup = await act('rider1',order,'accept_pickup',{requestId});
     verify(await action('rider1',order,'accept_pickup',{requestId}));
+    const consumed=verify(await request('/api/ready-stock','packing')).lots.find(row=>row.id===lot.id);
+    assert.deepEqual([consumed.available,consumed.reserved,consumed.consumed],[4,0,1]);
     assert.equal((await read('packing',order.id)).events.filter(event => event.action === 'accept_pickup').length,1);
     const departure={requestId:makeId()};
     order = await act('rider1',pickup,'out',departure);
@@ -332,13 +362,14 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     const candidates = verify(await request(path(orders[0])+'?line='+orders[0].state.lines[0].id,'packing'));
     assert.equal(candidates.lots[0].id,lot.id);
     const attempts = orders.map(candidate => data(candidate));
+    verify(await request(path(orders[1]),'production',attempts[1]),403);
     const race = await Promise.all([
       request(path(orders[0]),'packing',attempts[0]),
-      request(path(orders[1]),'production',attempts[1])
+      request(path(orders[1]),'verify',attempts[1])
     ]);
     assert.deepEqual(race.map(result => result.status).sort(),[201,409]);
     const winner = race.findIndex(result => result.status === 201);
-    const account = winner === 0 ? 'packing' : 'production';
+    const account = winner === 0 ? 'packing' : 'verify';
     assert.equal(verify(await request(path(orders[winner]),account,attempts[winner])).id,attempts[winner].requestId);
     const ledger = verify(await request('/api/ready-stock','packing'));
     assert.equal(ledger.lots.find(row => row.id === lot.id).reserved,1);
