@@ -16,8 +16,9 @@ const glyphs = {
   cake: '<path d="M3 17h18v4H3zM5 17v-5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v5M9 10V7m6 3V7m-6-3h.01m6 0h.01M5 14c2 2 4 2 7 0 3 2 5 2 7 0"/>',
   home: '<path d="m3 10 9-7 9 7v10H3zM9 20v-6h6v6"/>',
   box: '<path d="m3 7 9-4 9 4v10l-9 4-9-4zM3 7l9 4 9-4m-9 4v10M7.5 5 17 9"/>',
-  board: '<rect x="5" y="5" width="14" height="16" rx="2"/><path d="M9 3h6v4H9zm0 9h6m-6 4h6"/>',
-  truck: '<path d="M2 6h12v11H2zm12 5h4l4 3v3h-8"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="18" r="2"/>',
+  board: '<rect x="5" y="4" width="14" height="16" rx="3"/><path d="M9 9h6m-6 4h4"/>',
+  dispatch: '<path d="M3 6h10M3 11h7m-7 5h5m4-3 3 3 6-7"/>',
+  truck: '<path d="M4.5 17H3V6h11v11H9m5-8h4l3 4v4h-1.5M14 17h1.5"/><circle cx="6.8" cy="17.3" r="2.1"/><circle cx="17.6" cy="17.3" r="2.1"/>',
   money: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01m12 0h.01"/>',
   chart: '<path d="M4 3v17h17M9 16v-4m4 4V8m4 8V5"/>',
   bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 0 0 4 0"/>',
@@ -48,7 +49,7 @@ const payStatus = order => '<span class="status status-' + (order.money.due ? 'd
 const initials = str => str.split(' ').slice(0, 2).map(part => part[0]).join('');
 const menu = {
   admin: [['home','home','Overview'],['orders','board','Orders'],['stock','box','Ready Stock'],['delivery','truck','Delivery'],['shift','clock','Rider shifts'],['invoices','board','Invoice report'],['cash','money','Receivables & Cash'],['reports','chart','Reports & Analytics'],['alerts','bell','Alerts'],['tv','tv','TV Mode'],['settings','gear','Business Settings']],
-  packing: [['home','home','Packing Home'],['orders','board','Order Queue'],['dispatch','truck','Dispatch'],['branch','box','Branch Orders'],['stock','box','Ready Stock'],['invoices','board','Invoice report'],['reports','chart','Packing Reports'],['alerts','bell','Alerts']],
+  packing: [['home','home','Packing Home'],['orders','board','Order Queue'],['dispatch','dispatch','Dispatch'],['branch','box','Branch Orders'],['stock','box','Ready Stock'],['invoices','board','Invoice report'],['reports','chart','Packing Reports'],['alerts','bell','Alerts']],
   production: [['home','home','Production Home'],['orders','calendar','Production Sheet'],['branch','box','Branch Orders'],['stock','box','Ready Stock'],['reports','chart','Production Reports'],['alerts','bell','Alerts']],
   rider: [['home','home','Rider Home'],['delivery','truck','My Deliveries'],['shift','clock','My Shift'],['cash','money','Cash Settlements'],['reports','chart','Reports & Analytics'],['alerts','bell','Alerts']]
 };
@@ -81,7 +82,7 @@ const orderLink = order => `<button class="order-link" type="button" data-order=
 const text = (label, name, attrs = '') => `<label>${label}<input name="${name}" ${attrs}></label>`;
 const area = (label, name, attrs = '') => `<label class="wide">${label}<textarea name="${name}" ${attrs}></textarea></label>`;
 const check = (label, name, attrs = '') => `<label class="check wide"><input type="checkbox" name="${name}" ${attrs}>${label}</label>`;
-const select = (label, name, options, chosen = '') => `<label>${label}<select aria-label="${esc(label)}" name="${name}">${options.map(([value, title]) => `<option value="${esc(value)}"${value === chosen ? ' selected' : ''}>${esc(title)}</option>`).join('')}</select></label>`;
+const select = (label, name, options, chosen = '', required = false) => `<label>${label}<select aria-label="${esc(label)}" name="${name}"${required ? ' required' : ''}>${options.map(([value, title]) => `<option value="${esc(value)}"${value === chosen ? ' selected' : ''}>${esc(title)}</option>`).join('')}</select></label>`;
 const empty = message => `<p class="empty">${message}</p>`;
 const listPart = (heading, rows, options = {}) => `<section class="panel"><div class="panel-head"><div><h2>${heading}</h2>${options.sub ? '<p>' + options.sub + '</p>' : ''}</div>${options.extra ?? ''}</div>${options.filters ?? ''}${orderTable(rows, options)}</section>`;
 const alertNav = () => button('View alerts', 'nav:alerts', 'ghost');
@@ -234,7 +235,8 @@ function home() {
   const today = orders.filter(order => order.due_at.startsWith(context.today) && order.status !== 'draft');
   const active = today.filter(order => !['completed','delivered','returned'].includes(order.status));
   const preparing = active.filter(order => order.status === 'preparing');
-  const ready = active.filter(order => order.status === 'ready');
+  const byDue = (a,b) => a.due_at.localeCompare(b.due_at);
+  const ready = orders.filter(order => order.status === 'ready').sort(byDue);
   const assigned = active.filter(order => ['assigned','picked_up','out','arrived'].includes(order.status));
   const due = orders.filter(order => ['completed','delivered'].includes(order.status) && order.money?.due);
   const studio = `<section class="panel fin-mini"><h2>Customer receivables</h2><strong>${money(explicitTotals(due))}</strong><span>${due.length} delivered order${due.length === 1 ? '' : 's'} with a balance due</span></section>`;
@@ -252,13 +254,18 @@ function home() {
 
   }
   if (user.role === 'packing') {
+    const handovers = orders.filter(order => ['verified','assigned'].includes(order.status)).sort(byDue);
+    const awaitingRider = handovers.filter(order => order.status === 'verified' && order.state.type === 'delivery');
+    const dispatchPanel = '<section class="panel"><div class="panel-head"><h2>Awaiting rider dispatch</h2>'+icon('dispatch')+'</div><div class="panel-body">'+
+      (awaitingRider.map(order => `<div class="dispatch-row"><div>${orderLink(order)}<small class="row-secondary">${esc(order.branch_name)} · ${esc(fmtStamp(order.due_at))}</small></div>
+        ${button('Assign rider','dispatch-order:'+esc(order.id),'secondary','truck')}</div>`).join('') || empty('All verified deliveries have a rider.'))+'</div></section>';
     const readyPanel = listPart('Ready to Pack', ready, { empty: 'No cake orders are ready to pack.' });
     return hero('Packing', 'Packing desk', 'Book orders, check prepared cakes and coordinate dispatch.', button('New order','new','light','plus')) +
       `<div class="metrics">${count('board','Today’s orders',today,'All due orders','nav:orders')}
-      ${count('cake','Ready to Pack',ready,'Prepared by Production','filter:ready')}
+      ${count('cake','Ready to Pack',ready,'Prepared by Production','filter:ready:all')}
       ${count('truck','In delivery',assigned,'With an assigned rider','nav:dispatch')}
       ${count('check','Completed',today.filter(order => order.status === 'completed'),'Operationally closed','filter:completed')}</div>
-      <div class="dashboard-grid"><div class="stack">${readyPanel}${listPart('Upcoming handovers', active.filter(order => ['verified','assigned'].includes(order.status)).sort((a,b) => a.due_at.localeCompare(b.due_at)), { extra: button('Open queue','nav:orders','ghost') })}</div><div class="stack">${alertPanel}${studio}</div></div>`;
+      <div class="dashboard-grid"><div class="stack">${readyPanel}${listPart('Upcoming handovers', handovers.filter(order => order.status === 'assigned' || order.state.type !== 'delivery'), { extra: button('Open queue','nav:orders','ghost') })}</div><div class="stack">${dispatchPanel}${alertPanel}${studio}</div></div>`;
   }
   const weekday = new Intl.DateTimeFormat('en-IN', {weekday: 'short', timeZone: 'Asia/Kolkata'});
   const days = Array.from({length: 7}, (_, index) => {
@@ -711,11 +718,18 @@ function actionForm(action, itemId) {
   let fields = '';
   if (action === 'assign_maker' || action === 'assign' || action === 'reassign') {
     const role = action === 'assign_maker' ? 'production' : 'rider';
-    const options = getStaff(order,role).map(item => {
+    const options = getStaff(order,role).filter(item => action !== 'reassign' || item.id !== order.rider_id).map(item => {
       const duty=(context.shifts?.available||context.shifts?.records||[]).some(r=>r.rider_id===item.id && r.branch_id===order.branch_id && !r.ended_at);
       return [item.id,item.name+(role==='rider'?(duty?' · On shift':' · Off shift'):'')];
     });
-    fields += select(role === 'production' ? 'Production employee' : 'Delivery rider','staffId',options,line?.assigneeId);
+    if (role === 'rider') {
+      if (!options.length) {
+        openDialog(label, empty('No eligible rider is available for this brand and branch.') + button('Back to order','back-order','ghost'));
+        return;
+      }
+      options.unshift(['','Choose a rider']);
+    }
+    fields += select(role === 'production' ? 'Production employee' : 'Delivery rider','staffId',options,line?.assigneeId,true);
   }
   if ((action === 'assign_maker' && line?.assigneeId) ||
     ['hold','revise','reassign','fail','return_pending','return','release_hold'].includes(action))
@@ -812,13 +826,15 @@ async function submitAction(form) {
   const order = await api('/api/orders/' + detailOrder.id + '/actions',{data:{ ...data, action, lineId:item, paymentId:item, requestId:request, version:Number(version) }});
   showOrder(order);
   await refresh();
-  toast('Order updated.');
+  if (action === 'assign' || action === 'reassign') toast('Sent to '+order.rider_name+' · My Deliveries');
+  else if (action === 'verify' && order.state.type === 'delivery') toast('Packing verified. Assign a rider to dispatch.');
+  else toast('Order updated.');
 }
 async function refresh(quiet = false) {
   if (refreshRunning || !user || tvPending || tv.isActive()) return;
   refreshRunning = true;
   try {
-    const next = await api('/api/workspace');
+    const next = await api('/api/workspace',{signal:AbortSignal.timeout(10000)});
     document.querySelector('#sync-warning')?.remove();
     if(current==='invoices')void loadInvoices();
     if(current==='stock'&&!dialog.open)void loadStock();
@@ -847,6 +863,15 @@ async function refresh(quiet = false) {
     if(quiet && dialog.open) {
       renderQueued=true;
       const invoicePanel=dialog.querySelector('[data-invoice]');
+      if (user.role === 'rider' && detailOrder && dialog.querySelector('#action-form,.detail-top,[data-invoice]') &&
+          !next.orders.some(order => order.id === (invoicePanel?.dataset.invoice || detailOrder.id))) {
+        detailOrder = null;
+        delete dialog.dataset.returnOrder;
+        dialog.close();
+        dialog.replaceChildren();
+        toast('This delivery is no longer assigned to you.');
+        return;
+      }
       const displayed=invoicePanel || dialog.querySelector('.detail-top');
       const shown=invoicePanel?.dataset.invoice || (displayed && detailOrder?.id);
       if (shown && next.orders.find(o=>o.id===shown)?.version!==previousVersions.get(shown)) {
@@ -920,8 +945,14 @@ document.addEventListener('click', async event => {
     switch (action) {
       case 'reserve-lot': reserveLot(params[0]); break;
       case 'nav': nav(params[0]); break;
-      case 'filter': nav('orders'); filters = { state: params[0], day: context.today }; render(); break;
+      case 'filter': nav('orders'); filters = { state: params[0], day: params[1] === 'all' ? '' : context.today }; render(); break;
       case 'clear-filters': filters = {}; render(); if(current==='invoices')void loadInvoices();break;
+      case 'dispatch-order': {
+        const order = await api('/api/orders/'+encodeURIComponent(params[0]));
+        showOrder(order);
+        if (canPack() && order.status === 'verified' && order.state.type === 'delivery') actionForm('assign','');
+        break;
+      }
       case 'order': await openOrder(params[0]); break;
       case 'save-draft': await saveBookingDraft(); break;
       case 'resume-booking': await resumeBooking(params[0]);break;

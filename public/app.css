@@ -573,7 +573,7 @@ tbody, input,select,textarea{background:white}
         rgb(255 255 244 / 42%) 51%, rgb(191 225 204 / 17%) 57%, transparent 69%);
       opacity: 0;
     }
-    &:hover::after { animation: surface-glaze 3.8s cubic-bezier(.36,.12,.4,.94) both; }
+    &:hover::after { animation: surface-glaze 1.65s cubic-bezier(.36,.12,.4,.94) both; }
   }
   @keyframes surface-glaze {
     0% { opacity: 0; transform: translate3d(-90%,0,0); }
@@ -705,3 +705,6 @@ tbody, input,select,textarea{background:white}
     to { opacity: 1; transform: none; }
   }
 }
+
+.dispatch-row { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; padding:10px 0; }
+.dispatch-row + .dispatch-row { border-top:1px solid var(--line); }
