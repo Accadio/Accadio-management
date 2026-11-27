@@ -177,6 +177,20 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     order = await act('packing',order,'pack',{checked:true});
     order = await act('verify',order,'verify',{checked:true});
     assert.equal(order.state.check.revision,2);
+    const issued = verify(await request('/api/invoices/'+order.id,'admin')).document;
+    const revision = { dueDate:order.due_at.slice(0,10),dueTime:'18:00',address:order.state.address,
+      recipient:order.state.recipient,instructions:'Use the side entrance',reason:'Customer changed delivery time' };
+    verify(await action('packing',order,'edit_booking',revision),403);
+    order=await act('admin',order,'edit_booking',revision);
+    assert.equal(order.status,'ready');
+    assert.equal(order.revision,3);
+    assert.ok(order.state.lines.every(line=>line.ready));
+    verify(await action('packing',order,'assign',{staffId:'rider-1'}),409);
+    for(const role of ['production','packing'])
+      assert.ok(verify(await request('/api/workspace',role)).alerts.some(alert=>alert.orderId===order.id && alert.message.startsWith('Order revised')));
+    order=await act('packing',order,'pack',{checked:true});
+    order=await act('verify',order,'verify',{checked:true});
+    assert.deepEqual(verify(await request('/api/invoices/'+order.id,'admin')).document,issued);
   });
   await t.test('D: separate print documents, assignment security, custody retry and delivery evidence', async () => {
     printInvoice = verify(await request('/print/' + order.id + '/invoice','packing'));
@@ -250,12 +264,22 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     assert.equal(a.money.pending,40000);
     verify(await action('packing',a,'verify_payment',{paymentId:a.payments[0].id}),403);
     assert.equal((await act('verify',a,'verify_payment',{paymentId:a.payments[0].id})).money.due,60000);
-    order = await act('rider1',order,'receipt',{method:'upi',amount:60000,reference:'FICTIONAL-UPI'});
+    order = await act('rider1',order,'receipt',{method:'cash',amount:50000});
+    const correction={paymentId:order.payments[0].id,method:'upi',amount:60000,reference:'FICTIONAL-UPI',reason:'Corrected payment method and amount',requestId:makeId()};
+    verify(await action('packing',order,'edit_payment',correction),403);
+    verify(await action('rider2',order,'edit_payment',correction),404);
+    const beforeCorrection=order;
+    order=await act('rider1',order,'edit_payment',correction);
+    verify(await action('rider1',beforeCorrection,'edit_payment',correction));
+    assert.equal(order.payments.length,1);
+    assert.equal(order.payments[0].id,correction.paymentId);
+    assert.equal(order.payments[0].rider_id,null);
     assert.equal(order.money.due,100000);
     assert.equal(order.money.cashHeld,0);
     order = await act('rider1',order,'receipt',{method:'cash',amount:40000});
     assert.equal(order.money.pending,100000);
     for (const payment of order.payments) order = await act('admin',order,'verify_payment',{paymentId:payment.id});
+    verify(await action('rider1',order,'edit_payment',{...correction,requestId:makeId()}),409);
     assert.equal(order.money.due,0);
     assert.equal(order.money.cashHeld,40000);
     const invoice=verify(await request('/api/invoices/'+order.id,'admin'));
@@ -332,7 +356,14 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     assert.equal(released.reservations.some(row => row.lot_id === lot.id),false);
   });
   await t.test('Two of five cakes can be reserved and a repeated release restores exactly five',async()=>{
-    const flavour='Five cake test', lot=verify(await request('/api/ready-stock','maker',{requestId:makeId(),brandId:'caramello',branchId:'central',flavour,weight:'1 kg',batch:'FIVE',quantity:5,expiry:addBusinessDays(businessDate(),3),qc:true}),201);
+    const flavour='Five cake test';
+    const batch={requestId:makeId(),brandId:'caramello',branchId:'central',flavour,weight:'1 kg',batch:'FIVE',quantity:4,expiry:addBusinessDays(businessDate(),3),qc:true};
+    const lot=verify(await request('/api/ready-stock','maker',batch),201);
+    const batchVersion=async()=>verify(await request('/api/ready-stock','maker')).lots.find(row=>row.id===lot.id).version;
+    const edit={...batch,requestId:makeId(),lotId:lot.id,version:await batchVersion(),quantity:5};
+    verify(await request('/api/ready-stock','packing',edit),403);
+    verify(await request('/api/ready-stock','production',edit),403);
+    verify(await request('/api/ready-stock','maker',edit));
     const booked=verify(await request('/api/orders','packing',draft('Reservation check',{lines:[{flavour,weight:'1 kg',quantity:3,price:90000}]})),201);
     const o=await act('packing',booked,'submit');
     const alerts=verify(await request('/api/workspace','production')).alerts;
@@ -344,6 +375,7 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     const detail=await read('packing',o.id);assert.equal(detail.reservations[0].available,3);
     const release={requestId:makeId(),reservationId:allocation.id,version:detail.version,reason:'Unused allocation'};
     for(let i=0;i<2;i++)verify(await request(path+'/release-stock','packing',release));
+    verify(await request('/api/ready-stock','maker',{...edit,version:await batchVersion()}),409);
     assert.equal(verify(await request('/api/ready-stock','packing')).lots.find(l=>l.id===lot.id).reserved,0);
   });
   await t.test('Booking edits and cancellation are scoped, audited and release unused stock once',async()=>{

@@ -5,6 +5,7 @@ const validId = value => typeof value === 'string' && /^[a-z0-9_-]{8,80}$/i.test
 const key = value => value.normalize('NFC').trim().replace(/\s+/g,' ').toLowerCase();
 const reservable = new Set(['submitted','preparing','ready','verified']);
 const usableThrough = order => [businessDate(),order.due_at.slice(0,10)].sort()[1];
+const lotVersion = 'json_array(flavour,weight,batch_reference,quantity,expires_on)';
 
 function authorize(user) {
   ensure(['admin','packing','production'].includes(user.role), 'Stock access is required.', 403);
@@ -14,11 +15,12 @@ export async function listReadyStock(db, user) {
   authorize(user);
   const [lots, reservations] = await db.batch([
     query(db, `SELECT lot.id,lot.brand_id,lot.branch_id,lot.flavour,lot.weight,lot.batch_reference,lot.quantity,lot.reserved,
-      lot.released_at,lot.expires_on,maker.name AS maker,brands.name AS brand,branches.name AS branch
+      lot.released_at,lot.expires_on,maker.name AS maker,brands.name AS brand,branches.name AS branch,
+      ${lotVersion} AS version,lot.prepared_by=? AND NOT EXISTS(SELECT 1 FROM cake_reservations WHERE lot_id=lot.id) AS editable
       FROM finished_cake_lots lot JOIN staff maker ON maker.id=lot.prepared_by
       JOIN brands ON brands.id=lot.brand_id JOIN branches ON branches.id=lot.branch_id
       JOIN staff_scopes mine ON mine.staff_id=? AND mine.brand_id=lot.brand_id AND mine.branch_id=lot.branch_id
-      ORDER BY lot.expires_on,lot.released_at,lot.id LIMIT 250`,user.id),
+      ORDER BY lot.expires_on,lot.released_at,lot.id LIMIT 250`,user.id,user.id),
     query(db, `SELECT r.id,r.line_id,r.lot_id,r.quantity,r.order_id,o.number AS reference,r.revision,
       r.inscription,json_extract(line.value,'$.inscription') AS current_inscription
       FROM cake_reservations r JOIN orders o ON o.id=r.order_id
@@ -50,6 +52,23 @@ export async function recordCakeLot(request, db, user) {
   const scoped = await query(db,'SELECT 1 FROM staff_scopes WHERE staff_id=? AND brand_id=? AND branch_id=?',
     user.id,brandId,branchId).first();
   ensure(scoped,'This branch or brand is outside your scope.',403);
+  if (data.lotId) {
+    ensure(validId(data.lotId),'Invalid batch ID.');
+    const lot = await query(db,`SELECT * FROM finished_cake_lots WHERE id=? AND prepared_by=? AND brand_id=? AND branch_id=?`,
+      data.lotId,user.id,brandId,branchId).first();
+    ensure(lot,'Only the Production employee who recorded the batch can edit it.',403);
+    const result = await query(db,`UPDATE finished_cake_lots
+      SET flavour=?,weight=?,flavour_key=?,weight_key=?,batch_reference=?,quantity=?,expires_on=?
+      WHERE id=? AND reserved=0 AND ${lotVersion}=?
+      AND NOT EXISTS(SELECT 1 FROM cake_reservations WHERE lot_id=?)
+      AND NOT EXISTS(SELECT 1 FROM finished_cake_lots AS other
+        WHERE other.id<>? AND other.brand_id=? AND other.branch_id=?
+        AND lower(trim(other.batch_reference))=lower(trim(?)) AND other.flavour_key=? AND other.weight_key=?)`,
+      flavour,weight,key(flavour),key(weight),batch,quantity,expiry,data.lotId,data.version,
+      data.lotId,data.lotId,brandId,branchId,batch,key(flavour),key(weight)).run();
+    ensure(result.meta.changes===1,'The batch changed, has reservation history, or duplicates another batch. Reopen Ready Stock.',409);
+    return output({id:data.lotId});
+  }
   await query(db, `INSERT OR IGNORE INTO finished_cake_lots
     (id,brand_id,branch_id,flavour,weight,flavour_key,weight_key,batch_reference,quantity,prepared_by,released_at,expires_on)
     SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM finished_cake_lots

@@ -619,7 +619,7 @@ tbody, input,select,textarea{background:white}
 .sidebar { scrollbar-width:none; }
 .sidebar::-webkit-scrollbar { display:none; }
 @media screen {
-  .sidebar { background:linear-gradient(155deg,#082a20 0%,#154c32 60%,#44753e); }
+  .sidebar { background:linear-gradient(155deg,#082a20 0%,#154c32 60%,#44753e); border:0; box-shadow:none; }
   .primary,.admin-title+.metrics .metric:first-child,.analytics .metric:first-child {
     background:linear-gradient(115deg,#073d2c 0%,#17653c 52%,#537a38 100%);
   }

@@ -249,7 +249,10 @@ function eventNotices(order,action,recipient){
   const notices=[];
   const add=(audience,type,message,to='')=>notices.push({audience,type,message,to});
   if(action==='submit') add('production','submitted','Submitted · review the Production sheet.');
-  if(action==='edit_booking' && order.status==='submitted') add('production','revision','Booking details changed · check the new due time and instructions.');
+  if(action==='edit_booking' && order.status!=='draft') {
+    add('production','revision','Order revised · check the new due time and instructions.');
+    if(order.state.acceptedBy) add('packing','revision','Order revised · review the booking before dispatch.');
+  }
   if(action==='cancel_booking' && order.status==='submitted') add('production','cancelled','Order cancelled · stop work on this booking.');
   if(action==='cancel_booking') add('admin','cancelled','Order cancelled · review the reason in the timeline.');
   if(action==='assign_maker') add('production','maker','Assigned cake · review your preparation work.',recipient);
@@ -260,7 +263,7 @@ function eventNotices(order,action,recipient){
     add('packing',action==='fail'||action==='return_pending'?'failed':action,'Order exception · review the timeline and coordinate handover.');
   if(['assign','reassign','out'].includes(action))
     add('rider',order.status,action==='out'?'Dispatched · confirm arrival.':'Assignment changed · open My Deliveries.',order.rider_id);
-  if(['receipt','refund','handover','fail'].includes(action))
+  if(['receipt','edit_payment','refund','handover','fail'].includes(action))
     add('admin',action==='fail'?'failed':'payment',action==='fail'?'Delivery failed · review the exception.':'Ledger entry · review verification.');
   return notices;
 }
@@ -297,8 +300,10 @@ export async function changeOrder(db, user, id, data) {
   const extras = [];
   switch (action) {
     case 'edit_booking': {
-      assertAction(packing, ['draft','submitted'], user, order);
-      const reason = textField(data.reason, 250, true);
+      assertAction(packing, ['draft','submitted','preparing','ready','hold','verified'], user, order);
+      ensure(['draft','submitted'].includes(order.status) || user.role==='admin','Admin access is required to revise an order after production starts.',403);
+      ensure(!state.lines.some(line=>line.transfer?.sent),'A branch transfer is already in progress.',409);
+      const reason = textField(data.reason, 250, order.status!=='draft');
       const dueAt = orderDueAt(data);
       const reservation = await query(db,'SELECT 1 FROM cake_reservations WHERE order_id=? AND released_at IS NULL',id).first();
       ensure(!reservation || dueAt === order.due_at, 'Release reserved cakes before changing the due time.', 409);
@@ -311,7 +316,11 @@ export async function changeOrder(db, user, id, data) {
         state.recipient = textField(data.recipient, 120, true);
         state.landmark = textField(data.landmark, 250);
       }
-      order.revision++;
+      if(order.status!=='draft') {
+        order.revision++;
+        state.check = null;
+        if(order.status==='verified') order.status='ready';
+      }
       break;
     }
     case 'cancel_booking': {
@@ -594,10 +603,10 @@ export async function changeOrder(db, user, id, data) {
     }
     case 'receipt':
     case 'handover':
+    case 'edit_payment':
     case 'verify_payment':
-      await paymentAction(db, order, user, data, at, extras);
-      note = action === 'verify_payment' ? 'Independently verified payment entry.' :
-        action === 'handover' ? 'Cash handover reported. Verification pending.' : data.advance===true?'Advance reported. Verification pending.':'Customer payment reported. Verification pending.';
+      note = await paymentAction(db, order, user, data, at, extras) ?? (action === 'verify_payment' ? 'Independently verified payment entry.' :
+        action === 'handover' ? 'Cash handover reported. Verification pending.' : data.advance===true?'Advance reported. Verification pending.':'Customer payment reported. Verification pending.');
       break;
     default:
       ensure(false, 'Unknown order action.', 404);
@@ -612,6 +621,22 @@ async function paymentAction(db, order, user, data, at, extras) {
   ensure(staffPayment(user), 'Your workspace cannot manage payment entries.', 403);
   ensure(order.status !== 'returned' || action !== 'receipt', 'Returned orders require an authorised adjustment.', 409);
   const all = (await query(db, 'SELECT * FROM customer_ledger WHERE order_id=?', order.id).all()).results;
+  if (action === 'edit_payment') {
+    const payment = all.find(item => item.id === data.paymentId && item.kind === 'receipt');
+    ensure(payment && !payment.verified_at, 'Only pending receipts can be edited.',409);
+    ensure(user.role==='rider' && payment.reported_by===user.id,
+      'Only the reporting rider can edit this pending receipt.',403);
+    const reason = textField(data.reason,250,true);
+    const amount = integer(data.amount,1,1_000_000_000,'payment amount');
+    ensure(['cash','upi'].includes(data.method),'Choose Cash or UPI.');
+    const totals = ledger(all.filter(item=>item.id!==payment.id),orderTotal(order.state));
+    ensure(amount<=totals.due-totals.pending,'The payment exceeds the unreported balance.');
+    const reference = data.method==='cash' ? (textField(data.reference,120)||payment.id) : textField(data.reference,120,true);
+    extras.push(query(db,`UPDATE payment_events SET method=?,amount=?,reference=?,rider_id=?
+      WHERE id=? AND verified_at IS NULL AND EXISTS(SELECT 1 FROM audit_events WHERE id=? AND order_id=?)`,
+      data.method,amount,reference,data.method==='cash'?payment.reported_by:null,payment.id,requestId,order.id));
+    return 'Corrected pending receipt. Previous amount (paise): '+payment.amount+' · '+payment.method+' · '+payment.reference+'. '+reason;
+  }
   if (action === 'verify_payment') {
     ensure(packing(user), 'Verification requires Packing or Admin/Owner access.', 403);
     const payment = all.find(item => item.id === data.paymentId);

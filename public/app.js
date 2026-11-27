@@ -195,7 +195,7 @@ function render({ preserve = false, slide = false } = {}) {
       <div class="mast-actions">${user.role==='admin' && current==='home' ? `<form id="home-search"><input aria-label="Search orders" id="home-query" type="search" placeholder="Search orders" required><button type="submit" aria-label="Find orders" class="icon-btn">${icon('search')}</button></form>
           ${button('Alerts ('+pending+')','nav:alerts','secondary','bell')}${button('Open TV Mode','nav:tv','primary','tv')}<details class="account-menu"><summary>${esc(initials(user.name))}</summary><div><strong>${esc(user.name)}</strong>${button('Sign out','signout','ghost')}</div></details>` : ''}${demo?.enabled ? '<span class="demo-badge">Demo</span>' : ''}
         <button type="button" class="icon-btn" aria-label="Refresh" title="Refresh" data-click="refresh">${icon('refresh')}</button>
-        ${canPack() && current !== 'home' ? button('New order', 'new', 'primary', 'plus') : ''}</div>
+        ${canPack() && (current !== 'home' || user.role === 'admin') && context.scopes.length ? button('New order', 'new', 'primary', 'plus') : ''}</div>
     </header>
     <main id="content" class="main">
       <div class="context"><span class="context-date">${icon('calendar')}${fmtDate(context.today)} · IST</span>
@@ -543,9 +543,12 @@ function orderActions(order) {
     if (state.address && !state.address.startsWith('Fictional')) actions.push(`<a class="btn secondary" href="https://www.google.com/maps/dir/?api=1&amp;destination=${encodeURIComponent(state.address + ' ' + state.landmark)}" target="_blank" rel="noopener">Open navigation</a>`);
   }
   if (canPack() && ['draft','submitted'].includes(status)) {
-    occasional.push(actionButton('Edit booking details','edit_booking'), button('Attach design photo','upload-design','secondary'));
+    occasional.push(button('Attach design photo','upload-design','secondary'));
     if (!order.invoice_number && !order.payments.length) occasional.push(actionButton('Cancel booking','cancel_booking','','danger'));
   }
+  if (canPack() && (['draft','submitted'].includes(status) ||
+      (user.role==='admin' && ['preparing','ready','hold','verified'].includes(status) && !state.lines.some(line=>line.transfer?.sent))))
+    actions.push(actionButton('Edit Order','edit_booking'));
   if(occasional.length) actions.push('<details><summary>More</summary><div class="line-actions">'+occasional.join('')+'</div></details>');
   return actions.join('');
 }
@@ -556,7 +559,7 @@ function funds(order) {
   const buttons = [];
   if(user.role==='admin' && order.invoice_number && m.due>m.pending && eligibleFunds(order).length)buttons.push(actionButton('Allocate customer advance','allocate'));
   if (m.due > m.pending && (canPack() || user.role === 'rider' && order.state.dispatch?.pickedUpAt) && order.status !== 'returned')
-    buttons.push(actionButton('Record Payment','receipt'));
+    buttons.push(actionButton('+ Record Payment','receipt'));
   if (user.role === 'rider' && m.cashHeld > m.pendingSettlement) buttons.push(actionButton('Report cash handover','handover'));
   return `<section class="details-section"><h3>Payments & settlement</h3><div class="detail-grid">
     ${rowBox('Invoice total',money(m.total))}${user.role==='rider'?rowBox('Verified advance',money(m.advance)):''}${rowBox('Customer balance',money(m.due),money(m.verified) + ' verified · ' + money(m.pending) + ' pending')}
@@ -566,7 +569,7 @@ function funds(order) {
     ${order.payments?.length ? `<div class="table-scroll"><table><thead><tr><th>Entry</th><th>Amount</th><th>Status</th><th>Staff</th></tr></thead><tbody>
       ${order.payments.map(payment => `<tr><td>${payment.kind === 'handover' ? 'Cash handover' : payment.kind==='refund'?'Company refund':paymentNames[payment.method] + ' receipt'}</td>
       <td>${money(payment.amount)}</td><td>${payment.verified_at ? 'Verified' : 'Pending'} ${!payment.verified_at && canPack() && (payment.kind!=='refund'||user.role==='admin') && (payment.kind!=='receipt'||payment.reporter_role!=='rider'||user.role==='admin') && payment.reported_by !== user.id ? actionButton('Verify','verify_payment',payment.id) : ''}</td>
-      <td>${payment.kind==='receipt'&&payment.verified_at&&user.role==='admin'&&order.invoice_number?actionButton('Report refund','refund',payment.id):''}${invoiceLink(order)}${esc(payment.reporter_name)}${payment.verifier_name ? '<span class="row-secondary">Verified by ' + esc(payment.verifier_name) + '</span>' : ''}</td></tr>`).join('')}
+      <td>${payment.kind==='receipt'&&payment.verified_at&&user.role==='admin'&&order.invoice_number?actionButton('Report refund','refund',payment.id):''}${payment.kind==='receipt'&&!payment.verified_at&&user.role==='rider'&&payment.reported_by===user.id?actionButton('Edit payment','edit_payment',payment.id):''}${invoiceLink(order)}${esc(payment.reporter_name)}${payment.verifier_name ? '<span class="row-secondary">Verified by ' + esc(payment.verifier_name) + '</span>' : ''}</td></tr>`).join('')}
       </tbody></table></div>` : ''}</section>`;
 }
 function documents(order) {
@@ -697,7 +700,8 @@ const paymentOptions = [['cash','Cash'],['upi','UPI'],['bank','Bank'],['card','C
 const actions = {
   correct_preparation: ['Correct preparation details','Update the recorded batch or ingredient lots. The original details are kept in the timeline.'],
   reset_packing: ['Reset packing checks','Packing must record fresh checks before independent verification.'],
-  edit_booking: ['Edit booking details','Update the due time, contact details or instructions.'],
+  edit_booking: ['Edit Order','Update the due time, contact details or instructions.'],
+  edit_payment: ['Edit payment','Admin will verify the corrected submission.'],
   cancel_booking: ['Cancel booking','The order and reason will remain in order history. Any unused stock reservations will be released.'],
   branch_send:['Dispatch cakes','Record the actual quantity leaving the fulfilment branch.'],
   branch_receive:['Receive cakes','Confirm actual quantities at the booking branch.'],
@@ -761,7 +765,8 @@ function actionForm(action, itemId) {
   }
   if (action === 'cancel_booking') fields += text('Type '+esc(order.number)+' to confirm','orderNumber','required maxlength="30" autocomplete="off"');
   if ((action === 'assign_maker' && line?.assigneeId) ||
-    ['edit_booking','cancel_booking','correct_preparation','reset_packing','hold','revise','reassign','fail','return_pending','return','release_hold'].includes(action))
+    (action==='edit_booking' && order.status!=='draft') ||
+    ['edit_payment','cancel_booking','correct_preparation','reset_packing','hold','revise','reassign','fail','return_pending','return','release_hold'].includes(action))
     fields += area('Reason','reason','required maxlength="200"');
   if(action==='wastage') fields+=text('Quantity','quantity','type="number" min="1" max="500" required')+area('Reason','reason','required maxlength="200"');
   if (action === 'revise') fields += text('New exact inscription','inscription','maxlength="250" value="' + esc(line?.inscription) + '"');
@@ -781,6 +786,12 @@ function actionForm(action, itemId) {
   if (action === 'return') fields += check('I received the goods and checked for damage or shortage','checked','required');
   if(action==='allocate')fields+=select('Verified advance','fundId',eligibleFunds(order).map(f=>[f.id,f.reference+' · '+money(f.available)]))+text('Amount (₹)','amount','type="number" required min=".01" step=".01"');
   if(action==='refund')fields+=text('Refund amount (₹)','amount','type="number" required min=".01" step=".01"')+text('Refund reference','reference','required maxlength="120"')+area('Reason','reason','required maxlength="250"');
+  if (action === 'edit_payment') {
+    const payment = order.payments.find(entry=>entry.id===itemId);
+    fields += text('Amount (₹)','amount','required type="number" min=".01" step=".01" value="'+payment.amount/100+'"') +
+      select('Payment method','method',paymentOptions.slice(0,2),payment.method) +
+      text('Payment reference (required for UPI)','reference','maxlength="120" value="'+esc(payment.method==='cash' && payment.reference===payment.id?'':payment.reference)+'"');
+  }
   if (['receipt','handover'].includes(action)) fields += text('Amount (₹)','amount','required type="number" min=".01" step=".01"') +
     (action === 'receipt' ? select('Payment method','method',user.role==='rider'?paymentOptions.slice(0,2):paymentOptions) : '') +
     text(action === 'receipt' ? 'Payment reference (required for non-cash)' : 'Handover reference (optional)','reference','maxlength="120"');
@@ -859,6 +870,8 @@ async function submitAction(form) {
   await refresh();
   if (action === 'assign' || action === 'reassign') toast('Sent to '+order.rider_name+' · My Deliveries');
   else if (action === 'verify' && order.state.type === 'delivery') toast('Packing verified. Assign a rider to dispatch.');
+  else if (action === 'edit_booking' && order.status==='ready') toast('Revision saved. Record and verify packing before dispatch.');
+  else if (action === 'edit_payment') toast('Payment corrected. Awaiting Admin verification.');
   else toast('Order updated.');
 }
 async function refresh(quiet = false) {
@@ -999,6 +1012,7 @@ document.addEventListener('click', async event => {
       }
       case 'new': newForm(); break;
       case 'stock-new': stockLotForm(); break;
+      case 'stock-edit': stockLotForm(params[0]); break;
       case 'stock-allocate': await stockAllocationForm(params[0]); break;
       case 'open-tv': await enterTv(true); break;
       case 'close': if(dialog.dataset.returnOrder)await openOrder(dialog.dataset.returnOrder);else dialog.close(); break;
@@ -1270,7 +1284,8 @@ function stockView() {
         return `<tr><td><strong>${esc(lot.batch_reference)}</strong><span class="row-secondary">${esc(lot.flavour)} · ${esc(lot.weight)} · ${esc(lot.maker)}</span></td>
           <td>${esc(lot.brand)}<span class="row-secondary">${esc(lot.branch)}</span></td>
           <td>${esc(lot.expires_on)}${expired ? '<span class="row-secondary">Expired</span>' : ''}</td>
-          <td><strong>${expired ? 0 : lot.quantity-lot.reserved}</strong><span class="row-secondary">${lot.quantity} released</span>${canPack() && lotChoices(lot).length ? button('Reserve for Order','reserve-lot:'+lot.id,'primary') : ''}</td>
+          <td><strong>${expired ? 0 : lot.quantity-lot.reserved}</strong><span class="row-secondary">${lot.quantity} released</span>${canPack() && lotChoices(lot).length ? button('Reserve for Order','reserve-lot:'+lot.id,'primary') : ''}
+          ${user.role==='production' && lot.editable ? button('Edit batch','stock-edit:'+esc(lot.id)) : ''}</td>
           <td>${lot.reserved ? '<span class="status stock-reserved">Ordered/Reserved · ' + lot.reserved + '</span>' : '—'}${reservations.map(item =>
             `<div class="stock-allocation"><button class="order-link" type="button" data-order="${esc(item.order_id)}">${esc(item.reference)}</button><span class="row-secondary">${item.quantity} × ${esc((item.current_inscription ?? item.inscription) || 'No inscription')}</span></div>`).join('')}</td></tr>`;
       }).join('')}</tbody></table></div>`}</section>`;
@@ -1285,24 +1300,34 @@ async function loadStock() {
     if(dialog.open) renderQueued=true; else render({preserve:true});
   }
 }
-function stockLotForm() {
+function stockLotForm(lotId) {
+  const lot = lotId && stock?.lots.find(item=>item.id===lotId && item.editable);
+  if (user.role!=='production' || (lotId && !lot)) return;
   const brands = uniqueBy(context.scopes,'brand_id').map(item => [item.brand_id,item.brand]);
-  const brand = selectedBrand || brands[0]?.[0];
+  const brand = lot?.brand_id || selectedBrand || brands[0]?.[0];
   const branches = context.scopes.filter(item => item.brand_id === brand).map(item => [item.branch_id,item.branch]);
-  openDialog('+ Add Ready Stock',`<form id="stock-lot-form" class="form" data-request="${crypto.randomUUID()}"><div class="field-grid">
-    ${select('Brand','brandId',brands,brand)}${select('Branch','branchId',branches,selectedBranch)}
+  openDialog(lot ? 'Edit batch' : '+ Add Ready Stock',`<form id="stock-lot-form" class="form" data-request="${crypto.randomUUID()}" data-lot="${esc(lot?.id)}" data-version="${esc(lot?.version)}"><div class="field-grid">
+    ${lot ? rowBox('Brand and branch',lot.brand,lot.branch) : select('Brand','brandId',brands,brand)+select('Branch','branchId',branches,selectedBranch)}
     ${text('Batch reference','batch','required maxlength="90"')}${text('Flavour','flavour','required maxlength="80"')}
     ${text('Weight','weight','required maxlength="35" placeholder="e.g. 1 kg"')}${text('Quantity released','quantity','required type="number" min="1" max="500"')}
     ${text('Expiry date (IST)','expiry','required type="date" min="' + esc(context.today) + '"')}
     ${check('I recorded the actual batch and completed the quality check','qc','required')}</div>
-    <p class="feedback" aria-live="polite" hidden></p><div class="line-actions"><button class="btn primary" type="submit">Release to Ready Stock</button></div></form>`);
+    <p class="feedback" aria-live="polite" hidden></p><div class="line-actions"><button class="btn primary" type="submit">${lot ? 'Save batch' : 'Release to Ready Stock'}</button></div></form>`);
+  if (lot) {
+    const form = dialog.querySelector('#stock-lot-form');
+    form.dataset.brand = lot.brand_id;
+    form.dataset.branch = lot.branch_id;
+    for (const [key,value] of Object.entries({batch:lot.batch_reference,flavour:lot.flavour,weight:lot.weight,quantity:lot.quantity,expiry:lot.expires_on}))
+      form.elements[key].value = value;
+  }
 }
 async function saveStockLot(form) {
   const fields = Object.fromEntries(new FormData(form));
+  if (form.dataset.lot) Object.assign(fields,{lotId:form.dataset.lot,version:form.dataset.version,brandId:form.dataset.brand,branchId:form.dataset.branch});
   await api('/api/ready-stock',{data:{...fields,quantity:Number(fields.quantity),qc:fields.qc === 'on',requestId:form.dataset.request}});
   dialog.close();
   await loadStock();
-  toast('Finished batch released.');
+  toast(form.dataset.lot ? 'Ready Stock batch updated.' : 'Finished batch released.');
 }
 async function stockAllocationForm(lineId) {
   const order = detailOrder;
