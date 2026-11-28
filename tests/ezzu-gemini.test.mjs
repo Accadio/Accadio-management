@@ -36,3 +36,22 @@ test('Grounding receives only a fixed public query and requires source links',as
   const unavailable=await geminiAnswer(configured,{question:'Calculate 5+5'},async()=>new Response('',{status:429}));
   assert.equal(unavailable.state,'unavailable');
 });
+
+test('Gemini diagnostics distinguish configuration, upstream replies and connection failures',async()=>{
+  const prompt={question:'What is 12 plus 5?'};
+  const noFetch=async()=>assert.fail('No provider call expected');
+  assert.equal((await geminiAnswer({},prompt,noFetch)).diagnostic,'key-missing');
+  assert.equal((await geminiAnswer({...configured,EZZU_GEMINI_MODEL:'other'},prompt,noFetch)).diagnostic,'model-invalid');
+  assert.deepEqual(await geminiAnswer(configured,prompt,async()=>new Response('secret upstream body',{status:403})),
+    {state:'unavailable',diagnostic:'http-403'});
+  assert.equal((await geminiAnswer(configured,prompt,async()=>Response.json({candidates:[{finishReason:'MAX_TOKENS'}]}))).diagnostic,'output-limit');
+  assert.equal((await geminiAnswer(configured,prompt,async()=>{throw new Error('private networking error');})).diagnostic,'network');
+});
+
+test('Chat identifies successful Gemini replies, built-in help and actionable failures',async()=>{
+  const {ezzuReplyStatus}=await import('../public/ezzu-chat.js');
+  assert.equal(ezzuReplyStatus({mode:'gemini'}),'Google Gemini');
+  assert.equal(ezzuReplyStatus({mode:'built-in'}),'Built-in ACCADIO help');
+  assert.equal(ezzuReplyStatus({mode:'unavailable',providerDiagnostic:'key-missing'}),'Gemini key not loaded');
+  assert.match(ezzuReplyStatus({mode:'unavailable',providerDiagnostic:'http-429'}),/429/);
+});

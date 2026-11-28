@@ -399,7 +399,7 @@ async function buildAnswer(request,env,user) {
     const unavailable=answer.state==='busy'?'Ezzu is busy. Try again in a minute.':search?'I couldn’t verify this with Google Search.':'Gemini is unavailable right now. Built-in ACCADIO help still works.';
     return output({text:l(lang,[unavailable,'Gemini allenkil Google Search ippo available alla. ACCADIO help use cheyyam.',
       'Gemini അല്ലെങ്കിൽ Google Search ഇപ്പോൾ ലഭ്യമല്ല. ACCADIO സഹായം ഇപ്പോഴും ലഭ്യമാണ്.']),
-      links:[link('How do I use this page?','ask-page')],mode:'unavailable',providerStatus:answer.state});
+      links:[link('How do I use this page?','ask-page')],mode:'unavailable',providerStatus:answer.state,providerDiagnostic:answer.diagnostic});
   }
   const topic = (stock || pageHelp && data.screen==='stock') && user.role!=='rider' ? (user.role==='production'?'addStock':'stock') :
     /my account|account settings/.test(q)?'account':

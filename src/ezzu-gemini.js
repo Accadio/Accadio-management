@@ -38,25 +38,31 @@ function historyParts(history) {
 }
 
 export async function geminiAnswer(env,{question,history=[],search='',task=false,lang=0}, request=fetch) {
-  const model=env.EZZU_GEMINI_MODEL || 'gemini-2.5-flash';
-  if(!env.GEMINI_API_KEY || !/^gemini-[a-z\d.-]+$/i.test(model)) return {state:'unconfigured'};
+  const model=env.EZZU_GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite';
+  const key=env.GEMINI_API_KEY?.trim();
+  if(!key) return {state:'unconfigured',diagnostic:'key-missing'};
+  if(!/^gemini-[a-z\d.-]+$/i.test(model)) return {state:'unconfigured',diagnostic:'model-invalid'};
   if(search && env.EZZU_GOOGLE_SEARCH!=='1') return {state:'search-disabled'};
   const contents=search ? [] : historyParts(history);
   const prompt=search ? search+' Reference date in India: '+clock.format(new Date())+'.' : question;
   contents.push({role:'user',parts:[{text:prompt}]});
   const system=search ? 'Answer a public-information request using Google Search. Cite reliable current sources. If sources disagree, state each source and date and what remains uncertain. Do not speculate. Reply in short plain text in '+(['English','Manglish','Malayalam'][lang]||'English')+'.' :
     persona+(task?' Draft a copyable Codex task using the conversation and current request. Include the goal, requirements and acceptance checks. Omit personal details and secrets.':'');
+  const signal=AbortSignal.timeout(18000);
   try {
     const response=await request('https://generativelanguage.googleapis.com/v1beta/models/'+model+':generateContent',{
-      method:'POST',redirect:'error',headers:{'content-type':'application/json','x-goog-api-key':env.GEMINI_API_KEY},
+      method:'POST',redirect:'error',headers:{'content-type':'application/json','x-goog-api-key':key},
       body:JSON.stringify({systemInstruction:{parts:[{text:system}]},contents,
         generationConfig:{maxOutputTokens:2048},...(search?{tools:[{google_search:{}}]}:{})}),
-      signal:AbortSignal.timeout(10000)
+      signal
     });
-    if(!response.ok) return {state:'unavailable'};
-    const candidate=(await response.json()).candidates?.[0];
+    if(!response.ok) return {state:'unavailable',diagnostic:'http-'+response.status};
+    const payload=await response.json().catch(()=>null);
+    if(!payload) return {state:'unavailable',diagnostic:'invalid-response'};
+    const candidate=payload.candidates?.[0];
     const text=candidate?.content?.parts?.filter(part=>!part.thought).map(part=>part.text||'').join('').trim();
-    if(!text || containsSecret(text)) return {state:'unavailable'};
+    if(!text || containsSecret(text)) return {state:'unavailable',
+      diagnostic:candidate?.finishReason==='MAX_TOKENS'?'output-limit':'empty-reply'};
     const sources=[];
     for(const chunk of candidate.groundingMetadata?.groundingChunks || []) {
       const url=safeSource(chunk.web?.uri);
@@ -66,5 +72,5 @@ export async function geminiAnswer(env,{question,history=[],search='',task=false
     }
     if(search && !sources.length) return {state:'unverified'};
     return {state:'connected',text:text.slice(0,4800),sources};
-  } catch { return {state:'unavailable'}; }
+  } catch { return {state:'unavailable',diagnostic:signal.aborted?'timeout':'network'}; }
 }

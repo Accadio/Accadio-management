@@ -5,6 +5,33 @@ const suggestions = {
   rider: ['Ente next delivery ethanu?', 'Cash engane record cheyyum?', 'How do I change my password?']
 };
 
+const replyStatus = {
+  gemini:'Google Gemini', grounded:'Google Search · Sources below', official:'Approved ACCADIO public sources',
+  'built-in':'Built-in ACCADIO help'
+};
+const providerDiagnostics = {
+  'key-missing':'Gemini key not loaded',
+  'model-invalid':'Invalid Gemini model name',
+  'http-400':'Gemini rejected the request (HTTP 400)',
+  'http-401':'Gemini rejected the credentials (HTTP 401)',
+  'http-403':'Gemini access denied (HTTP 403)',
+  'http-404':'Gemini model unavailable (HTTP 404)',
+  'http-429':'Gemini quota or rate limit (HTTP 429)',
+  'invalid-response':'Unreadable Gemini response',
+  'output-limit':'Gemini hit its output limit',
+  'empty-reply':'Gemini returned no usable text',
+  timeout:'Gemini request timed out',
+  network:'The ACCADIO server could not reach Gemini',
+  'search-disabled':'Google Search is disabled',
+  unverified:'Google Search returned no verifiable sources',
+  busy:'Ezzu is busy. Try again in a minute.'
+};
+export function ezzuReplyStatus(result) {
+  if(result.mode!=='unavailable') return replyStatus[result.mode] || 'ACCADIO workspace answer';
+  const code=result.providerDiagnostic || result.providerStatus;
+  return providerDiagnostics[code] || (/^http-\d{3}$/.test(code)?'Gemini request failed (HTTP '+code.slice(5)+')':'Gemini unavailable');
+}
+
 export function createEzzuChat({api, context, act, accountChanged}) {
   const widget = document.querySelector('#ezzu-widget');
   const launcher = widget.querySelector('#ezzu-launcher');
@@ -228,7 +255,7 @@ export function createEzzuChat({api, context, act, accountChanged}) {
     send.disabled = true;
     pendingAnswer = {orderId:page.order?.id || threadOrder};
     const request = controller = new AbortController();
-    const timeout = setTimeout(() => request.abort(),12500);
+    const timeout = setTimeout(() => request.abort(),22000);
     try {
       const result = await api('/api/ezzu',{signal:request.signal,data:{
         question,history:generalHistory,accountId:page.accountId,screen:page.key,orderId:page.order?.id,followupOrderId:threadOrder,branch:branch.value || page.selectedBranch,brand:page.selectedBrand
@@ -242,8 +269,7 @@ export function createEzzuChat({api, context, act, accountChanged}) {
       if (result.clearOrder) threadOrder = null;
       if (result.orderId) threadOrder = result.orderId;
       if(result.remember) generalHistory=[...generalHistory,{question,reply:result.text.slice(0,1800)}].slice(-4);
-      status.textContent = ({gemini:'Google Gemini',grounded:'Google Search · Sources below',official:'Approved ACCADIO public sources',unavailable:'Gemini or Google Search unavailable'})[result.mode] ||
-        result.mode === 'built-in' ? 'Built-in help · AI provider unavailable' : 'ACCADIO workspace answer';
+      status.textContent = ezzuReplyStatus(result);
       resultTurn(result,page);
     } catch (error) {
       if (controller !== request) return;
