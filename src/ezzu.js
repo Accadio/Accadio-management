@@ -1,4 +1,4 @@
-import { fieldGuide, pageGuide, workflowGuide } from './ezzu-help.js';
+import { appHandbook, fieldGuide, pageGuide, workflowGuide } from './ezzu-help.js';
 import { officialAnswer, publicIntent, trackEzzuReply } from './ezzu-support.js';
 import { containsSecret, geminiAnswer, publicSearch } from './ezzu-gemini.js';
 import { ezzuBranches, ezzuLedgerSummary, ezzuOrder } from './orders.js';
@@ -265,6 +265,14 @@ async function buildAnswer({data,image},env,user,runtime) {
     return local(answer.state==='connected'?[answer.text]:['Screenshot help is unavailable. You can attach the image to a problem report.'],
       [link('Report a Problem','ask-report')],{mode:answer.state==='connected'?'gemini':'unavailable',providerStatus:answer.state,providerDiagnostic:answer.diagnostic,topic:'problem'});
   }
+  const handbookReply=entry=>local([entry.text],entry.links,{topic:'handbook',helpKey:entry.key});
+  const guideIndex=appHandbook(user.role,{question:q,key:data.helpKey,browseOnly:true});
+  if(guideIndex) return handbookReply(guideIndex);
+  if(typeof data.helpKey==='string') return local([
+    'That guide isn’t available in your workspace. Open App guide to see your topics.',
+    'Aa guide ningalude workspace-il illa. App guide-il ningalude topics kaanam.',
+    'ആ ഗൈഡ് ഈ വർക്ക്‌സ്‌പേസിൽ ലഭ്യമല്ല. ലഭ്യമായ വിഷയങ്ങൾ App guide-ൽ കാണാം.'
+  ],[link('App guide','ask-guide')],{topic:'handbook'});
   const field=fieldGuide(q,data,user.role);
   if(field) return local([field.text],field.links,{topic:'forms'});
   if(asksAboutAccadio(q)) return local(workspaceIntro,[link(...workspaceStart[user.role])],{topic:'intro'});
@@ -444,12 +452,12 @@ async function buildAnswer({data,image},env,user,runtime) {
     'Open Reports & Analytics. Use the date, brand and branch filters to review the operations you can access.',
     'Reports & Analytics thurakkuka. Access ulla operations nokkan date, brand, branch filter use cheyyuka.',
     'Reports & Analytics തുറക്കുക. അനുമതിയുള്ള കണക്കുകൾ കാണാൻ തീയതി, ബ്രാൻഡ്, ബ്രാഞ്ച് ഫിൽട്ടറുകൾ ഉപയോഗിക്കുക.'
-  ],[link('Reports & Analytics','nav:reports')]);
+  ],[link('Reports & Analytics','nav:reports')],{helpKey:'reports',topic:'handbook'});
   const stock=/ready stock|stock batch|reserve (?:for (?:an? )?order|a |cake|stock)|സ്റ്റോക്ക്/.test(q);
   const pageHelp=/how do i use this page|what (?:should|can) i do next|help with this (?:page|screen)|ഈ പേജ്/.test(q);
   if(pageHelp) {
     const indexed=pageGuide(data.screen,user.role);
-    if(indexed) return local([indexed.text],indexed.links,{topic:'forms'});
+    if(indexed) return local([indexed.text],indexed.links,{topic:'forms',helpKey:data.screen});
   }
   if(/why.{0,30}(?:reach|arrived|submitted).{0,20}production/.test(q) && !page && !thread) {
     const indexed=pageGuide('orders',user.role);
@@ -478,6 +486,13 @@ async function buildAnswer({data,image},env,user,runtime) {
   }
   const workflow=workflowGuide(q,user.role);
   if(workflow) return local([workflow.text],workflow.links,{topic:'forms'});
+  const guideMatch=appHandbook(user.role,{question:q,previous:data.previousHelp});
+  if(guideMatch) return handbookReply(guideMatch);
+  if(/\b(?:business settings|staff access|switch workspace|tv mode|rider shifts|receivables)\b/.test(q) && !admin) return local([
+    'That page belongs to the Admin workspace. Open App guide for the tools available to your role.',
+    'Aa page Admin workspace-il aanu. Ningalude role-inulla tools App guide-il kaanam.',
+    'ആ സ്ക്രീൻ Admin വർക്ക്‌സ്‌പേസിലാണ്. നിങ്ങളുടെ റോളിന് ലഭ്യമായ ടൂളുകൾ App guide-ൽ കാണാം.'
+  ],[link('App guide','ask-guide')],{topic:'handbook'});
   const workHelp=pageHelp || stock || /\b(?:accadio|production sheet|packing checks|new order|book(?:ing)? (?:a |an )?order|record preparation|ready to pack|mark ready|my account|account settings|my shift|my deliveries|staff access|invoice report|cash handover|settlement|existing order|business settings|order queue|verify packing|assign (?:a |the )?rider)\b|കേക്ക് എങ്ങനെ തയ്യാറാക്കാം|record (?:cash|payment)|cash.{0,30}record|പണം രേഖ/.test(q);
   if(!workHelp && !shiftQuestion) {
     const search=publicSearch(question);

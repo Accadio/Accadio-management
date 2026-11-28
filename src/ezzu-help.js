@@ -209,8 +209,14 @@ export function fieldGuide(question, data, role) {
   if(form?.[0] && !form[0].includes(role)) return null;
   const orderAction=selected?.form==='action-form' && actionsByRole[role]?.includes(selected.action);
   const fields=orderAction?actionFields:form?.[2];
-  const found=(fields && Object.hasOwn(fields,selected.name) ? fields[selected.name]:null) ||
-    (fields && Object.values(fields).find(([label])=>question.includes(label.toLowerCase()))) ||
+  const q=' '+normalizeSearch(question)+' ';
+  const named=([label])=>q.includes(' '+normalizeSearch(label)+' ');
+  const allowedForms=Object.values(forms).filter(([roles])=>!roles || roles.includes(role));
+  const namedMatches=allowedForms.flatMap(([, ,definitions])=>Object.values(definitions).filter(named));
+  const unique=new Map(namedMatches.map(entry=>[entry.join('\n'),entry]));
+  const found=(fields && Object.values(fields).find(named)) ||
+    (fields && Object.hasOwn(fields,selected.name) ? fields[selected.name]:null) ||
+    (unique.size===1 ? unique.values().next().value:null) ||
     (['home','orders','branch','dispatch'].includes(data.screen) && bookingRoles.includes(role) ?
       Object.values(forms['new-form'][2]).find(([label])=>question.includes(label.toLowerCase())):null);
   if(found) return {text:found[0]+'\n'+found[1],links:[]};
@@ -259,4 +265,156 @@ export function workflowGuide(question,role) {
   if(!result) return null;
   const [,,screen,text]=result;
   return {text,links:pageGuide(screen,role)?.links || pageGuide('home',role)?.links || []};
+}
+
+// The handbook contains procedures, never saved order, staff or payment data.
+// The same entries power guide browsing, named-screen questions and contextual follow-ups.
+const handbook = {
+  home: {
+    terms:['dashboard','overview','home page','start my work','priority orders','work today'],
+    tips:['Use the active brand and branch filters before comparing counts. Open the source order to check its latest saved status.','If a queue is empty, clear filters and confirm you are in the correct workspace.']
+  },
+  orders: {
+    terms:['order queue','production sheet','order history','unfinished booking','submitted order','new order','booking branch','fulfilment branch','find an order','search by invoice','search by phone'],
+    roles:{
+      admin:['Open Orders → search by reference, invoice, customer phone or rider → Apply. Use Order History to review confirmed changes.'],
+      packing:['Use New order, choose the order type and due time, and add at least one cake line. Save unfinished draft stays in Packing. Submit to Production sends the order to the fulfilment branch.'],
+      production:['Open Production Sheet and filter by due date or status. Accept for Production applies to a submitted order. Assign a maker before recording a line.']
+    },
+    tips:['Draft and Awaiting Production are different stages. A draft must be submitted before Production can accept it.']
+  },
+  production: {
+    screen:'orders', title:'Cake preparation',
+    terms:['accept for production','preparation checklist','record preparation','preparation engane','തയ്യാറാക്കൽ','record wastage','quality check','quality release','ready to pack','preparation correction','acknowledge revision','maker assignment','mark cake ready','edit cake details'],
+    roles:{
+      production:['Accept for Production → Assign maker → Record preparation for each cake line. The quality checkbox is required. Batch reference and Ingredient lots / actual use are optional.', 'All cake lines must be ready before the order reaches Packing. Use Acknowledge revision when a booking change needs review.'],
+      admin:['Open Orders and check the cake lines and Order History for the Production handoff. Accept for Production and maker assignment are available from eligible orders.'],
+      packing:['A submitted booking is available to Production. Once all cake lines are ready, the order becomes available to Packing. Check Acknowledge Packing handoff on the current revision.']
+    }
+  },
+  stock: {
+    terms:['ready stock','cake lot','available batch','reserve a cake','stock reservation','stock engane reserve','സ്റ്റോക്ക്','release reservation','add ready stock','stock expiry','reserve batch','wrong stock weight','matching batch'],
+    roles:{
+      production:['Ready Stock → + Add Ready Stock → enter the actual batch reference, flavour, weight, quantity and expiry → confirm quality → Release to Ready Stock.'],
+      packing:['Ready Stock → Reserve for Order → choose an eligible order line and quantity → Confirm reservation. Release an unused allocation from the order line’s Ready stock panel.'],
+      admin:['Use Ready Stock to check quantity and expiry or choose Reserve for Order for an eligible line. Release unused reservations from the source order.']
+    },
+    tips:['Reservations must match the branch, flavour and weight. The batch must still be valid on the order’s due date.']
+  },
+  branch: {
+    terms:['branch order','branch transfer','receiving branch','sending branch','receive cakes','short quantity','branch shortage'],
+    roles:{
+      packing:['Branch Orders → + New Branch Order. The Fulfilment branch becomes Sending branch and the Booking branch becomes Receiving branch. Record dispatch and receipt against the same order.','Use Receive cakes for what arrived and Short quantity with Shortage reason for missing cakes.'],
+      production:['Open Branch Orders or Production Sheet. Prepare the cake lines for the sending branch. Packing records dispatch, receiving and shortages.']
+    }
+  },
+  dispatch: {
+    terms:['assign rider','reassign rider','dispatch order','confirm dispatch','packing verification','verify packing','packing handoff','dispatch queue','counter handover'],
+    roles:{
+      packing:['Open a prepared order → Record packing checks → another authorised staff member uses Verify packing → Assign rider → Confirm dispatch to rider.','Pickup uses Confirm counter handover. Rider assignment needs verified packing and a rider in scope.'],
+    }
+  },
+  delivery: {
+    terms:['my deliveries','delivery flow','accept pickup','mark arrived','record proof','failed delivery','request return','delivery proof','out for delivery'],
+    roles:{
+      rider:['My Deliveries → Open Order → Accept pickup → Start delivery → Mark arrived → Record proof & deliver. The order needs to be assigned to you and you need an active shift at its branch.','If handoff fails, use Report failed delivery. If you already took custody, Request return records the move back to Packing.'],
+      admin:['Open Delivery to inspect assignment and progress. Review the saved dispatch, pickup acknowledgement and delivery events. Use the source order for eligible reassignment or return handling.']
+    }
+  },
+  shift: {
+    terms:['start shift','shift engane start','ഷിഫ്റ്റ്','my shift','end shift','rider shifts','swap assets','company phone','vehicle selection','asset in use','retire a vehicle'],
+    roles:{
+      rider:['My Shift → Start shift. Choose the branch, an available Company phone and a Vehicle. Swap assets needs a reason. Review open deliveries and cash before End shift.'],
+      admin:['Rider shifts → Add asset. Manage Company phone or Vehicle assignments. An in-use asset cannot be retired until its assignment ends.']
+    }
+  },
+  invoices: {
+    terms:['invoice report','invoice evide','ഇൻവോയ്സ്','invoice pdf','view invoice','invoice number','packing slip','download pdf','print invoice','thermal print','a4 invoice'],
+    tips:['Open the issued document with View Invoice. In the invoice drawer, use Download PDF, Print A4 or Print thermal. The packing slip is a separate internal document.','When checking a historic invoice, use its issued number and recorded figures. Check Pending verification when a new payment has not reached the verified balance.']
+  },
+  cash: {
+    terms:['receivables','cash settlements','cash handover','customer advance','verify advance','record payment','pending verification','company upi','collection due','customer balance'],
+    roles:{
+      admin:['Receivables & Cash shows pending payment checks, advances and cash handovers. Record advance creates an entry that another authorised staff member can Verify advance.','Verify payment entry is for checking the reported amount and evidence. Direct company UPI stays separate from the rider cash ledger.'],
+      rider:['From My Deliveries, open your assigned order. Use + Record Payment when available. Enter the actual amount and method. For UPI, use the transaction reference.','Cash Settlements shows cash awaiting handover. Report cash handover records the amount actually handed over for independent verification.']
+    }
+  },
+  reports: {
+    terms:['reports and analytics','reports & analytics','production reports','packing reports','date range','report filters','chart period','daily closing','weekly owner review','compare periods'],
+    tips:['Use the date, brand and branch filters to narrow the records. The app compares selected and prior periods. A missing figure can mean the scope has no matching records.']
+  },
+  alerts: {
+    terms:['alerts','alert badge','dismiss alert','clear alert','acknowledge notification','order reminder'],
+    tips:['Open Alerts and follow the source-order link. Acknowledging a reminder clears that alert from your view. It does not acknowledge a workflow handoff or change the order status.']
+  },
+  exceptions: {
+    terms:['today exceptions','today’s exceptions','todays exceptions','overdue order','stuck order','branch shortages','unsettled rider cash'],
+    tips:['Open the source record from Today’s Exceptions to see the responsible team and available next action. Older unresolved orders can stay in the list.']
+  },
+  tv: {
+    terms:['tv mode','wall display','tv wallpaper','tv counts','idle timer','tv inactivity'],
+    tips:['Use Open TV Mode after selecting the display scope. The four widgets show counts. The signed-in workspace is where staff review individual order records.']
+  },
+  settings: {
+    terms:['business settings','printer width','brand names','opening hours','branch settings','business logo','change business profile','ezzu sources','model settings','default lead time'],
+    tips:['Business Settings has business identity, branch details, stock and order defaults, printing, and Ezzu Sources & Feedback. Review the correct branch and Save. Model credentials belong on the server.']
+  },
+  inspect: {
+    terms:['switch workspace','view a staff workspace','inspect staff queue','view as rider','read-only queue'],
+    tips:['Open Switch Workspace → select Workspace, Branch and Staff member → View queue. The inspected view is read-only and stays under your Admin sign-in.']
+  },
+  accounts: {
+    title:'My Account', action:'my-account', terms:['my account','change password','lost password','password recovery','account settings'],
+    tips:['Use My Account → Change Password to update your password. If you cannot sign in, ask Admin for a one-time reset link. Enter passwords only in the secure form.']
+  },
+  problems: {
+    title:'Report a Problem', action:'ask-report', terms:['problem report','ticket status','my reports','report bug','report a problem'],
+    tips:['Report a Problem allows a description, an authorised order link and an optional screenshot. Open My reports to check your ticket status.']
+  }
+};
+
+const normalizeSearch=value=>value.toLowerCase().normalize('NFKC').replace(/[’']/g,'').replace(/[^\p{L}\p{N}\p{M}]+/gu,' ').trim();
+
+function handbookEntry(key,role) {
+  if(!Object.hasOwn(handbook,key)) return null;
+  const entry=handbook[key];
+  const page=pageGuide(entry.screen || key,role);
+  if(!page && !entry.action) return null;
+  const guidance=entry.roles?.[role];
+  if(entry.roles && !guidance && !entry.tips) return null;
+  const title=entry.title || page.links[0].label;
+  const links=entry.action?[{label:title,action:entry.action}]:page.links;
+  return {key,title,terms:entry.terms,text:[...(guidance || [page?.text]),...(entry.tips || [])].filter(Boolean),links};
+}
+
+export function appHandbook(role,{question,key,previous,browseOnly=false}={}) {
+  const q=normalizeSearch(question || '');
+  const entries=Object.keys(handbook).map(id=>handbookEntry(id,role)).filter(Boolean);
+  if(key) {
+    const entry=handbookEntry(key,role);
+    return entry?{text:entry.text.join('\n\n'),links:entry.links,key:entry.key}:null;
+  }
+  if(/^(?:app guide|(?:show|open) (?:the )?app guide|what can you help me with(?: in accadio)?|how does (?:this app|accadio) work|tell me about this (?:web ?site|app))$/.test(q)) {
+    return {text:'I can walk you through your ACCADIO workspace, explain its fields and check orders you can access. Pick a topic to get started. 💚',
+      links:entries.map(entry=>({label:entry.title,action:'learn:'+entry.key}))};
+  }
+  if(browseOnly) return null;
+  const followup=/^(?:tell me more(?: about (?:it|that))?|where (?:is it|do i find (?:it|that))|how do i open (?:it|that)|what (?:does that mean|should i do there)|show me the steps|ath evide|athu evide|കൂടുതൽ പറയൂ)$/.test(q);
+  if(followup && previous) {
+    const entry=handbookEntry(previous,role);
+    if(entry) return {text:entry.text.join('\n\n'),links:entry.links,key:entry.key};
+  }
+  if(!q || /^(?:write|translate|create|compare|invent|draft)\b|\b(?:stock market|stock price|role playing|tv series|tv show)\b/.test(q)) return null;
+  const words=' '+q+' ';
+  let best, longest=0;
+  for(const entry of entries) {
+    const terms=[entry.title,...entry.terms].map(normalizeSearch);
+    for(const term of terms) {
+      if(term.length<5 || term.length<=longest || !words.includes(' '+term+' ')) continue;
+      if(!term.includes(' ') && q!==term && !/\b(?:accadio|workspace|app|screen|page|open|find|filter|use|where|what|why|how)\b/.test(q)) continue;
+      best=entry;
+      longest=term.length;
+    }
+  }
+  return best?{text:best.text.join('\n\n'),links:best.links,key:best.key}:null;
 }

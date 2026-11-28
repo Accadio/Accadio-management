@@ -142,6 +142,10 @@ export function createEzzuChat({api, context, act, accountChanged}) {
     }
     thread=next;
     messages.replaceChildren(thread.fragment);
+    if(opened()&&!reduced.matches) messages.animate(
+      [{opacity:.32,translate:'0 9px'},{opacity:1,translate:'0 0'}],
+      {duration:400,easing:'cubic-bezier(.16,1,.3,1)'}
+    );
     input.value=thread.draft;
     drawAttachment();
     welcome.hidden=Boolean(messages.children.length);
@@ -247,6 +251,8 @@ export function createEzzuChat({api, context, act, accountChanged}) {
           control.type = 'button';
           control.className = 'btn secondary';
           control.onclick = () => {
+            if(item.action.startsWith('learn:')) return void ask('Show me '+item.label,{helpKey:item.action.slice(6),keepDraft:true});
+            if(item.action==='ask-guide') return void ask('App guide',{keepDraft:true});
             if(item.action==='ask-page') return void ask('How do I use this page?');
             if(item.action==='ask-report') return void ask('Report a Problem');
             if(item.action.startsWith('ask-branch:')) return void ask(result.branchQuestion,{branch:item.action.slice(11)});
@@ -345,7 +351,7 @@ export function createEzzuChat({api, context, act, accountChanged}) {
     });
     tools.append(copy);
     if(job && !job.image) tools.append(nodeButton('Regenerate',()=>{
-      if(thread.last?.turn===turn && !request) void ask(job.question,{replace:turn,history:job.history});
+      if(thread.last?.turn===turn && !request) void ask(job.question,{replace:turn,history:job.history,helpKey:job.helpKey});
       else setStatus('Regenerate is available for the latest reply.');
     }));
     turn.append(tools);
@@ -380,7 +386,7 @@ export function createEzzuChat({api, context, act, accountChanged}) {
   }
 
   async function ask(raw,options={}) {
-    const image=options.replace?null:thread.attachment;
+    const image=options.replace || options.keepDraft?null:thread.attachment;
     const question=raw.trim() || (image?'How do I fix what’s shown in this screenshot?':'');
     if(!question || request) return;
     if(/(?:password|api[ _-]?key|reset[ _-]?token|session[ _-]?secret|password[ _-]?hash)\s*(?::|=|\bis\b)\s*\S|\bBearer\s+\S|\bsk-[\w-]{12,}|\bAIza[\w-]{30,}|\beyJ[\w-]{8,}\.[\w-]{8,}|#password=/i.test(question)) {
@@ -394,10 +400,12 @@ export function createEzzuChat({api, context, act, accountChanged}) {
       scrollLatest();
       bubble('user',question+(image?'\nScreenshot attached':''));
       if(thread.title==='New chat') thread.title=question.slice(0,60);
-      input.value='';
-      thread.draft='';
-      thread.attachment=null;
-      drawAttachment();
+      if(!options.keepDraft) {
+        input.value='';
+        thread.draft='';
+        thread.attachment=null;
+        drawAttachment();
+      }
       renderHistory();
     }
     if(!navigator.onLine) {
@@ -405,7 +413,7 @@ export function createEzzuChat({api, context, act, accountChanged}) {
       return;
     }
     const job=request={controller:new AbortController(),orderId:options.orderId || page.order?.id || thread.orderId,
-      question,image:Boolean(image),history:options.history || thread.history};
+      question,image:Boolean(image),history:options.history || thread.history,helpKey:options.helpKey};
     job.timeout=setTimeout(()=>job.controller.abort(),30000);
     setStatus();
     busy(true);
@@ -420,7 +428,7 @@ export function createEzzuChat({api, context, act, accountChanged}) {
     let streamed='';
     try {
       const data={question,history:job.history,accountId:page.accountId,screen:page.key,orderId:options.orderId || page.order?.id,
-        followupOrderId:thread.orderId,branch:options.branch || page.selectedBranch,recordBranch:page.order?.branch_id,brand:page.selectedBrand,field:selectedField};
+        followupOrderId:thread.orderId,previousHelp:thread.helpKey,helpKey:options.helpKey,branch:options.branch || page.selectedBranch,recordBranch:page.order?.branch_id,brand:page.selectedBrand,field:selectedField};
       let payload={data};
       if(image) {
         const multipart=new FormData();
@@ -445,6 +453,7 @@ export function createEzzuChat({api, context, act, accountChanged}) {
         setStatus('Ask again when the workspace is live to verify the order.');
         return;
       }
+      thread.helpKey=result.helpKey;
       if(result.clearOrder) thread.orderId=null;
       if(result.orderId) thread.orderId=result.orderId;
       if(result.remember) thread.history=[...job.history,{question,reply:result.text.slice(0,1800)}].slice(-4);
@@ -469,6 +478,29 @@ export function createEzzuChat({api, context, act, accountChanged}) {
     }
   }
 
+  const pressAnimations=new WeakMap();
+  widget.addEventListener('click',event=>{
+    const control=event.target.closest('button, summary, a[href]');
+    if(!control || control.disabled || control.closest('[inert]') || reduced.matches) return;
+    pressAnimations.get(control)?.cancel();
+    const motion=control.animate([
+      {scale:'.94',offset:0},{scale:'1.055',offset:.44},{scale:'1',offset:1}
+    ],{duration:390,easing:'cubic-bezier(.2,.7,.25,1)'});
+    pressAnimations.set(control,motion);
+    const rect=control.getBoundingClientRect();
+    if(!rect.width||!rect.height) return;
+    control.querySelector(':scope > .ezzu-click-wave')?.remove();
+    const wave=document.createElement('span');
+    wave.className='ezzu-click-wave';
+    wave.setAttribute('aria-hidden','true');
+    wave.style.left=(event.detail?Math.min(rect.width,Math.max(0,event.clientX-rect.left)):rect.width/2)+'px';
+    wave.style.top=(event.detail?Math.min(rect.height,Math.max(0,event.clientY-rect.top)):rect.height/2)+'px';
+    control.append(wave);
+    wave.animate(
+      [{opacity:.65,scale:.18},{opacity:0,scale:Math.max(rect.width,rect.height)/15+2}],
+      {duration:610,easing:'cubic-bezier(.14,.75,.3,1)'}
+    ).finished.then(()=>wave.remove(),()=>wave.remove());
+  },{capture:true});
   launcher.onclick=()=>show(!opened());
   panel.addEventListener('click',event=>{
     const command=event.target.closest('[data-ezzu-command]')?.dataset.ezzuCommand;
@@ -479,6 +511,7 @@ export function createEzzuChat({api, context, act, accountChanged}) {
       expand.setAttribute('aria-label',expanded?'Restore narrow Ezzu':'Expand Ezzu');
       showHistory(expanded);
     }
+    if(command==='guide') void ask('App guide',{keepDraft:true});
     if(command==='history') {
       const open=widget.dataset.history!=='true';
       showHistory(open);

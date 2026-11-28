@@ -845,7 +845,7 @@ body:has(#ezzu-widget:popover-open) #notice { right:135px; }
   }
   .ezzu-head { padding:10px max(12px,env(safe-area-inset-right)) 10px max(12px,env(safe-area-inset-left)); }
   .ezzu-tools button { min-width:42px; min-height:42px; }
-  .ezzu-tools button span,.ezzu-tools [data-ezzu-command=expand] { display:none; }
+  .ezzu-tools button span:not(.ezzu-click-wave),.ezzu-tools [data-ezzu-command=expand] { display:none; }
   .ezzu-scroll { padding:16px 13px; }
   #ezzu-widget[data-expanded=true][data-history=true] #ezzu-history { position:absolute; width:min(265px,83%); }
 }
@@ -882,4 +882,82 @@ body:has(#ezzu-widget:popover-open) #notice { right:135px; }
   #ezzu-launcher:hover::before,#ezzu-widget[data-open=true] button:hover::before { animation:ezzu-sweep 720ms ease-out; }
   @keyframes ezzu-sweep { 0%{opacity:0;transform:translateX(-100%)} 25%,70%{opacity:.8} 100%{opacity:0;transform:translateX(100%)} }
   #ezzu-widget[data-open=true] .ezzu-sources[open] div { animation:ezzu-in 275ms var(--ezzu-ease) both; }
+}
+
+/* Ezzu interaction motion stays inside the launcher and the sidebar. */
+#ezzu-chat {
+  background:radial-gradient(ellipse at 100% 0%,#e7f4e9 0,transparent 43%),#fcfdf9;
+  transform:translateX(46px) scale(.975);
+  transition:opacity 270ms ease,transform 620ms var(--ezzu-ease),visibility 0s linear 280ms,width 470ms var(--ezzu-ease);
+}
+#ezzu-widget[data-open=true] #ezzu-chat { transform:none; }
+.ezzu-head { position:relative; isolation:isolate; overflow:hidden; }
+.ezzu-head::after {
+  content:''; z-index:-1; pointer-events:none; position:absolute; inset:-80% -16% -70% 25%;
+  background:radial-gradient(ellipse at 60% 50%,#94e99458,transparent 66%);
+  transform:translateX(8%) rotate(-15deg); opacity:.8;
+}
+.ezzu-head .ezzu-avatar { box-shadow:inset 0 1px #ffffff40,0 5px 15px #082d2280; }
+.ezzu-welcome-mark {
+  background:radial-gradient(circle at 22% 5%,#65bc70,#237650 53%,#154737 100%);
+  box-shadow:0 10px 28px #174a3440,inset 0 1px #d8f9d880;
+}
+.ezzu-starters button { background:linear-gradient(148deg,#ffffff,#eff8f0); }
+.ezzu-turn.ezzu-assistant { background:linear-gradient(143deg,#eef9ef,#e5f0e8); }
+.ezzu-assistant:has(.ezzu-actions button) .ezzu-actions {
+  padding-top:4px; gap:6px;
+}
+#ezzu-chat :where(button,summary,a[href]):not(.ezzu-jump),#ezzu-launcher { position:relative; isolation:isolate; }
+#ezzu-chat :where(button,summary):not(.ezzu-jump),#ezzu-launcher { overflow:hidden; }
+.ezzu-click-wave {
+  position:absolute; pointer-events:none; z-index:2; width:28px; height:28px; border-radius:50%;
+  translate:-50% -50%; background:radial-gradient(circle,#c1f8cbaa,#76d193b0 39%,#e4ffe3aa 52%,transparent 70%);
+}
+.ezzu-tools .ezzu-click-wave,#ezzu-launcher .ezzu-click-wave {
+  background:radial-gradient(circle,#dfffebb0,#e0ffe4a0 48%,transparent 72%);
+}
+#ezzu-chat button:active:not(:disabled),#ezzu-chat summary:active { scale:.965; }
+.ezzu-compose { transition:border-color 230ms ease,box-shadow 320ms var(--ezzu-ease); }
+.ezzu-compose:focus-within { box-shadow:0 0 0 2px #bce6ca,0 8px 20px #134a2c18; }
+@media (hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference) {
+  #ezzu-chat button:where(:not(:disabled)),#ezzu-chat a[href],#ezzu-launcher {
+    transition:translate 280ms var(--ezzu-ease),box-shadow 320ms var(--ezzu-ease),background-color 230ms ease,border-color 230ms ease;
+  }
+  #ezzu-chat button:not(:disabled):hover { translate:0 -1px; box-shadow:0 4px 10px #15452d20; }
+  .ezzu-tools button:not(:disabled):hover { box-shadow:0 4px 12px #092c2360; }
+}
+@media (prefers-reduced-motion:no-preference) {
+  #ezzu-widget[data-open=true] .ezzu-head::after { animation:ezzu-aurora 8s ease-in-out infinite alternate; }
+  #ezzu-widget[data-open=true] .ezzu-avatar { animation:ezzu-avatar-arrive 670ms var(--ezzu-ease) both; }
+  #ezzu-widget[data-open=true] .ezzu-welcome h3 { animation:ezzu-in 630ms var(--ezzu-ease) 45ms both; }
+  #ezzu-widget[data-open=true] .ezzu-welcome-mark { animation:ezzu-avatar-arrive 780ms var(--ezzu-ease) both; }
+  #ezzu-widget[data-open=true] .ezzu-starters button { animation:ezzu-in 590ms var(--ezzu-ease) both; }
+  #ezzu-widget[data-open=true] .ezzu-turn.ezzu-new { animation:ezzu-bubble-arrive 545ms var(--ezzu-ease) both; }
+  #ezzu-widget[data-open=true] .ezzu-attachment,#ezzu-widget[data-open=true] .ezzu-jump {
+    animation:ezzu-in 410ms var(--ezzu-ease) both;
+  }
+  #ezzu-widget[data-open=true][data-state=thinking] .ezzu-avatar svg { animation:ezzu-think 1.45s ease-in-out infinite; }
+  #ezzu-widget[data-open=true][data-state=replying] .ezzu-avatar svg { animation:ezzu-avatar-arrive 560ms var(--ezzu-ease); }
+  @keyframes ezzu-aurora {
+    from { transform:translateX(-11%) rotate(-19deg) scale(.92); opacity:.48; }
+    to { transform:translateX(19%) rotate(-8deg) scale(1.12); opacity:.92; }
+  }
+  @keyframes ezzu-avatar-arrive {
+    0% { transform:translateY(12px) rotate(-12deg) scale(.76); opacity:.15; }
+    54% { transform:translateY(-2px) rotate(3deg) scale(1.09); opacity:1; }
+    to { transform:none; opacity:1; }
+  }
+  @keyframes ezzu-bubble-arrive {
+    0% { transform:translateY(9px) scale(.97); opacity:0; }
+    58% { transform:translateY(-1px) scale(1.008); opacity:1; }
+    to { transform:none; opacity:1; }
+  }
+  @keyframes ezzu-think {
+    50% { transform:translateY(-3px) rotate(-7deg) scale(1.08); }
+  }
+}
+@media (prefers-reduced-motion:reduce) {
+  #ezzu-widget,#ezzu-widget *,#ezzu-widget *::before,#ezzu-widget *::after {
+    animation:none !important; transition:none !important;
+  }
 }

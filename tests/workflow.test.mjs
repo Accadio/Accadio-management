@@ -232,6 +232,35 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     assert.equal(response.status,415);
     assert.match((await response.json()).error,/Screenshot help is unavailable/);
   });
+  await t.test('Ezzu handbook browses and remembers only the signed-in workspace’s approved help',async()=>{
+    const ask=async(account,question,context={})=>verify(await request('/api/ezzu',account,{question,...context}));
+    const routes={owner:'settings',packing:'dispatch',maker:'production',rider1:'delivery'};
+    for(const [account,route] of Object.entries(routes)) {
+      const index=await ask(account,'App guide');
+      assert.equal(index.mode,'local');
+      assert.ok(index.links.some(item=>item.action==='learn:'+route));
+      if(account!=='owner') assert.ok(index.links.every(item=>item.action!=='learn:settings'));
+    }
+    const help=await ask('packing','How do I reserve a cake for an order?');
+    assert.equal(help.helpKey,'stock');
+    assert.match(help.text,/Confirm reservation/);
+    assert.equal(help.links[0].action,'nav:stock');
+    const followup=await ask('packing','Where do I find it?',{previousHelp:help.helpKey});
+    assert.equal(followup.helpKey,'stock');
+    assert.equal(followup.links[0].label,'Ready Stock');
+    const formHelp=await ask('owner','What does Idle minutes mean?');
+    assert.match(formHelp.text,/1 to 120 minutes/);
+    const blockedField=await ask('rider1','What does Idle minutes mean?');
+    assert.doesNotMatch(blockedField.text,/1 to 120 minutes/);
+    const forbidden=await ask('rider1','Show me Business Settings',{helpKey:'settings'});
+    assert.match(forbidden.text,/isn’t available in your workspace/);
+    assert.equal(forbidden.links[0].action,'ask-guide');
+    const general=await ask('packing','Write a birthday message',{previousHelp:help.helpKey});
+    assert.equal(general.helpKey,undefined);
+    assert.equal(general.providerDiagnostic,'key-missing');
+    const live=await ask('rider2','Where is order #1046?',{previousHelp:'delivery'});
+    assert.equal(live.orderId,undefined);
+  });
   await t.test('Ezzu curated sources apply publication, expiry, profile and role rules',async()=>{
     const manage=(who,data)=>request('/api/ezzu/support',who,data);
     const ask=(who,question)=>request('/api/ezzu',who,{question});
