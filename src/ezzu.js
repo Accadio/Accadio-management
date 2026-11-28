@@ -1,5 +1,5 @@
 import { ezzuBranch, ezzuOrder } from './orders.js';
-import { body, output, query, textField } from './shared.js';
+import { body, businessDate, ensure, output, query, textField } from './shared.js';
 
 // Approved generic wording. A configured provider only sees these entries.
 const guide = {
@@ -31,7 +31,7 @@ const guide = {
     ['Open your order after accepting pickup to record Cash or UPI. Admin verifies the entry. Report collected cash when handing it over.',
       'Pickup accept cheytha shesham order thurannu Cash allenkil UPI record cheyyuka. Admin verify cheyyum. Cash kaimaarumbol handover report cheyyuka.',
       'ഓർഡർ കൈപ്പറ്റിയ ശേഷം Cash അല്ലെങ്കിൽ UPI രേഖപ്പെടുത്തുക. Admin സ്ഥിരീകരിക്കും. പണം കൈമാറുമ്പോൾ അത് രേഖപ്പെടുത്തുക.'],
-    [['My Deliveries','nav:delivery'],['+ Record Payment',''],['Report cash handover','']]
+    [['My Deliveries','nav:delivery'],['Cash Settlements','nav:cash'],['+ Record Payment',''],['Report cash handover','']]
   ],
   adminCash: [
     ['Open the source order to review pending payments and cash handovers. Review the entry before verification.',
@@ -69,6 +69,12 @@ const guide = {
       'ജീവനക്കാരന്റെ അക്കൗണ്ടിൽ Password reset ഉപയോഗിച്ച് ഒറ്റത്തവണ ലിങ്ക് ഉണ്ടാക്കാം.'],
     [['Business Settings','nav:settings'],['Staff & Access','staff-access'],['Password reset','']]
   ],
+  access: [
+    ['Open Staff & Access to review the person’s role and branch permissions, then save any changes there.',
+      'Aalude role-um branch access-um Staff & Access-il nokkuka. Maatangal avide save cheyyuka.',
+      'ജീവനക്കാരന്റെ റോളും ബ്രാഞ്ച് അനുമതികളും Staff & Access-ൽ പരിശോധിച്ച് മാറ്റങ്ങൾ അവിടെ സൂക്ഷിക്കുക.'],
+    [['Staff & Access','staff-access']]
+  ],
   inspect: [
     ['Choose the workspace, branch and staff member to inspect their read-only queue as Admin.',
       'Workspace, branch, staff member select cheythu Admin aayi read-only queue kaanuka.',
@@ -80,7 +86,10 @@ const guide = {
 const l = (lang, messages) => messages[lang] || messages[0];
 const language = question => /[\u0d00-\u0d7f]/.test(question) ? 2 :
   /\b(ente|ethanu|etha|evide|maariyo|engane|venam|cheyy|cheyyam|undo|aano|njan|ini|kittiyo|poyo)\b/i.test(question) ? 1 : 0;
-const link = (label,action) => ({label,action});
+const link = (label,action,focus) => ({label,action,focus});
+const identifier = value => typeof value==='string' && /^[\w-]{8,80}$/.test(value) ? value : '';
+const currency = new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR'});
+const credentials = /(?:password|api[ _-]?key|reset[ _-]?token|session[ _-]?secret)\s*[:=]\s*\S|\bBearer\s+\S|\bsk-[\w-]{12,}/i;
 const timeIST = value => value && Number.isFinite(Date.parse(value)) ?
   new Intl.DateTimeFormat('en-IN',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Kolkata'}).format(new Date(value))+' IST' : '';
 const noRecord = ['I couldn’t verify an order in your workspace. Open the order you’re allowed to view and try again.',
@@ -100,8 +109,9 @@ function describeOrder(order, user, lang, revision) {
   const {state,status,last_event} = order;
   const stage = {
     draft:['Packing','Submit to Production'],submitted:['Production','Accept for Production'],
-    preparing:['Production',state.needsAck?'Acknowledge revision':'Record preparation'],
-    ready:['Packing',!state.check?.packerId?'Record packing checks':'Verify packing'],
+    preparing:['Production',state.needsAck?'Acknowledge revision':state.lines.some(line=>!line.ready&&!line.assigneeId)?'Assign maker':'Record preparation'],
+    ready:['Packing',state.packingAcknowledged?.revision!==order.revision?'Acknowledge Packing handoff':
+      !state.check?.packerId?'Record packing checks':'Verify packing'],
     verified:['Packing',state.type==='delivery'?'Assign rider':state.type==='pickup'?'Confirm counter handover':'Dispatch cakes'],
     assigned:['Delivery Rider','Accept pickup'],picked_up:['Delivery Rider','Start delivery'],
     out:['Delivery Rider','Mark arrived'],arrived:['Delivery Rider','Record proof & deliver'],
@@ -125,6 +135,8 @@ function describeOrder(order, user, lang, revision) {
       l(lang,['Rider pickup acknowledgment pending.','Rider pickup acknowledge cheyyan baaki aanu.','റൈഡർ കൈപ്പറ്റിയത് സ്ഥിരീകരിക്കാനുണ്ട്.']) :
       l(lang,['The dispatch time could not be verified.','Dispatch time verify cheyyan pattiyilla.','ഡിസ്‌പാച്ച് സമയം സ്ഥിരീകരിക്കാനായില്ല.']));
   }
+  if(status==='ready' && state.check?.packerId===user.id) sentence.push(l(lang,
+    ['Another authorised employee must use Verify packing.','Vere authorised staff aanu Verify packing cheyyendathu.','മറ്റൊരു അംഗീകൃത ജീവനക്കാരൻ Verify packing ഉപയോഗിക്കണം.']));
   if(status==='verified' && state.type==='delivery') sentence.push(l(lang,
     ['Packing verification is complete. Rider assignment and dispatch are pending.','Packing verify cheythu. Rider assignment-um dispatch-um baaki aanu.','Packing പരിശോധന പൂർത്തിയായി. റൈഡറെ നിയോഗിക്കാനും അയയ്ക്കാനും ബാക്കിയുണ്ട്.']));
   if(revision && user.role!=='rider') sentence.push(l(lang,['Current revision','Ippozhathe revision','നിലവിലെ പതിപ്പ്'])+' '+order.revision+'. '+
@@ -132,7 +144,11 @@ function describeOrder(order, user, lang, revision) {
     (order.cake_revision?' '+order.cake_revision:''));
   if(stage && (status!=='assigned' || timeIST(state.dispatch?.assignedAt)))
     sentence.push(l(lang,['Next action','Adutha step','അടുത്ത നടപടി'])+' · '+stage.join(' · '));
-  return {text:sentence.join('\n'),links:[link(user.role==='rider'?'Open Order':order.number,'order:'+order.id)],orderId:order.id};
+  const links=[link(user.role==='rider'?'Open Order':order.number,'order:'+order.id)];
+  if (stage && !(stage[1]==='Verify packing' && state.check?.packerId===user.id)
+      && !(user.role==='admin' && stage[1]==='Record preparation') && (user.role==='admin' || {'Packing':'packing','Production':'production','Delivery Rider':'rider'}[stage[0]]===user.role)
+      && (status!=='assigned' || timeIST(state.dispatch?.assignedAt))) links.push(link(stage[1],'order:'+order.id,stage[1]));
+  return {text:sentence.join('\n'),links,orderId:order.id};
 }
 
 function closingProposal(question, current) {
@@ -176,21 +192,32 @@ async function genericAnswer(env,topic,lang) {
 
 export async function askEzzu(request,env,user) {
   const data=await body(request);
+  ensure(!data.accountId || data.accountId===user.id,'The signed-in account changed. Reopen Ask Ezzu.',409);
   const question=textField(data.question,600,true);
   const lang=language(question);
   const local = (text,links=[],extra={}) => output({text:l(lang,text),links,mode:'local',...extra});
+  if (credentials.test(question)) return local(['Please keep credentials private. Ask about password recovery instead.',
+    'Credentials private aayi vekkanam. Password recovery steps chodikkam.',
+    'രഹസ്യ വിവരങ്ങൾ പങ്കിടരുത്. പാസ്‌വേഡ് വീണ്ടെടുക്കാനുള്ള മാർഗം ചോദിക്കാം.']);
   const q=question.toLowerCase();
   const admin=user.role==='admin';
-  if(/password|reset token|api key|session secret|പാസ്‌?വേഡ്|password hash|bearer\s/i.test(q))
+  if(/password|reset token|api key|session secret|പാസ്‌?വേഡ്|പാസ്‌?വേർഡ്|password hash|bearer\s/i.test(q))
     return output(await genericAnswer(env,admin&&/staff|reset|employee|rider|password of|password for/.test(q)?'reset':'account',lang));
   if(admin && /switch workspace|inspect .*queue|view .*workspace/.test(q)) return output(await genericAnswer(env,'inspect',lang));
-  const id=typeof data.orderId==='string' && /^[\w-]{8,80}$/.test(data.orderId) ? data.orderId : '';
+  if(admin && /staff.*(?:access|permission|role)|(?:change|edit|assign).*\b(?:permissions?|staff role)\b/.test(q))
+    return output(await genericAnswer(env,'access',lang));
+  const payment=/balance|amount (?:due|to collect)|paid|pending payment|cash (?:held|to hand over)|(?:the|this|its) payment|ബാക്കി|പണം/.test(q);
+  const followup=/\b(who|next|when|where|it|that|same|this|now|stuck|acknowledg\w*|pending|revision|dispatch\w*|delivery|status|message|maariyo|ini|aaru|entha|evide)\b|അടുത്ത|ആരാണ്|എന്ത്|മാറി|സ്ഥിതി|എപ്പോൾ|ഈ ഓർഡർ/.test(q) || payment;
+  const thread=identifier(data.followupOrderId);
+  const page=identifier(data.orderId);
+  const id=followup && !/this order|ഈ ഓർഡർ/.test(q) ? thread || page : page || thread;
   const branch=typeof data.branch==='string' && /^[\w-]{1,80}$/.test(data.branch) ? data.branch : '';
   const reference=question.match(/\bAC-[A-Z0-9]{4,16}\b|#\d{4,12}|\border\s+\d{4,12}\b/i)?.[0]?.toUpperCase().replace(/^(#|ORDER\s+)/,'AC-');
-  const lookup=(next=false)=>ezzuOrder(env.DB,user,{id:reference?'':id,number:reference,branch,next});
+  const lookup=(next=false,money=false,foundId=id)=>ezzuOrder(env.DB,user,{id:reference?'':foundId,number:reference,
+    branch:next || (!reference && !foundId) ? branch : '',next,money});
   if(/report a problem|report (a )?bug|screenshot|bug report|പ്രശ്നം/.test(q)) {
-    const order=(id||reference) && await lookup();
-    if((id||reference) && !order) return local(noRecord);
+    const order=(page||reference) && await lookup(false,false,page);
+    if((page||reference) && !order) return local(noRecord,[],{clearOrder:true});
     const screen=/^[a-z-]{1,32}$/.test(data.screen??'') ? data.screen : 'workspace';
     const detail=question.match(/^(?:report a problem|report (?:a )?bug)\s*[:\-–]\s*(.{1,400})$/i)?.[1];
     const draft=[detail,'Screen: '+(screen||'workspace'),order&&'Order: '+order.number].filter(Boolean).join('\n');
@@ -198,7 +225,7 @@ export async function askEzzu(request,env,user) {
       'Draft review cheyyuka. Venamenkil screenshot add cheyyam. Submit kazhinjal ticket kittum.',
       'കരട് പരിശോധിച്ച് ആവശ്യമെങ്കിൽ സ്ക്രീൻഷോട്ട് ചേർക്കുക. സമർപ്പിച്ച ശേഷം ടിക്കറ്റ് ലഭിക്കും.'],[link('Report a Problem','report')],{draft,orderId:order?.id,orderNumber:order?.number});
   }
-  if(/closing time|close at|closing hours|opening hours/.test(q)) {
+  if(/closing time|close at|closing hours|opening hours|close cheyy|അടയ്ക്കുന്ന സമയം|അടയ്ക്കാനുള്ള സമയം/.test(q)) {
     if(!admin) return local(['Only Admin/Owner can review changes to branch hours.','Branch hours Admin/Owner maathram maattam.','ബ്രാഞ്ച് സമയം Admin/Owner-ന് മാത്രമേ മാറ്റാനാകൂ.']);
     const target=await ezzuBranch(env.DB,user,branch);
     if(!target) return local(['Choose a branch you can manage in Ask Ezzu and ask again.','Ask Ezzu-il manage cheyyan access ulla branch select cheythu veendum chodikkuka.','Ask Ezzu-ൽ കൈകാര്യം ചെയ്യാൻ അനുമതിയുള്ള ബ്രാഞ്ച് തിരഞ്ഞെടുത്ത് വീണ്ടും ചോദിക്കുക.']);
@@ -223,13 +250,31 @@ export async function askEzzu(request,env,user) {
     order?[link(order.number,'order:'+order.id)]:[link(admin?'Orders':'Order Queue','nav:orders')],{orderId:order?.id});
   }
   const myNext=user.role==='rider' && !reference && /next.*deliver|deliver.*etha|ente.*delivery|അടുത്ത.*ഡെലിവറി/.test(q);
-  const howTo=/^\s*(how (do|can)|engane|എങ്ങനെ)/.test(q) && !reference;
-  if((id && !howTo) || reference || myNext) {
-    const order=await lookup(myNext);
-    if(!order) return local(myNext ? ['No active delivery is assigned to you.','Ningalkku active delivery assign cheythittilla.','നിങ്ങൾക്ക് സജീവ ഡെലിവറി നിയോഗിച്ചിട്ടില്ല.'] : noRecord);
-    return output({...describeOrder(order,user,lang,/revision|message|maariyo|മാറി/.test(q)),mode:'local'});
+  const howTo=/\bhow (do|can|to)\b|engane|എങ്ങനെ/.test(q) && !reference;
+  const shiftQuestion=user.role==='rider' && /shift|phone|vehicle|ഷിഫ്റ്റ്/.test(q);
+  const stockCount=admin && !reference && /stock|batch|സ്റ്റോക്ക്/.test(q) && /how many|available|quantity|ethra|എത്ര/.test(q);
+  if(stockCount) {
+    const {quantity}=await query(env.DB,`SELECT SUM(lot.quantity-lot.reserved-lot.consumed) AS quantity
+      FROM finished_cake_lots lot JOIN staff_scopes s ON s.staff_id=? AND s.brand_id=lot.brand_id AND s.branch_id=lot.branch_id
+      WHERE (?='' OR lot.branch_id=?) AND lot.expires_on>=?`,user.id,branch,branch,businessDate()).first();
+    if(quantity===null) return local(['No unexpired batches are recorded in this stock view.','Ee stock view-il expiry kazhiyatha batch record cheythittilla.',
+      'ഈ സ്റ്റോക്ക് കാഴ്ചയിൽ കാലാവധി കഴിയാത്ത ബാച്ചുകൾ രേഖപ്പെടുത്തിയിട്ടില്ല.'],[link('Ready Stock','nav:stock')]);
+    return local(['Available cakes in this stock view','Ee stock view-il available cakes','ഈ സ്റ്റോക്ക് കാഴ്ചയിൽ ലഭ്യമായ കേക്കുകൾ']
+      .map(label=>label+' · '+quantity),[link('Ready Stock','nav:stock')]);
   }
-  if(user.role==='rider' && /shift|phone|vehicle|ഷിഫ്റ്റ്/.test(q)) {
+  if((id && !howTo && !shiftQuestion && (followup || page)) || reference || myNext) {
+    const order=await lookup(myNext,payment && (admin || user.role==='rider'));
+    if(!order) return local(myNext ? ['No active delivery is assigned to you.','Ningalkku active delivery assign cheythittilla.','നിങ്ങൾക്ക് സജീവ ഡെലിവറി നിയോഗിച്ചിട്ടില്ല.'] : noRecord,[],{clearOrder:true});
+    const answer=describeOrder(order,user,lang,/revision|message|maariyo|മാറി/.test(q));
+    if(order.money) {
+      const amounts=[[['Verified payments','Verify cheytha payments','സ്ഥിരീകരിച്ച പണമടവുകൾ'],order.money.verified],
+        [['Balance due','Baaki','അടയ്ക്കാനുള്ള തുക'],order.money.due]];
+      if(user.role==='rider') amounts.push([['Your verified cash awaiting handover','Ningal handover cheyyenda verified cash','നിങ്ങൾ കൈമാറാനുള്ള സ്ഥിരീകരിച്ച പണം'],order.money.cashHeld]);
+      answer.text+='\n'+amounts.map(([labels,amount])=>l(lang,labels)+' · '+currency.format(amount/100)).join('\n');
+    }
+    return output({...answer,mode:'local'});
+  }
+  if(shiftQuestion && !howTo) {
     const active=await query(env.DB,`SELECT p.label AS phone,v.label AS vehicle,s.started_at FROM rider_shifts s
       JOIN shift_assets p ON p.id=s.phone_id JOIN shift_assets v ON v.id=s.vehicle_id
       WHERE s.rider_id=? AND s.ended_at IS NULL LIMIT 1`,user.id).first();
@@ -237,9 +282,15 @@ export async function askEzzu(request,env,user) {
       [ 'Active shift','Shift active aanu','ഷിഫ്റ്റ് സജീവമാണ്' ].map(message=>message+' · '+timeIST(active.started_at)+'\n'+active.phone+' · '+active.vehicle),
       [link('My Shift','nav:shift')]);
   }
+  if(admin && !reference && /reports?|analytics|റിപ്പോർട്ട്|റിപ്പോര്‍ട്ട്/.test(q)) return local([
+    'Open Reports & Analytics. Use the date, brand and branch filters to review the operations you can access.',
+    'Reports & Analytics thurakkuka. Access ulla operations nokkan date, brand, branch filter use cheyyuka.',
+    'Reports & Analytics തുറക്കുക. അനുമതിയുള്ള കണക്കുകൾ കാണാൻ തീയതി, ബ്രാൻഡ്, ബ്രാഞ്ച് ഫിൽട്ടറുകൾ ഉപയോഗിക്കുക.'
+  ],[link('Reports & Analytics','nav:reports')]);
   const stock=/stock|batch|reserve|സ്റ്റോക്ക്/.test(q) || data.screen==='stock';
   const topic = stock && user.role!=='rider' ? (user.role==='production'?'addStock':'stock') :
     /my account|account settings/.test(q)?'account':
+    user.role==='rider' && shiftQuestion?'shift':
     user.role==='packing' && (/book|new order|order entry/.test(q)||data.screen==='orders')?'order':
     admin && /cash|settlement|payment/.test(q)?'adminCash':
     user.role==='rider'?(/cash|payment|upi|handover|പണം/.test(q)?'cash':'shift'):user.role;

@@ -13,7 +13,35 @@
   <a class="skip" href="#content">Skip to content</a>
   <div id="app"><main id="content" class="starting">Loading ACCADIO…</main></div>
   <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
-  <dialog id="ezzu-dialog" class="invoice-drawer" aria-labelledby="ezzu-title"></dialog>
+  <div id="ezzu-widget" popover="manual" hidden>
+    <section id="ezzu-chat" role="region" aria-labelledby="ezzu-title" inert>
+      <header class="ezzu-head">
+        <div><h2 id="ezzu-title">Ezzu AI</h2><p class="ezzu-context"></p></div>
+        <div class="ezzu-tools">
+          <button type="button" data-ezzu-command="new">New Chat</button>
+          <button type="button" data-ezzu-command="minimise" aria-label="Minimise Ezzu" title="Minimise">−</button>
+          <button type="button" data-ezzu-command="close" aria-label="Close Ezzu" title="Close and clear chat">×</button>
+        </div>
+      </header>
+      <div class="ezzu-messages" role="log" aria-label="Conversation" tabindex="0"></div>
+      <form id="ezzu-form" class="ezzu-form">
+        <div class="ezzu-starters" aria-label="Suggested questions"></div>
+        <label class="ezzu-branch" hidden>Branch <select name="branch" aria-label="Branch"></select></label>
+        <p id="ezzu-status" role="status"></p>
+        <div class="ezzu-compose">
+          <textarea name="question" aria-label="Ask a question" placeholder="Ask a question…" required maxlength="600" rows="2"></textarea>
+          <button type="submit" class="btn primary">Send</button>
+        </div>
+      </form>
+    </section>
+    <button id="ezzu-launcher" type="button" aria-controls="ezzu-chat" aria-expanded="false" aria-label="Ask Ezzu" title="Ask Ezzu">
+      <svg viewBox="0 0 32 32" width="30" height="30" fill="none" aria-hidden="true">
+        <path d="M25 19c0 4-3.6 6.5-8 6.5h-1l-4.8 2v-3C7.7 23.4 6 21.5 6 18c0-4.9 4.1-8 10.6-8 1.8 0 3.2.2 4.4.7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M23 4c.8 3 2 4.2 5 5-3 .8-4.2 2-5 5-.8-3-2-4.2-5-5 3-.8 4.2-2 5-5Z" fill="currentColor"/>
+        <circle cx="12" cy="18" r="1.25" fill="currentColor"/><circle cx="17" cy="18" r="1.25" fill="currentColor"/><circle cx="22" cy="18" r="1.25" fill="currentColor"/>
+      </svg>
+    </button>
+  </div>
   <div id="privacy-shield" role="status">Checking access…</div>
   <div id="notice" role="status" aria-live="polite"></div>
   <div id="mouse-arrow" popover="manual" aria-hidden="true"><i></i></div>

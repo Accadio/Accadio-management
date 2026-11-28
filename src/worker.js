@@ -8,6 +8,7 @@ import { changeShift } from './shifts.js';
 import page from '../public/index.html';
 import styles from '../public/app.css';
 import script from '../public/app.js';
+import ezzuScript from '../public/ezzu-chat.js';
 import tvScript from '../public/tv.js';
 import printGuard from '../public/print-guard.js';
 import { currentUser, identity, signIn, signOut, unlockTv } from './auth.js';
@@ -29,6 +30,7 @@ const assets = new Map([
   ['/', [page, 'text/html; charset=utf-8']],
   ['/app.css', [styles, 'text/css; charset=utf-8']],
   ['/app.js', [script, 'application/javascript; charset=utf-8']],
+  ['/ezzu-chat.js', [ezzuScript, 'application/javascript; charset=utf-8']],
   ['/tv.js', [tvScript, 'application/javascript; charset=utf-8']],
   ['/print-guard.js', [printGuard, 'application/javascript; charset=utf-8']]
 ]);
@@ -190,6 +192,7 @@ async function handle(request, env) {
   }
   if (method === 'GET' && path === '/api/workspace') {
     const result=await workspace(env.DB,user);
+    result.accountId=user.id;
     const settings=await query(env.DB,'SELECT * FROM business_settings WHERE demo=?',user.demo).first();
     if(user.role==='admin') result.settings=settings;
     result.branding=settings && {name:settings.business_name,logoId:settings.logo_id,openingHours:settings.opening_hours};

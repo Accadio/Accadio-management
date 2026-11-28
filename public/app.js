@@ -1,3 +1,4 @@
+import { createEzzuChat } from '/ezzu-chat.js';
 import { createTv, tvPreferences, saveTvPreferences } from '/tv.js';
 
 const app = document.querySelector('#app');
@@ -67,7 +68,22 @@ const roleIcon = { admin: 'chart', packing: 'box', production: 'cake', rider: 't
 const alertIcon = { ready: 'check', overdue: 'clock', design: 'calendar', revision: 'board', failed: 'alert', cash: 'money' };
 let inspectionSelection = {role:'production',branch:'',staff:''};
 let inspection = null;
-const ezzu = document.querySelector('#ezzu-dialog');
+const ezzu = createEzzuChat({api, context:()=>({
+  role:user?.role, accountId:user?.id, key:current, screen:menu[user?.role]?.find(([key])=>key===current)?.[2],
+  order:ezzuPageOrder(),
+  scopes:context?.scopes, selectedBranch
+}),act:useEzzuAction,accountChanged:reloadWorkspaceAccount});
+function ezzuPageOrder() {
+  if (!dialog.open) return null;
+  const invoice = dialog.querySelector('[data-invoice]')?.dataset.invoice;
+  if (invoice) return context?.orders.find(order=>order.id===invoice) ||
+    {id:invoice,number:dialog.querySelector('#dialog-title')?.textContent};
+  return dialog.querySelector('.detail-top,#action-form') ? detailOrder : null;
+}
+function mountEzzu() {
+  ezzu.mount(dialog.open ? dialog : document.body, Boolean(user && !tvPending && !tv.isActive() &&
+    !document.documentElement.classList.contains('privacy-shielded')));
+}
 const canPack = () => ['admin', 'packing'].includes(user.role);
 let user, context, demo, current = 'home', selectedBrand = '', selectedBranch = '', detailOrder = null, menuOpen = false;
 let stock, filters = {}, refreshRunning = false, noticeTimer, sound = null;
@@ -78,11 +94,7 @@ function showConnection(status) {
   connectionStatus = status;
   const indicator = document.querySelector('#connection-status');
   if (indicator && indicator.textContent!==status) indicator.textContent = status;
-  if (status !== 'Live' && ezzu.open && ezzu.dataset.resultOrder) {
-    ezzu.querySelector('#ezzu-status').textContent = status+' · Ask again to verify the latest order status.';
-    ezzu.querySelector('#ezzu-result').replaceChildren();
-    delete ezzu.dataset.resultOrder;
-  }
+  ezzu.connection(status);
 }
 const tvDraftStorage = 'accadio-tv-draft';
 const tvSignal = 'accadio-tv-change';
@@ -224,7 +236,6 @@ function render({ preserve = false, slide = false } = {}) {
       <div class="mast-actions">${user.role==='admin' && current==='home' ? `<form id="home-search"><input aria-label="Search orders" id="home-query" type="search" placeholder="Search orders" required><button type="submit" aria-label="Find orders" class="icon-btn">${icon('search')}</button></form>
           ${button('Alerts ('+pending+')','nav:alerts','secondary','bell')}${button('Open TV Mode','nav:tv','primary','tv')}<details class="account-menu"><summary>${esc(initials(user.name))}</summary><div><strong>${esc(user.name)}</strong>${button('Sign out','signout','ghost')}</div></details>` : ''}${demo?.enabled ? '<span class="demo-badge">Test workspace</span>' : ''}
         <span id="connection-status" class="row-secondary" role="status">${connectionStatus}</span>
-        ${button('Ask Ezzu','ask-ezzu','secondary')}
         <button type="button" class="icon-btn" aria-label="Refresh" title="Refresh" data-click="refresh">${icon('refresh')}</button>
         ${current !== 'inspect' && canPack() && (current !== 'home' || user.role === 'admin') && context.scopes.length ? button('New order', 'new', 'primary', 'plus') : ''}</div>
     </header>
@@ -238,6 +249,8 @@ function render({ preserve = false, slide = false } = {}) {
       ${canPack() && ['home','orders'].includes(current) && context.drafts?.length ? '<section class="panel"><div class="panel-head"><h2>My unfinished bookings</h2></div><div class="panel-body line-actions">'+context.drafts.map(d=>button(esc(d.customer||'Untitled booking'),'resume-booking:'+esc(d.id))).join('')+'</div></section>':''}
     </main></div></div>`;
   if (saved) restoreView(saved);
+  mountEzzu();
+  ezzu.updateContext();
   const indicator = app.querySelector('.nav.active .nav-indicator');
   if (slide && indicator && previousNav != null && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
     const offset = previousNav - indicator.closest('.nav').getBoundingClientRect().top;
@@ -646,9 +659,14 @@ function staffForm(action,id) {
     '<div class="line-actions"><button type="submit" class="btn primary">'+label+'</button>'+button('Back to Staff &amp; Access','staff-access','ghost')+'</div></form>');
 }
 function openDialog(title, contents) {
+  const chatFocus = document.activeElement?.closest('#ezzu-widget') ? document.activeElement : null;
+  if (dialog.contains(document.querySelector('#ezzu-widget'))) ezzu.mount(document.body,false);
   dialog.classList.remove('invoice-drawer');delete dialog.dataset.returnOrder;
-  dialog.innerHTML = `<header class="dialog-head"><h2 id="dialog-title">${title}</h2><div class="line-actions">${user && !tv.isActive()?button('Ask Ezzu','ask-ezzu','secondary'):''}<button class="icon-btn" type="button" aria-label="Close dialog" data-click="close">${icon('close')}</button></div></header><div class="dialog-content">${contents}</div>`;
+  dialog.innerHTML = `<header class="dialog-head"><h2 id="dialog-title">${title}</h2><div class="line-actions"><button class="icon-btn" type="button" aria-label="Close dialog" data-click="close">${icon('close')}</button></div></header><div class="dialog-content">${contents}</div>`;
   if (!dialog.open) dialog.showModal();
+  mountEzzu();
+  ezzu.updateContext();
+  chatFocus?.focus({preventScroll:true});
 }
 function inspectionView() {
   const branches=uniqueBy(context.scopes,'branch_id').map(scope=>[scope.branch_id,scope.branch]);
@@ -675,39 +693,17 @@ async function refreshInspection(selection=inspectionSelection, submitted=false)
   if (!dialog.open) render({preserve:true});
   else renderQueued=true;
 }
-function problemForm(orderId='', description='', orderNumber='') {
+function problemForm(orderId='', description='', orderNumber='', sourceScreen=current) {
   const orders=context.orders.map(order=>[order.id,order.number]);
   const linkedNumber=detailOrder?.id===orderId ? detailOrder.number : orderNumber;
   if(orderId && linkedNumber && !orders.some(([id])=>id===orderId)) orders.unshift([orderId,linkedNumber]);
-  openDialog('Report a Problem','<form id="problem-form" class="form" data-request="'+crypto.randomUUID()+'" data-screen="'+esc(current)+'">'+
+  openDialog('Report a Problem','<form id="problem-form" class="form" data-request="'+crypto.randomUUID()+'" data-screen="'+esc(sourceScreen)+'">'+
     area('What went wrong?','description','required maxlength="1200"')+
     select('Link an order (optional)','orderId',[['','No order'],...orders],orderId)+
     text('Screenshot (optional, up to 1 MB)','screenshot','type="file" accept="image/png,image/jpeg,image/webp"')+
     settingsFeedback+'<div class="line-actions"><button class="btn primary" type="submit">Submit report</button>'+
     button('My reports','my-bug-reports','ghost')+'</div></form>');
   dialog.querySelector('#problem-form').elements.description.value=description;
-}
-function closeEzzu() {
-  if(ezzu.open) ezzu.close();
-  ezzu.replaceChildren();
-  delete ezzu.dataset.order;
-  delete ezzu.dataset.resultOrder;
-}
-function openEzzu() {
-  if(!user || tv.isActive() || tvPending || ezzu.open) return;
-  ezzu.dataset.order=dialog.open && dialog.querySelector('.detail-top') ? detailOrder?.id || '' : '';
-  const openOrderContext=ezzu.dataset.order && detailOrder;
-  const branchOptions=uniqueBy(context.scopes,'branch_id').map(scope=>[scope.branch_id,scope.branch]);
-  const prompts=['How do I do this?',openOrderContext?'Where is this order?':user.role==='rider'?'What is my next delivery?':'What should I do next?'];
-  if(openOrderContext) prompts.push('What should I do next?');
-  prompts.push('Report a Problem');
-  ezzu.innerHTML='<header class="dialog-head"><h2 id="ezzu-title">Ask Ezzu</h2><button type="button" class="icon-btn" data-ezzu-close aria-label="Close Ezzu">'+icon('close')+
-    '</button></header><div class="dialog-content"><p class="row-secondary">'+esc(openOrderContext?openOrderContext.number:menu[user.role].find(([key])=>key===current)?.[2] || names[user.role])+'</p>'+
-    '<div class="line-actions">'+prompts.map(prompt=>'<button type="button" class="btn secondary" data-ezzu-question="'+esc(prompt)+'">'+esc(prompt)+'</button>').join('')+'</div>'+
-    '<form id="ezzu-form" class="ezzu-controls">'+(user.role==='admin'?select('Branch','branch',[['','Choose a branch'],...branchOptions],openOrderContext?.branch_id || selectedBranch || (branchOptions.length===1?branchOptions[0][0]:'')):'')+
-    area('Ask a question','question','required maxlength="600" rows="3"')+'<button type="submit" class="btn primary">Ask Ezzu</button></form>'+
-    '<p id="ezzu-status" class="row-secondary" role="status">Built-in workspace help</p><section class="ezzu-controls" id="ezzu-result" aria-live="polite"></section></div>';
-  ezzu.showModal();
 }
 function reviewEzzuBranch(settings) {
   if(user.role!=='admin' || !settings) return;
@@ -723,81 +719,29 @@ function reviewEzzuBranch(settings) {
   hours.focus();
   toast(settings.proposed===null?'Review the existing schedule, enter the proposed closing time and select Save.':'Review the proposed hours, then select Save.');
 }
-function renderEzzuAnswer(target,result) {
-  target.innerHTML='<p class="ezzu-answer">'+esc(result.text)+'</p><div class="line-actions">'+(result.links||[]).map((item,index)=>item.action?
-    '<button type="button" class="btn secondary" data-ezzu-link="'+index+'">'+esc(item.label)+'</button>':
-    '<span class="status">'+esc(item.label)+'</span>').join('')+'</div>'+
-    (result.codex?'<label>Codex task<textarea readonly rows="6">'+esc(result.codex)+'</textarea></label><button type="button" class="btn secondary" data-ezzu-copy>Copy task</button>':'');
-  target.onclick=async event=>{
-    const control=event.target.closest('button');
-    if(!control) return;
-    if(control.hasAttribute('data-ezzu-copy')) {
-      const task=target.querySelector('textarea');
-      task.select();
-      try { await navigator.clipboard.writeText(task.value); control.textContent='Copied'; }
-      catch { control.textContent='Selected · use Ctrl+C'; }
+async function useEzzuAction(route,result,page) {
+  const [action,value]=route.split(':');
+  try {
+    if(action==='report') return problemForm(result.orderId,result.draft,result.orderNumber,page.key);
+    if(action==='order') {
+      await openOrder(value);
+      if (!result.focus) return;
+      const control=Array.from(dialog.querySelectorAll('button[data-click]')).find(button=>button.textContent.trim()===result.focus);
+      if (control) {
+        const group=control.closest('details');
+        if (group) group.open=true;
+        control.focus();
+      }
       return;
     }
-    const item=result.links?.[control.dataset.ezzuLink];
-    if(!item) return;
-    const [action,value]=item.action.split(':');
-    closeEzzu();
-    if(action==='report') return problemForm(result.orderId,result.draft,result.orderNumber);
     if(dialog.open) dialog.close();
     if(action==='branch-review') return reviewEzzuBranch(result.settings);
     if(action==='nav') return nav(value);
-    if(action==='order') return openOrder(value);
     if(action==='new' && canPack()) return newForm();
-    if(action==='staff-access' && user.role==='admin') return showStaffAccess();
+    if(action==='staff-access' && user.role==='admin') return await showStaffAccess();
     if(action==='my-account') openDialog('My Account',rowBox('Signed in as',user.name,names[user.role])+button('Change Password','change-password','primary'));
-  };
+  } catch(error) { if(error.name!=='AbortError') toast(error.message); }
 }
-async function askEzzuForm(form) {
-  const target=ezzu.querySelector('#ezzu-result');
-  const status=ezzu.querySelector('#ezzu-status');
-  const submit=form.querySelector('button[type=submit]');
-  const question=form.elements.question.value.trim();
-  if(!question || submit.disabled) return;
-  if(!navigator.onLine) {
-    status.textContent='Offline · Live records could not be verified.';
-    renderEzzuAnswer(target,{text:'Reconnect to look up the latest order status.',links:[
-      {label:user.role==='rider'?'My Deliveries':user.role==='production'?'Production Sheet':user.role==='packing'?'Order Queue':'Orders',
-        action:user.role==='rider'?'nav:delivery':'nav:orders'}]});
-    return;
-  }
-  status.textContent='Checking…';
-  target.replaceChildren();
-  delete ezzu.dataset.resultOrder;
-  submit.disabled=true;
-  try {
-    const result=await api('/api/ezzu',{signal:AbortSignal.timeout(9000),data:{question,screen:current,orderId:ezzu.dataset.order,branch:form.elements.branch?.value || selectedBranch}});
-    if(!target.isConnected || !ezzu.open) return;
-    if(result.orderId && !navigator.onLine) {
-      status.textContent='Offline · Ask again to verify the latest order status.';
-      return;
-    }
-    status.textContent=result.mode==='provider'?'Ezzu · Approved workspace help':
-      result.mode==='built-in'?'Built-in help · AI provider unavailable':'Ezzu · ACCADIO workspace';
-    if (result.orderId) ezzu.dataset.resultOrder=result.orderId;
-    renderEzzuAnswer(target,result);
-    form.elements.question.value='';
-  } catch(error) {
-    if(target.isConnected) {
-      status.textContent='Ezzu could not verify live records.';
-      target.textContent='Try again when the connection is back. Use your workspace queue or Report a Problem.';
-    }
-  } finally { submit.disabled=false; }
-}
-ezzu.addEventListener('click',event=>{
-  const control=event.target.closest('button');
-  if(control?.hasAttribute('data-ezzu-close')) return closeEzzu();
-  if(control?.dataset.ezzuQuestion) {
-    const form=ezzu.querySelector('#ezzu-form');
-    form.elements.question.value=control.dataset.ezzuQuestion;
-    void askEzzuForm(form);
-  }
-});
-ezzu.addEventListener('cancel',event=>{event.preventDefault();closeEzzu();});
 async function showBugReports(manage=false) {
   const rows=await api('/api/bug-reports'+(manage?'':'?mine=1'));
   openDialog(manage?'Bug Reports':'My reports',button('Report a Problem','report-problem','primary')+
@@ -1273,8 +1217,8 @@ async function refresh(quiet = false) {
   try {
     if(current==='inspect' && !app.querySelector('#inspect-form[data-editing]')) await refreshInspection();
     const next = await api('/api/workspace',{signal:AbortSignal.timeout(10000)});
-    if (ezzu.open && user.role==='rider' && [ezzu.dataset.order,ezzu.dataset.resultOrder].some(id=>id && !next.orders.some(o=>o.id===id)))
-      closeEzzu();
+    if (next.accountId!==user.id) return await reloadWorkspaceAccount();
+    if (user.role==='rider') ezzu.riderOrders(next.orders);
     showConnection('Live');
     document.querySelector('#sync-warning')?.remove();
     if(current==='invoices')void loadInvoices();
@@ -1387,7 +1331,6 @@ document.addEventListener('click', async event => {
   const [action, ...params] = click.split(':');
   try {
     switch (action) {
-      case 'ask-ezzu': openEzzu(); break;
       case 'report-problem': problemForm(params[0]); break;
       case 'my-bug-reports': await showBugReports(); break;
       case 'bug-reports': if(user.role==='admin') await showBugReports(true); break;
@@ -1510,7 +1453,6 @@ document.addEventListener('submit', event => {
   if(form.id==='shift-form'){event.preventDefault();return runForm(form,()=>submitShift(form));}
   if (form.id === 'login-form') return logInForm(event);
   event.preventDefault();
-  if(form.id==='ezzu-form') return void askEzzuForm(form);
   if(form.id==='inspect-form') return runForm(form,async()=>{
     const selection=Object.fromEntries(new FormData(form));
     if(selection.role==='admin') return nav('home');
@@ -2013,9 +1955,10 @@ function privacyShield(visible) {
   document.documentElement.classList.toggle('privacy-shielded', visible);
   app.inert = visible;
   dialog.inert = visible;
+  mountEzzu();
 }
 function clearWorkspace() {
-  closeEzzu();
+  ezzu.clear();
   inspection=null;
   inspectionSelection={role:'production',branch:'',staff:''};
   reportData=null;reportKey='';reportRequest++;
@@ -2137,6 +2080,12 @@ async function unlockWorkspace(profile) {
     throw error;
   }
 }
+async function reloadWorkspaceAccount() {
+  accessEpoch++;
+  clearWorkspace();
+  privacyShield(false);
+  await start();
+}
 async function signedOut() {
   accessEpoch++;
   clearWorkspace();
@@ -2211,6 +2160,8 @@ window.addEventListener('pageshow', event => { if (event.persisted) void checkAc
 window.addEventListener('popstate', () => { void checkAccess(true); });
 window.addEventListener('storage', event => { if (event.key === tvSignal) void checkAccess(true); });
 dialog.addEventListener('close', () => {
+  mountEzzu();
+  ezzu.updateContext();
   if (renderQueued && !tv.isActive() && !tvPending) { renderQueued = false; render({ preserve:true }); }
 });
 window.addEventListener('offline',()=>showConnection('Offline'));

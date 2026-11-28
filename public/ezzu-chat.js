@@ -1,0 +1,252 @@
+const suggestions = {
+  admin: ['Where is order #1042 stuck?', 'Change closing time to 11:30 PM', 'How do I review settlements?'],
+  packing: ['Why hasn’t this order reached the rider?', 'How do I reserve Ready Stock?', 'How do I enter a new order?'],
+  production: ['Cake message maariyo?', 'How do I record preparation?', 'What should I do next?'],
+  rider: ['Ente next delivery ethanu?', 'Cash engane record cheyyum?', 'How do I change my password?']
+};
+
+export function createEzzuChat({api, context, act, accountChanged}) {
+  const widget = document.querySelector('#ezzu-widget');
+  const launcher = widget.querySelector('#ezzu-launcher');
+  const panel = widget.querySelector('#ezzu-chat');
+  const form = panel.querySelector('form');
+  const input = form.elements.question;
+  const branch = form.elements.branch;
+  const starters = panel.querySelector('.ezzu-starters');
+  const messages = panel.querySelector('.ezzu-messages');
+  const status = panel.querySelector('#ezzu-status');
+  const send = form.querySelector('[type=submit]');
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  let controller, threadOrder, messagesByOrder = [], lastBranch, pendingAnswer, contextKey, connection = 'Live';
+
+  function mount(parent, available) {
+    const isFloating = () => widget.showPopover && widget.matches(':popover-open');
+    if (isFloating() && (widget.parentNode !== parent || !available)) widget.hidePopover();
+    if (widget.parentNode !== parent) parent.append(widget);
+    widget.hidden = !available;
+    if (available && !isFloating()) widget.showPopover?.();
+  }
+
+  function show(open, restoreFocus = true) {
+    if (widget.hidden) return;
+    widget.dataset.open = open;
+    panel.inert = !open;
+    launcher.setAttribute('aria-expanded', String(open));
+    if (open) {
+      updateContext();
+      scrollMessages();
+      if (!matchMedia('(pointer: coarse)').matches) input.focus({preventScroll:true});
+      else panel.querySelector('[data-ezzu-command="minimise"]').focus({preventScroll:true});
+    } else if (restoreFocus) launcher.focus({preventScroll:true});
+  }
+
+  function updateContext() {
+    const {role, order, screen, scopes, selectedBranch} = context();
+    const key = JSON.stringify([role,order?.id,screen,selectedBranch,scopes?.map(scope=>[scope.branch_id,scope.branch])]);
+    if (key === contextKey) return;
+    contextKey = key;
+    panel.querySelector('.ezzu-context').textContent = order?.number || screen || '';
+    const prompts = [...(suggestions[role] || []), 'Report a Problem'];
+    if (order && role === 'admin') prompts[0] = 'Where is this order stuck?';
+    starters.replaceChildren(...prompts.map(question => {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'btn secondary';
+      chip.textContent = question;
+      chip.onclick = () => question.includes('#1042') ?
+        (input.value = question, input.focus(), input.setSelectionRange(question.indexOf('#')+1, question.indexOf('#')+5)) :
+        void ask(question);
+      return chip;
+    }));
+    branch.closest('label').hidden = role !== 'admin';
+    const branches = new Map(scopes?.map(scope => [scope.branch_id, scope.branch]) || []);
+    branch.replaceChildren(new Option('Choose a branch', ''), ...Array.from(branches, ([id, name]) => new Option(name, id)));
+    branch.value = lastBranch && branches.has(lastBranch) ? lastBranch :
+      order?.branch_id || selectedBranch || (branches.size === 1 ? branches.keys().next().value : '');
+  }
+
+  function scrollMessages(animate = false) {
+    if (widget.dataset.open !== 'true') return;
+    messages.scrollTo({top:messages.scrollHeight,behavior:animate && !reducedMotion.matches?'smooth':'instant'});
+  }
+
+  function bubble(author, text) {
+    const turn = document.createElement('article');
+    turn.className = 'ezzu-turn ezzu-'+author;
+    const name = document.createElement('strong');
+    name.textContent = author === 'user' ? 'You' : 'Ezzu';
+    const body = document.createElement('p');
+    body.textContent = text;
+    turn.append(name,body);
+    messages.append(turn);
+    scrollMessages(true);
+    return turn;
+  }
+
+  function reset(greet = true) {
+    controller?.abort();
+    controller = null;
+    pendingAnswer = null;
+    threadOrder = null;
+    lastBranch = null;
+    contextKey = null;
+    messagesByOrder = [];
+    messages.replaceChildren();
+    input.value = '';
+    send.disabled = false;
+    status.textContent = 'Built-in workspace help available';
+    if (greet) bubble('assistant','Hi! I’m Ezzu. Ask about this page, an order or your next step. You can ask in English, മലയാളം or Manglish.');
+  }
+
+  function resultTurn(result, page) {
+    const turn = bubble('assistant',result.text);
+    if (result.orderId) messagesByOrder.push({id:result.orderId,turn});
+    if (result.links?.length) {
+      const actions = document.createElement('div');
+      actions.className = 'ezzu-actions';
+      for (const item of result.links) {
+        const control = document.createElement(item.action?'button':'span');
+        control.textContent = item.label;
+        if (item.action) {
+          control.type = 'button';
+          control.className = 'btn secondary';
+          control.onclick = () => {
+            show(false,false);
+            void act(item.action,{...result,focus:item.focus},page);
+          };
+        } else control.className = 'status';
+        actions.append(control);
+      }
+      turn.append(actions);
+    }
+    if (result.codex) {
+      const label = document.createElement('label');
+      label.textContent = 'Codex task';
+      const task = document.createElement('textarea');
+      task.readOnly = true;
+      task.rows = 5;
+      task.value = result.codex;
+      label.append(task);
+      const copy = document.createElement('button');
+      copy.type = 'button';
+      copy.className = 'btn secondary';
+      copy.textContent = 'Copy task';
+      copy.onclick = async () => {
+        task.select();
+        try { await navigator.clipboard.writeText(task.value); copy.textContent = 'Copied'; }
+        catch { copy.textContent = 'Selected · use Ctrl+C'; }
+      };
+      turn.append(label,copy);
+    }
+    scrollMessages(true);
+  }
+
+  function invalidate(predicate, message) {
+    const invalid = messagesByOrder.filter(({id}) => predicate(id));
+    for (const {turn} of invalid) turn.replaceChildren(document.createTextNode(message));
+    messagesByOrder = messagesByOrder.filter(({id}) => !predicate(id));
+    if (threadOrder && predicate(threadOrder)) threadOrder = null;
+    if (pendingAnswer?.orderId && predicate(pendingAnswer.orderId)) controller?.abort();
+  }
+
+  async function ask(raw) {
+    const question = raw.trim();
+    if (!question || send.disabled) return;
+    if (/(?:password|api[ _-]?key|reset[ _-]?token|session[ _-]?secret)\s*[:=]\s*\S|\bBearer\s+\S|\bsk-[\w-]{12,}/i.test(question)) {
+      input.value = '';
+      status.textContent = 'Keep credentials private. Ask about the recovery steps instead.';
+      return;
+    }
+    const page = context();
+    bubble('user',question);
+    input.value = '';
+    if (!navigator.onLine) {
+      status.textContent = 'Offline';
+      bubble('assistant','Reconnect and ask again to verify live records.');
+      return;
+    }
+    status.textContent = 'Ezzu is checking…';
+    send.disabled = true;
+    pendingAnswer = {orderId:page.order?.id || threadOrder};
+    const request = controller = new AbortController();
+    const timeout = setTimeout(() => request.abort(),9000);
+    try {
+      const result = await api('/api/ezzu',{signal:request.signal,data:{
+        question,accountId:page.accountId,screen:page.key,orderId:page.order?.id,followupOrderId:threadOrder,branch:branch.value || page.selectedBranch
+      }});
+      if (controller !== request) return;
+      if (result.orderId && (!navigator.onLine || connection !== 'Live')) {
+        status.textContent = 'Connection not current';
+        bubble('assistant','Ask again when the workspace is live to verify the order.');
+        return;
+      }
+      if (result.clearOrder) threadOrder = null;
+      if (result.orderId) threadOrder = result.orderId;
+      status.textContent = result.mode === 'provider' ? 'AI provider connected · Approved workspace help' :
+        result.mode === 'built-in' ? 'Built-in help · AI provider unavailable' : 'ACCADIO workspace answer';
+      resultTurn(result,page);
+    } catch (error) {
+      if (controller !== request) return;
+      if (error.status === 409 || error.status === 401) return void accountChanged();
+      status.textContent = 'Ezzu couldn’t verify the answer';
+      bubble('assistant','Try again or use Report a Problem.');
+    } finally {
+      clearTimeout(timeout);
+      if (controller === request) {
+        send.disabled = false;
+        controller = null;
+        pendingAnswer = null;
+      }
+    }
+  }
+
+  launcher.onclick = () => show(widget.dataset.open !== 'true');
+  panel.addEventListener('click',event => {
+    const command = event.target.closest('[data-ezzu-command]')?.dataset.ezzuCommand;
+    if (command === 'minimise') show(false);
+    if (command === 'close') { reset(); show(false); }
+    if (command === 'new') { reset(); updateContext(); input.focus({preventScroll:true}); }
+  });
+  branch.addEventListener('change',() => { lastBranch = branch.value; });
+  form.addEventListener('submit',event => {
+    event.preventDefault();
+    event.stopPropagation();
+    void ask(input.value);
+  });
+  input.addEventListener('keydown',event => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      form.requestSubmit();
+    }
+  });
+  widget.addEventListener('keydown',event => {
+    if (event.key === 'Escape' && widget.dataset.open === 'true') {
+      event.preventDefault();
+      event.stopPropagation();
+      show(false);
+    }
+  });
+  // On mobile, use the visual viewport so the composer stays above the keyboard.
+  function fitViewport() {
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+    widget.style.setProperty('--ezzu-viewport',viewport.height+'px');
+    widget.style.setProperty('--ezzu-inset',Math.max(0,innerHeight-viewport.height-viewport.offsetTop)+'px');
+  }
+  window.visualViewport?.addEventListener('resize',fitViewport);
+  window.visualViewport?.addEventListener('scroll',fitViewport);
+  fitViewport();
+  reset();
+
+  return {mount, updateContext() { if (widget.dataset.open === 'true') updateContext(); },
+    clear() { reset(); show(false,false); mount(document.body,false); },
+    connection(value) {
+      connection = value;
+      if (value !== 'Live') invalidate(() => true,value+' · Ask again to verify the latest order status.');
+    },
+    riderOrders(orders) {
+      const allowed = new Set(orders.map(order => order.id));
+      invalidate(id => !allowed.has(id),'This order is no longer available in your delivery workspace.');
+    }
+  };
+}

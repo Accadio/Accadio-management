@@ -108,11 +108,27 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
   await t.test('Ezzu uses the signed-in workspace, provides fallback help and prepares changes for review',async()=>{
     const ask=(account,question,extra={})=>request('/api/ezzu',account,{question,...extra});
     verify(await ask('','Where is order #1046?'),401);
+    verify(await ask('rider2','Who handles it next?',{accountId:'rider-1'}),409);
     const rider=verify(await ask('rider1','Ente next delivery ethanu?'));
     assert.equal(rider.orderId,'demo-1046');
     assert.match(rider.text,/baaki/);
     assert.match(rider.text,/IST/);
     assert.equal(rider.links[0].action,'order:demo-1046');
+    const followup=verify(await ask('rider1','Who handles it next?',{followupOrderId:rider.orderId}));
+    assert.equal(followup.orderId,rider.orderId);
+    assert.match(followup.text,/Delivery Rider · Accept pickup/);
+    assert.equal(followup.links[1].focus,'Accept pickup');
+    const balance=verify(await ask('rider1','What is the balance due?',{followupOrderId:rider.orderId}));
+    assert.match(balance.text,/Balance due · ₹/);
+    const forged=verify(await ask('rider2','Who handles it next?',{followupOrderId:rider.orderId}));
+    assert.equal(forged.orderId,undefined);
+    assert.equal(forged.clearOrder,true);
+    assert.deepEqual(forged.links,[]);
+    const staffBalance=verify(await ask('maker','What is the balance due for #1046?'));
+    assert.doesNotMatch(staffBalance.text,/₹/);
+    const secret=verify(await ask('owner','Report a Problem: api key = confidential-value'));
+    assert.equal(secret.draft,undefined);
+    assert.doesNotMatch(secret.text,/confidential-value/);
     const unrelated=verify(await ask('rider2','Where is order #1046?'));
     assert.equal(unrelated.orderId,undefined);
     assert.deepEqual(unrelated.links,[]);
