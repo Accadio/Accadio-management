@@ -2,7 +2,7 @@
 const cities = ['Kochi','Ernakulam','Kozhikode','Calicut','Thrissur','Thiruvananthapuram','Kannur','Kottayam','Alappuzha','Palakkad','Bengaluru','Chennai','Mumbai','Delhi','London'];
 const publicTopics = ['India','Kerala','science','technology','cricket','football','world'];
 const clock = new Intl.DateTimeFormat('en-CA',{dateStyle:'long',timeZone:'Asia/Kolkata'});
-const persona = 'You are Ezzu, a friendly ACCADIO assistant. For general questions, answer directly and accurately. Match the latest user’s mix of English, Malayalam or Manglish, and use a friendly emoji when natural. Keep replies short unless asked for detail. Never claim access to ACCADIO, fabricate business facts, give app button paths, disclose secrets, or say you performed an action. Your answer is shown as plain text, so avoid Markdown formatting.';
+const persona = 'You are Ezzu, a friendly ACCADIO assistant. For general questions, answer directly and accurately. Match the latest user’s mix of English, Malayalam or Manglish, and use a friendly emoji when natural. Keep replies short unless asked for detail. For time-sensitive questions without search, say you cannot verify the latest information. Never claim access to ACCADIO, fabricate business facts, give app button paths, disclose secrets, or say you performed an action. Your answer is shown as plain text, so avoid Markdown formatting.';
 
 export const containsSecret = value =>
   /(?:password|api[ _-]?key|reset[ _-]?token|session[ _-]?secret|password[ _-]?hash)\s*(?::|=|\bis\b)\s*\S|\bBearer\s+\S|\bsk-[\w-]{12,}|\bAIza[\w-]{30,}|\beyJ[\w-]{8,}\.[\w-]{8,}|#password=/i.test(value);
@@ -21,7 +21,7 @@ export function publicSearch(question) {
 export function safeSource(uri) {
   try {
     const url=new URL(uri);
-    if(url.protocol==='https:' && !url.username && !url.password && url.hostname.includes('.') && uri.length<=1500) return url;
+    if(url.protocol==='https:' && !url.username && !url.password && url.hostname.includes('.') && !/^[0-9.]+$/.test(url.hostname) && !/\.(?:local|internal|localhost)$/.test(url.hostname) && uri.length<=1500) return url;
   } catch { return null; }
   return null;
 }
@@ -37,20 +37,20 @@ function historyParts(history) {
   });
 }
 
-export async function geminiAnswer(env,{question,history=[],search='',task=false}, request=fetch) {
+export async function geminiAnswer(env,{question,history=[],search='',task=false,lang=0}, request=fetch) {
   const model=env.EZZU_GEMINI_MODEL || 'gemini-2.5-flash';
   if(!env.GEMINI_API_KEY || !/^gemini-[a-z\d.-]+$/i.test(model)) return {state:'unconfigured'};
   if(search && env.EZZU_GOOGLE_SEARCH!=='1') return {state:'search-disabled'};
   const contents=search ? [] : historyParts(history);
   const prompt=search ? search+' Reference date in India: '+clock.format(new Date())+'.' : question;
   contents.push({role:'user',parts:[{text:prompt}]});
-  const system=search ? 'Answer a public-information request using Google Search. Cite reliable current sources. If sources disagree, state each source and date and what remains uncertain. Do not speculate. Reply in short plain text.' :
+  const system=search ? 'Answer a public-information request using Google Search. Cite reliable current sources. If sources disagree, state each source and date and what remains uncertain. Do not speculate. Reply in short plain text in '+(['English','Manglish','Malayalam'][lang]||'English')+'.' :
     persona+(task?' Draft a copyable Codex task using the conversation and current request. Include the goal, requirements and acceptance checks. Omit personal details and secrets.':'');
   try {
     const response=await request('https://generativelanguage.googleapis.com/v1beta/models/'+model+':generateContent',{
       method:'POST',redirect:'error',headers:{'content-type':'application/json','x-goog-api-key':env.GEMINI_API_KEY},
       body:JSON.stringify({systemInstruction:{parts:[{text:system}]},contents,
-        generationConfig:{maxOutputTokens:1200},...(search?{tools:[{google_search:{}}]}:{})}),
+        generationConfig:{maxOutputTokens:2048},...(search?{tools:[{google_search:{}}]}:{})}),
       signal:AbortSignal.timeout(10000)
     });
     if(!response.ok) return {state:'unavailable'};

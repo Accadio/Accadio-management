@@ -3,6 +3,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { demoPassword } from '../src/demo.js';
+import { officialAnswer } from '../src/ezzu-support.js';
 import { seedLegacyDemoFixtures } from '../test-support/legacy-demo-fixtures.js';
 import { addBusinessDays, businessDate } from '../src/shared.js';
 
@@ -133,6 +134,10 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     assert.deepEqual(forged.links,[]);
     const staffBalance=verify(await ask('maker','What is the balance due for #1046?'));
     assert.doesNotMatch(staffBalance.text,/₹/);
+    const cash=verify(await ask('owner','What is direct company UPI today?',{branch:'central',brand:'accadio'}));
+    assert.match(cash.text,/Verified direct company UPI today · ₹/);
+    const restrictedCash=verify(await ask('maker','What is direct company UPI today?',{branch:'central'}));
+    assert.doesNotMatch(restrictedCash.text,/₹/);
     const secret=verify(await ask('owner','Report a Problem: api key = confidential-value'));
     assert.equal(secret.draft,undefined);
     assert.doesNotMatch(secret.text,/confidential-value/);
@@ -169,6 +174,52 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     const change=await db.prepare("SELECT actor_id,new_hours FROM branch_hours_events WHERE new_hours='9 AM to 11:30 PM'").first();
     assert.deepEqual(change,{actor_id:'owner',new_hours:'9 AM to 11:30 PM'});
     verify(await request('/api/setup-directory','owner',{...first,expectedHours:preview.settings.current}),409);
+  });
+  await t.test('Ezzu curated sources apply publication, expiry, profile and role rules',async()=>{
+    const manage=(who,data)=>request('/api/ezzu/support',who,data);
+    const ask=(who,question)=>request('/api/ezzu',who,{question});
+    const today=businessDate();
+    const official={action:'configure',website:'https://bakery.example/kitchen',instagram:'https://www.instagram.com/example_accadio/'};
+    verify(await manage('packing'),403);
+    verify(await manage('maker',official),403);
+    verify(await manage('owner',official));
+    const page={action:'approve',kind:'website',topic:'hours',url:'https://bakery.example/kitchen/hours',title:'Kitchen hours',
+      excerpt:'The public counter closes at 8 PM.',published:today};
+    verify(await manage('owner',{...page,url:'https://unrelated.example/hours'}),400);
+    verify(await manage('owner',page));
+    const answer=verify(await ask('maker','What are ACCADIO official website opening hours?'));
+    assert.equal(answer.mode,'official');
+    assert.match(answer.text,/8 PM/);
+    assert.deepEqual(answer.sources,[{url:page.url,label:page.title}]);
+    assert.deepEqual(await officialAnswer(db,{demo:0},{kind:'website',topic:'hours'}),{rows:[],site:null,profile:null});
+    verify(await manage('owner',{...page,url:'https://bakery.example/kitchen/seasonal-hours',
+      title:'Seasonal hours',excerpt:'The public counter closes at 7 PM.'}));
+    assert.match(verify(await ask('packing','What are ACCADIO official website opening hours?')).text,/different details/);
+    const instagram={action:'approve',kind:'instagram',topic:'promotion',url:'https://www.instagram.com/p/Example01/',
+      title:'Summer offer',excerpt:'10% off the example product.',published:today};
+    verify(await manage('owner',instagram),400);
+    verify(await manage('owner',{...instagram,verified:true}),400);
+    verify(await manage('owner',{...instagram,verified:true,expires:today}));
+    verify(await manage('owner',{...instagram,url:'https://www.instagram.com/p/ExampleOld/',verified:true,
+      title:'Old offer',excerpt:'99% off!',published:'2020-01-01',expires:'2020-01-02'}));
+    const promo=verify(await ask('rider1','Are there official Instagram offers?'));
+    assert.match(promo.text,/10%/);
+    assert.doesNotMatch(promo.text,/99%/);
+    assert.deepEqual(promo.sources,[{url:instagram.url,label:instagram.title}]);
+    verify(await manage('owner',{...official,instagram:'https://www.instagram.com/other_verified_profile/'}));
+    assert.doesNotMatch(verify(await ask('rider1','Are there official Instagram offers?')).text,/10%/);
+
+    verify(await request('/api/ezzu/feedback','packing',{id:answer.feedbackId,vote:'helpful'}),404);
+    verify(await request('/api/ezzu/feedback','maker',{id:answer.feedbackId,vote:'helpful'}));
+    verify(await request('/api/ezzu/feedback','maker',{id:answer.feedbackId,vote:'unresolved'}));
+    const reviewed=verify(await manage('owner'));
+    const record=reviewed.recurring.find(row=>row.role==='production'&&row.topic==='sources');
+    assert.equal(record.unresolved,1);
+    assert.equal(record.helpful,0);
+    assert.doesNotMatch(JSON.stringify(reviewed.recurring),/What are ACCADIO/);
+    const practice=verify(await ask('packing','Practice stock reservation'));
+    assert.match(practice.text,/Test workspace practice/);
+    assert.equal(practice.links[0].label,'Ready Stock');
   });
   await t.test('F: rider shift allocation, concurrency, swaps, handover and scope',async()=>{
     const post=(u,body)=>request('/api/shifts',u,body);
@@ -847,6 +898,7 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     assert.equal(verify(await request('/api/demo','')).enabled,false);
     verify(await request('/api/me','owner'),401);
     verify(await request('/api/ezzu','owner',{question:'Where is order #1046?'}),401);
+    verify(await request('/api/ezzu/support','owner'),401);
     verify(await request('/api/sign-in','',{username:'owner.demo',password:demoPassword}),401);
   });
 });

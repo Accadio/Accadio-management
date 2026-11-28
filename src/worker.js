@@ -17,6 +17,7 @@ import { demoPassword, demoUsers } from './demo.js';
 import { changeOrder, createOrder, detail, findOrder, inspectWorkspace, reportOrders, workspace } from './orders.js';
 import { bugScreenshot, createBugReport, listBugReports, updateBugStatus } from './bug-reports.js';
 import { askEzzu } from './ezzu.js';
+import { ezzuSupport } from './ezzu-support.js';
 import { printOrder } from './print.js';
 import { enterTv, readTv, restoreTvDraft, tvLocked } from './tv.js';
 import { availableForLine, listReadyStock, recordCakeLot, releaseCake, reserveCake } from './stock.js';
@@ -81,6 +82,8 @@ async function handle(request, env) {
   if (method === 'POST' && path === '/api/sign-out') return signOut(request, env);
   ensure(user, 'Sign in to continue.', 401);
   if (path==='/api/ezzu' && method==='POST') return askEzzu(request,env,user);
+  if (path==='/api/ezzu/support' && ['GET','POST'].includes(method) || path==='/api/ezzu/feedback' && method==='POST')
+    return ezzuSupport(request,env,user,path);
   if (path==='/api/workspace/inspect' && method==='GET') return output(await inspectWorkspace(env.DB,user,url.searchParams));
   if (path==='/api/bug-reports' && method==='GET') return listBugReports(env.DB,user,url.searchParams.get('mine')==='1');
   if (path==='/api/bug-reports' && method==='POST') return createBugReport(request,env.DB,user,validImage);

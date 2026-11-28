@@ -842,3 +842,10 @@ body:has(#ezzu-widget:popover-open) #notice { right: 82px; }
 @media (max-width:650px) {
   #ezzu-widget[data-expanded="true"] #ezzu-chat { width:100%; height:calc(var(--ezzu-viewport,100dvh) - 13px); }
 }
+.ezzu-feedback { display:flex; flex-wrap:wrap; align-items:center; gap:4px 7px; margin-top:9px; font-size:.71rem; }
+.ezzu-feedback button {
+  color:#1c5d42; background:#fff; border:1px solid #c9ded1; border-radius:8px; padding:4px 7px; min-height:28px;
+}
+.ezzu-feedback button[aria-pressed="true"] { background:#d3f0db; border-color:#559a73; }
+.ezzu-feedback span { color:var(--muted); }
+.ezzu-source-form + .ezzu-source-form { padding-top:12px; border-top:1px solid var(--line); }

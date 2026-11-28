@@ -42,13 +42,17 @@ export function createEzzuChat({api, context, act, accountChanged}) {
   }
 
   function updateContext() {
-    const {role, order, screen, scopes, selectedBranch} = context();
+    const {role, order, screen, scopes, selectedBranch,test} = context();
     const key = JSON.stringify([role,order?.id,screen,selectedBranch,scopes?.map(scope=>[scope.branch_id,scope.branch])]);
     if (key === contextKey) return;
     contextKey = key;
     panel.querySelector('.ezzu-context').textContent = order?.number || screen || '';
     const prompts = [...(suggestions[role] || []), 'How do I use this page?', 'Report a Problem'];
-    if (order) prompts.unshift('Where is this order?');
+    if (order) {
+      if(role==='admin') prompts.shift();
+      prompts.unshift('Where is this order?');
+    }
+    if(test) prompts.push(role==='rider'?'Practice rider handover':role==='production'?'Practice first order':'Practice stock reservation');
     starters.replaceChildren(...prompts.map(question => {
       const chip = document.createElement('button');
       chip.type = 'button';
@@ -136,6 +140,44 @@ export function createEzzuChat({api, context, act, accountChanged}) {
       }
       turn.append(sources);
     }
+    if(result.feedbackId) {
+      const feedback=document.createElement('div');
+      feedback.className='ezzu-feedback';
+      const mark=document.createElement('span');
+      mark.setAttribute('role','status');
+      const options=[['Helpful','helpful'],['Still Need Help','unresolved']].map(([label,vote])=>{
+        const control=document.createElement('button');
+        control.type='button';
+        control.textContent=label;
+        control.setAttribute('aria-pressed','false');
+        control.onclick=async()=>{
+          options.forEach(option=>{option.disabled=true;});
+          try {
+            await api('/api/ezzu/feedback',{data:{id:result.feedbackId,vote}});
+            if(!turn.isConnected || !feedback.isConnected) return;
+            options.forEach(option=>option.setAttribute('aria-pressed',String(option===control)));
+            mark.textContent='Feedback saved';
+            feedback.querySelector('.ezzu-report-reply')?.remove();
+            if(vote==='unresolved') {
+              const report=document.createElement('button');
+              report.type='button';
+              report.className='ezzu-report-reply';
+              report.textContent='Report a Problem';
+              report.onclick=()=>{
+                show(false,false);
+                void act('report',{draft:'Ezzu could not resolve my question about this screen.\n'+
+                  (result.orderNumber?'Order: '+result.orderNumber:''),orderId:result.orderId,orderNumber:result.orderNumber},page);
+              };
+              feedback.append(report);
+            }
+          } catch { mark.textContent='Feedback could not be saved. Try again.'; }
+          finally { options.forEach(option=>{option.disabled=false;}); }
+        };
+        return control;
+      });
+      feedback.append(...options,mark);
+      turn.append(feedback);
+    }
     if (result.codex) {
       const label = document.createElement('label');
       label.textContent = 'Codex task';
@@ -189,7 +231,7 @@ export function createEzzuChat({api, context, act, accountChanged}) {
     const timeout = setTimeout(() => request.abort(),12500);
     try {
       const result = await api('/api/ezzu',{signal:request.signal,data:{
-        question,history:generalHistory,accountId:page.accountId,screen:page.key,orderId:page.order?.id,followupOrderId:threadOrder,branch:branch.value || page.selectedBranch
+        question,history:generalHistory,accountId:page.accountId,screen:page.key,orderId:page.order?.id,followupOrderId:threadOrder,branch:branch.value || page.selectedBranch,brand:page.selectedBrand
       }});
       if (controller !== request) return;
       if (result.orderId && (!navigator.onLine || connection !== 'Live')) {
@@ -200,7 +242,7 @@ export function createEzzuChat({api, context, act, accountChanged}) {
       if (result.clearOrder) threadOrder = null;
       if (result.orderId) threadOrder = result.orderId;
       if(result.remember) generalHistory=[...generalHistory,{question,reply:result.text.slice(0,1800)}].slice(-4);
-      status.textContent = ({gemini:'Google Gemini',grounded:'Google Search · Sources below',unavailable:'Gemini or Google Search unavailable'})[result.mode] ||
+      status.textContent = ({gemini:'Google Gemini',grounded:'Google Search · Sources below',official:'Approved ACCADIO public sources',unavailable:'Gemini or Google Search unavailable'})[result.mode] ||
         result.mode === 'built-in' ? 'Built-in help · AI provider unavailable' : 'ACCADIO workspace answer';
       resultTurn(result,page);
     } catch (error) {
@@ -264,7 +306,10 @@ export function createEzzuChat({api, context, act, accountChanged}) {
   fitViewport();
   reset();
 
-  return {mount, updateContext() { if (widget.dataset.open === 'true') updateContext(); },
+  return {mount, ticket(id) {
+      resultTurn({text:'Report submitted. Ticket '+id.slice(0,8).toUpperCase()+' 💚',
+        links:[{label:'View ticket status',action:'ticket:'+id}]},context());
+    }, updateContext() { if (widget.dataset.open === 'true') updateContext(); },
     clear() { reset(); show(false,false); mount(document.body,false); },
     connection(value) {
       connection = value;

@@ -69,9 +69,9 @@ const alertIcon = { ready: 'check', overdue: 'clock', design: 'calendar', revisi
 let inspectionSelection = {role:'production',branch:'',staff:''};
 let inspection = null;
 const ezzu = createEzzuChat({api, context:()=>({
-  role:user?.role, accountId:user?.id, key:current, screen:menu[user?.role]?.find(([key])=>key===current)?.[2],
+  role:user?.role, accountId:user?.id, test:Boolean(demo?.enabled), key:current, screen:menu[user?.role]?.find(([key])=>key===current)?.[2],
   order:ezzuPageOrder(),
-  scopes:context?.scopes, selectedBranch
+  scopes:context?.scopes, selectedBranch, selectedBrand
 }),act:useEzzuAction,accountChanged:reloadWorkspaceAccount});
 function ezzuPageOrder() {
   if (!dialog.open) return null;
@@ -603,9 +603,38 @@ function businessSettings(){
     ('<div class="line-actions">'+['invoice','packing'].map((type,i)=>'<a class="btn secondary" target="_blank" rel="noopener" href="/print/test-page/'+type+suffix+'">'+(i?'Packing slip':'Invoice')+' preview / test print</a>').join('')+'</div>')+
     '<details class="panel panel-body"><summary>Existing brands and branches</summary>'+['brand','branch'].map(k=>uniqueBy(context.scopes,k+'_id').map(v=>directoryForm(k,v)).join('')).join('')+'</details>'+
     '<section class="panel panel-body"><h2>Delivery</h2>'+button('Rider Phones &amp; Vehicles','nav:shift')+'</section>'+
-    '<section class="panel panel-body"><h2>Reports &amp; Notifications</h2><div class="line-actions">'+button('Reports &amp; Analytics','nav:reports')+button('Alerts','nav:alerts')+'</div></section>';
+    '<section class="panel panel-body"><h2>Ezzu AI</h2>'+button('Ezzu Sources &amp; Feedback','ezzu-support')+'</section>';
 }
 const settingsFeedback = '<p class="feedback" role="alert" hidden></p>';
+async function showEzzuSupport() {
+  const data=await api('/api/ezzu/support');
+  const onDate='type="date"';
+  const setup='<form class="form ezzu-source-form" data-action="configure"><h3>Official public links</h3>'+
+    text('Official website origin or page path','website','type="url" maxlength="1500" value="'+esc(data.official.website)+'"')+
+    text('Verified Instagram profile URL','instagram','type="url" maxlength="1500" value="'+esc(data.official.instagram)+'"')+
+    '<p>Verify the website and profile for this workspace before saving. Instagram is curated by staff.</p>'+
+    settingsFeedback+'<button class="btn primary" type="submit">Save public links</button></form>';
+  const add='<form class="form ezzu-source-form" data-action="approve"><h3>Approve a public page or post</h3>'+
+    select('Source','kind',[['website','Official website'],['instagram','Instagram']],'website',true)+
+    select('Topic','topic',Object.entries(data.topics),'',true)+
+    text('Original public URL','url','type="url" required maxlength="1500"')+
+    text('Title','title','required maxlength="90"')+area('Approved public excerpt or caption','excerpt','required maxlength="800" rows="3"')+
+    text('Publication date','published',onDate+' required value="'+esc(context.today)+'"')+
+    text('Expiry date (required for promotions)','expires',onDate)+
+    check('For an Instagram post, I verified it belongs to the configured profile','verified')+
+    settingsFeedback+'<button class="btn primary" type="submit">Approve source</button></form>';
+  const articles=data.sources.map(row=>'<form class="ezzu-source-form line-actions details-section" data-action="remove" data-id="'+esc(row.id)+'">'+
+    '<a target="_blank" rel="noopener noreferrer" href="'+esc(row.url)+'">'+esc(row.title)+'</a>'+
+    '<span>'+esc(row.published_on)+(row.expires_on?' · Expires '+esc(row.expires_on):'')+'</span>'+
+    '<button type="submit" class="btn secondary">Remove source</button>'+settingsFeedback+'</form>').join('');
+  const rows=data.recurring.map(row=>'<tr><td>'+esc(row.label)+'</td><td>'+esc(names[row.role])+'</td><td>'+esc(row.total)+'</td><td>'+
+    esc(row.helpful||0)+'</td><td>'+esc(row.unresolved||0)+'</td></tr>').join('');
+  openDialog('Ezzu Sources & Feedback',setup+add+'<section><h3>Approved sources</h3>'+
+    (articles||empty('No sources approved.'))+'</section><section><h3>Recurring questions · Last 30 days</h3>'+
+    '<p>Counts use question categories. Staff messages and private record details are excluded.</p>'+
+    (rows?'<div class="table-scroll"><table><thead><tr><th>Question topic</th><th>Workspace</th><th>Asked</th><th>Helpful</th><th>Still Need Help</th></tr></thead><tbody>'+
+      rows+'</tbody></table></div>':empty('No Ezzu activity in this workspace.'))+'</section>');
+}
 function profileFields(profile={}) {
   return text('Name','name','required maxlength="100" value="'+esc(profile.name)+'"')+
     text('Contact number or details','contact','maxlength="60" value="'+esc(profile.contact)+'"')+
@@ -693,7 +722,7 @@ async function refreshInspection(selection=inspectionSelection, submitted=false)
   if (!dialog.open) render({preserve:true});
   else renderQueued=true;
 }
-function problemForm(orderId='', description='', orderNumber='', sourceScreen=current) {
+function problemForm(orderId='', description='', orderNumber='', sourceScreen=current, fromEzzu=false) {
   const orders=context.orders.map(order=>[order.id,order.number]);
   const linkedNumber=detailOrder?.id===orderId ? detailOrder.number : orderNumber;
   if(orderId && linkedNumber && !orders.some(([id])=>id===orderId)) orders.unshift([orderId,linkedNumber]);
@@ -703,7 +732,9 @@ function problemForm(orderId='', description='', orderNumber='', sourceScreen=cu
     text('Screenshot (optional, up to 1 MB)','screenshot','type="file" accept="image/png,image/jpeg,image/webp"')+
     settingsFeedback+'<div class="line-actions"><button class="btn primary" type="submit">Submit report</button>'+
     button('My reports','my-bug-reports','ghost')+'</div></form>');
-  dialog.querySelector('#problem-form').elements.description.value=description;
+  const form=dialog.querySelector('#problem-form');
+  form.elements.description.value=description;
+  if(fromEzzu) form.dataset.ezzu='true';
 }
 function reviewEzzuBranch(settings) {
   if(user.role!=='admin' || !settings) return;
@@ -722,7 +753,31 @@ function reviewEzzuBranch(settings) {
 async function useEzzuAction(route,result,page) {
   const [action,value]=route.split(':');
   try {
-    if(action==='report') return problemForm(result.orderId,result.draft,result.orderNumber,page.key);
+    if(action==='report') return problemForm(result.orderId,result.draft,result.orderNumber,page.key,true);
+    if(action==='ticket') return await showBugReports(false,value);
+    if(action==='invoice') return await openInvoice(value);
+    if(action==='stock-reserve' && canPack()) {
+      if(dialog.open) dialog.close();
+      nav('stock');
+      await loadStock();
+      const choices=app.querySelectorAll('button[data-click^="reserve-lot:"]');
+      if(choices.length===1) choices[0].focus();
+      else toast('Choose an eligible batch and select Reserve for Order.');
+      return;
+    }
+    if(action==='invoice-pdf') {
+      const file=document.createElement('a');
+      file.href='/api/invoices/'+encodeURIComponent(value)+'.pdf';
+      file.download='';
+      file.click();
+      return;
+    }
+    if(action==='dispatch') {
+      const order=await api('/api/orders/'+encodeURIComponent(value));
+      showOrder(order);
+      if(canPack() && order.status==='verified' && order.state.type==='delivery') actionForm('assign','');
+      return;
+    }
     if(action==='order') {
       await openOrder(value);
       if (!result.focus) return;
@@ -742,8 +797,9 @@ async function useEzzuAction(route,result,page) {
     if(action==='my-account') openDialog('My Account',rowBox('Signed in as',user.name,names[user.role])+button('Change Password','change-password','primary'));
   } catch(error) { if(error.name!=='AbortError') toast(error.message); }
 }
-async function showBugReports(manage=false) {
-  const rows=await api('/api/bug-reports'+(manage?'':'?mine=1'));
+async function showBugReports(manage=false,ticket='') {
+  const reports=await api('/api/bug-reports'+(manage?'':'?mine=1'));
+  const rows=ticket?reports.filter(row=>row.id===ticket):reports;
   openDialog(manage?'Bug Reports':'My reports',button('Report a Problem','report-problem','primary')+
     (rows.length ? rows.map(row=>`<section class="details-section"><h3>Ticket ${esc(row.id.slice(0,8).toUpperCase())} · ${esc(row.status)}</h3>
       <p>${esc(row.description)}</p><small>${esc(row.reporter_name)} · ${names[row.workspace]} · ${esc(menu[row.workspace]?.find(([key])=>key===row.screen)?.[2] || row.screen)} · ${fmtStamp(row.created_at)} IST</small>
@@ -1332,7 +1388,8 @@ document.addEventListener('click', async event => {
   try {
     switch (action) {
       case 'report-problem': problemForm(params[0]); break;
-      case 'my-bug-reports': await showBugReports(); break;
+      case 'my-bug-reports': await showBugReports(false,params[0]); break;
+      case 'ezzu-support': await showEzzuSupport(); break;
       case 'bug-reports': if(user.role==='admin') await showBugReports(true); break;
       case 'my-account':
         openDialog('My Account',rowBox('Signed in as',user.name,names[user.role])+button('Change Password','change-password','primary'));
@@ -1461,13 +1518,22 @@ document.addEventListener('submit', event => {
     try { await refreshInspection(selection,true); delete form.dataset.editing; }
     catch(error) { if(inspectionSelection===selection) inspectionSelection=previous; throw error; }
   });
+  if(form.matches('.ezzu-source-form')) return runForm(form,async()=>{
+    const data={...Object.fromEntries(new FormData(form)),action:form.dataset.action,id:form.dataset.id,
+      verified:Boolean(form.elements.verified?.checked)};
+    await api('/api/ezzu/support',{data});
+    await showEzzuSupport();
+    toast('Ezzu sources updated.');
+  });
   if(form.id==='problem-form') return runForm(form,async()=>{
     const multipart=new FormData(form);
     multipart.set('screen',form.dataset.screen);
     multipart.set('requestId',form.dataset.request);
     const result=await api('/api/bug-reports',{multipart});
     const ticket=result.id.slice(0,8).toUpperCase();
-    openDialog('Report submitted','<p>Your ticket number is <strong>'+esc(ticket)+'</strong>.</p>'+button('My reports','my-bug-reports','primary'));
+    if(form.dataset.ezzu) ezzu.ticket(result.id);
+    openDialog('Report submitted','<p>Your ticket number is <strong>'+esc(ticket)+'</strong>.</p>'+
+      button('View ticket status','my-bug-reports:'+esc(result.id),'primary'));
     toast('Report submitted · '+ticket);
   });
   if(form.matches('.bug-status-form')) return runForm(form,async()=>{
