@@ -282,7 +282,7 @@ function home() {
     const dispatchPanel = '<section class="panel"><div class="panel-head"><h2>Awaiting rider dispatch</h2>'+icon('dispatch')+'</div><div class="panel-body">'+
       (awaitingRider.map(order => `<div class="dispatch-row"><div>${orderLink(order)}<small class="row-secondary">${esc(order.branch_name)} · ${esc(fmtStamp(order.due_at))}</small></div>
         ${button('Assign rider','dispatch-order:'+esc(order.id),'secondary','truck')}</div>`).join('') || empty('All verified deliveries have a rider.'))+'</div></section>';
-    const readyPanel = listPart('Ready to Pack', ready, { empty: 'No cake orders are ready to pack.' });
+    const readyPanel = listPart('Ready to Pack', ready, { empty: 'No cake orders are ready to pack.', readyActions:true });
     return hero('Packing', 'Packing desk', 'Book orders, check prepared cakes and coordinate dispatch.', button('New order','new','light','plus')) +
       `<div class="metrics">${count('board','Today’s orders',today,'All due orders','nav:orders')}
       ${count('cake','Ready to Pack',ready,'Prepared by Production','filter:ready:all')}
@@ -349,8 +349,34 @@ function orderTable(orders, options = {}) {
     <tbody>${orders.map(order => `<tr data-order-row="${esc(order.id)}"><td>${orderLink(order)}${invoiceLink(order)}<span class="row-secondary">${types[order.state.type]}</span></td>
     <td>${esc(prod ? order.state.lines.map(line => line.flavour + ' · ' + line.weight + ' × ' + line.quantity).join(', ') : order.state.customer ?? order.state.recipient)}
     <span class="row-secondary">${esc(prod ? order.branch_name : order.brand_name)}</span></td><td>${fmtTime(order.due_at)}${order.due_at.startsWith(context.today) ? '' : '<span class="row-secondary">' + esc(order.due_at.slice(0,10)) + '</span>'}</td>
-    <td>${status(order)}${canPack() && order.status==='ready' && order.state.packingAcknowledged?.revision!==order.revision ? '<span class="row-secondary">Awaiting Packing acknowledgment</span>' : ''}</td><td>${prod ? esc(order.state.lines.map(line => line.makerName || line.assigneeName).filter(Boolean).join(', ') || 'Unassigned') :
+    <td>${status(order)}<span class="row-secondary">${esc(nextAction(order))}</span>
+    ${options.readyActions ? button('Verify &amp; Dispatch','order:'+esc(order.id),'secondary') : ''}</td><td>${prod ? esc(order.state.lines.map(line => line.makerName || line.assigneeName).filter(Boolean).join(', ') || 'Unassigned') :
       order.status === 'cancelled' ? '—' : `<span class="${order.money.due ? 'due-amount' : ''}">${money(order.money.due)}</span>${['delivered','completed'].includes(order.status) ? '<span class="row-secondary">' + (order.money.due ? 'Pending Payment' : 'Paid') + '</span>' : ''}`}</td></tr>`).join('')}</tbody></table></div>`;
+}
+function nextAction(order) {
+  const {state,status} = order;
+  const packingTime=state.readyForPackingAt;
+  const actions = {
+    draft:['Packing','Submit to Production',order.created_at],
+    submitted:['Production','Accept order',state.submittedAt],
+    preparing:['Production',state.needsAck?'Acknowledge revision':'Record preparation for remaining cake lines',state.acceptedAt],
+    hold:['Production','Review packing correction'],
+    ready:['Packing',state.packingAcknowledged?.revision!==order.revision?'Acknowledge handoff and verify packing':
+      state.check?.packerId?'Verify packing independently':'Record packing checks',packingTime],
+    verified:['Packing',state.type==='delivery'?'Waiting for rider assignment':state.type==='pickup'?'Confirm counter pickup':'Dispatch branch transfer',state.check?.at],
+    assigned:[order.rider_name || 'Delivery Rider','Accept pickup',state.dispatch?.assignedAt],
+    picked_up:[order.rider_name || 'Delivery Rider','Start delivery',state.dispatch?.pickedUpAt],
+    out:[order.rider_name || 'Delivery Rider','Mark arrived'],
+    arrived:[order.rider_name || 'Delivery Rider','Record delivery outcome'],
+    failed:['Packing','Review delivery exception',state.deliveryFailure?.at],
+    return_pending:['Packing','Inspect returned goods'],
+    delivered:['Packing','Close order',state.delivery?.at]
+  };
+  const action=actions[status];
+  if (!action) return 'No pending handoff';
+  const [team,task,at]=action;
+  const minutes=at ? Math.max(0,Math.floor((Date.now()-Date.parse(at))/60000)) : null;
+  return [team,task,Number.isFinite(minutes)?minutes+' min':''].filter(Boolean).join(' · ');
 }
 function alertsList(alerts, controls) {
   if (!alerts.length) return '<p class="row-secondary">No open alerts in this view.</p>';
@@ -362,6 +388,7 @@ function riderCards(orders) {
   if (!orders.length) return '<section class="panel">' + empty('You have no deliveries in this view.') + '</section>';
   return `<div class="rider-grid">${orders.map(order => `<section class="panel delivery-card">
     <div class="delivery-meta"><strong>${esc(order.number)}</strong>${status(order)}</div><h2>${esc(order.state.recipient)}</h2>
+    <p class="row-secondary">${esc(nextAction(order))}</p>
     <p>${esc(order.state.address || 'Counter pickup')}${order.state.landmark ? ' · ' + esc(order.state.landmark) : ''}</p>
     <div class="delivery-meta"><span>Due ${fmtTime(order.due_at)}</span><strong>${money(order.money.due)} due</strong></div>
     ${invoiceLink(order)}${button('Open Order','order:' + esc(order.id),'primary','truck')}
@@ -616,7 +643,7 @@ function rowBox(title, value, sub = '') {
 }
 function getStaff(order, role) {
   return uniqueBy(context.staff.filter(item => item.role === role && item.brand_id === order.brand_id && item.branch_id === order.branch_id &&
-    context.staff.some(other => other.id === item.id && other.brand_id === order.brand_id && other.branch_id === order.booking_branch)), 'id');
+    (role==='production' || context.staff.some(other => other.id === item.id && other.brand_id === order.brand_id && other.branch_id === order.booking_branch))), 'id');
 }
 function actionButton(label, action, id = '', style = 'secondary') {
   return button(label, 'action:' + action + ':' + esc(id), style);
@@ -734,6 +761,7 @@ function showOrder(order) {
     ${state.needsAck ? '<p class="feedback">Production must acknowledge the new revision before packing can continue.</p>' : ''}
     ${held ? '<p class="feedback">Packing is paused while Production corrects the held cake.</p>' : ''}
     <div class="detail-grid">
+      ${rowBox('Next Action',nextAction(order))}
       ${user.role === 'production' ? rowBox('Brand',order.brand_name) : rowBox(rider ? 'Recipient' : 'Customer', rider ? state.recipient : state.customer, order.brand_name)}
       ${rowBox('Due in IST',fmtStamp(order.due_at), order.branch_name)}
       ${!rider ? rowBox('Booked by',order.creator_name,order.booking_name) : ''}
@@ -792,7 +820,7 @@ function newForm() {
   const branches=context.scopes.filter(s=>s.brand_id===scope.brand_id).map(s=>[s.branch_id,s.branch]);
   openDialog('New cake order',`<form id="new-form" class="form" data-request="${crypto.randomUUID()}">
     <div class="field-grid">${text('Customer name','customer','required maxlength="120"')}${text('Contact number','contact','type="tel" maxlength="40"')}
-    ${select('Order type','type',Object.entries(types),'pickup')}${text('Due date','dueDate','type="date" required value="'+(due ? dateInIST(due) : context.today)+'"')}
+    ${select('Order type','type',[['','Choose delivery, pickup or branch transfer'],...Object.entries(types)],'',true)}${text('Due date','dueDate','type="date" required value="'+(due ? dateInIST(due) : context.today)+'"')}
     ${text('Due time (IST)','dueTime','type="time" required value="'+time+'"')}<small>${esc(user.name)} · <span id="booking-scope"></span></small></div>
     <div id="delivery-fields" class="field-grid" hidden>${text('Delivery address','address','maxlength="350"')}${text('Recipient','recipient','maxlength="120"')}
     ${text('Landmark','landmark','maxlength="250"')}${text('Delivery charge (₹)','deliveryCharge','type="number" min="0" step=".01"')}</div>
@@ -807,7 +835,7 @@ function newForm() {
     ${select('Advance method','advanceMethod',paymentOptions)}${text('Non-cash reference','advanceReference','maxlength="120"')}</div></details>
     <div class="booking-summary" id="booking-summary" aria-live="polite"></div>
     <div hidden id="duplicate-confirm">${check('I reviewed the possible duplicate','confirmDuplicate')}</div>
-    <p class="feedback" aria-live="polite" hidden></p><div class="line-actions"><button class="btn primary" type="submit">Save order</button>
+    <p class="feedback" aria-live="polite" hidden></p><div class="line-actions"><button class="btn primary" type="submit">Submit to Production</button>
     ${button('Save unfinished draft','save-draft','secondary')}</div></form>`);
   updateBooking(dialog.querySelector('form'));
 }
@@ -816,7 +844,7 @@ function updateBooking(form) {
   const branchOrder=form.elements.type.value==='branch';
   form.elements.bookingBranch.parentElement.firstChild.textContent=branchOrder?'Receiving branch':'Booking branch';
   form.elements.branch.parentElement.firstChild.textContent=branchOrder?'Sending branch':'Fulfilment branch';
-  form.querySelector('button[type=submit]').textContent=branchOrder?'Save & send to Production':'Save order';
+  form.querySelector('button[type=submit]').textContent='Submit to Production';
   form.querySelector('#delivery-fields').hidden=!delivery;
   for(const input of form.querySelectorAll('#delivery-fields input')) input.disabled=!delivery;
   form.elements.address.required=delivery;
@@ -1025,6 +1053,7 @@ async function submitOrder(form) {
   delete data.photo;
   data.draftVersion=Number(form.dataset.draftVersion||0);
   data.requestId = form.dataset.request;
+  data.sendToProduction = true;
   try {
     const order = await api('/api/orders',{data});
     showOrder(order);
@@ -1033,6 +1062,7 @@ async function submitOrder(form) {
       catch(error) {toast(order.number+' saved. Photo upload failed: '+error.message);}
     }
     await refresh();
+    toast(order.number+' · Sent to Production.');
   } catch (error) {
     if (error.status === 409 && error.message.startsWith('Possible duplicate')) form.querySelector('#duplicate-confirm').hidden = false;
     throw error;
@@ -1058,6 +1088,8 @@ async function submitAction(form) {
   showOrder(order);
   await refresh();
   if (action === 'assign' || action === 'reassign') toast('Sent to '+order.rider_name+' · My Deliveries');
+  else if (action === 'submit') toast(order.number+' · Sent to Production.');
+  else if (action === 'line_ready' && order.status==='ready') toast(order.number+' · Ready in Packing.');
   else if (action === 'verify' && order.state.type === 'delivery') toast('Packing verified. Assign a rider to dispatch.');
   else if (action === 'edit_booking' && order.status==='ready') toast('Revision saved. Record and verify packing before dispatch.');
   else if (action === 'edit_payment') toast('Payment corrected. Awaiting Admin verification.');

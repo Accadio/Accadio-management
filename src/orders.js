@@ -13,22 +13,22 @@ const selectOrders = `SELECT o.*, brands.name AS brand_name, branches.name AS br
   JOIN branches booking ON o.booking_branch=booking.id JOIN staff creator ON o.created_by=creator.id
   LEFT JOIN staff rider ON o.rider_id=rider.id`;
 const scoped = `(EXISTS (SELECT 1 FROM staff_scopes s WHERE s.staff_id=? AND s.brand_id=o.brand_id AND s.branch_id=o.branch_id)
-  AND EXISTS (SELECT 1 FROM staff_scopes s WHERE s.staff_id=? AND s.brand_id=o.brand_id AND s.branch_id=o.booking_branch))`;
+  AND (?='production' OR EXISTS (SELECT 1 FROM staff_scopes s WHERE s.staff_id=? AND s.brand_id=o.brand_id AND s.branch_id=o.booking_branch)))`;
 
 function staffScope(db, id, brand, branch) {
   return query(db, 'SELECT 1 FROM staff_scopes WHERE staff_id=? AND brand_id=? AND branch_id=?', id, brand, branch).first();
 }
 async function staffMember(db, id, role, order) {
   const staff = await query(db, `SELECT id,name FROM staff WHERE id=? AND role=? AND active=1 AND EXISTS
-    (SELECT 1 FROM staff_scopes WHERE staff_id=staff.id AND brand_id=? AND branch_id=?) AND EXISTS
-    (SELECT 1 FROM staff_scopes WHERE staff_id=staff.id AND brand_id=? AND branch_id=?)`,
+    (SELECT 1 FROM staff_scopes WHERE staff_id=staff.id AND brand_id=? AND branch_id=?) AND (role='production' OR EXISTS
+    (SELECT 1 FROM staff_scopes WHERE staff_id=staff.id AND brand_id=? AND branch_id=?))`,
   id, role, order.brand_id, order.branch_id, order.brand_id, order.booking_branch).first();
   ensure(staff, 'Choose an available employee in this order’s branch and brand.');
   return staff;
 }
 export async function findOrder(db, user, id) {
   const order = await query(db, selectOrders + ' WHERE o.id=? AND ' + scoped + ' AND (?<>\'rider\' OR o.rider_id=?)',
-    id, user.id, user.id, user.role, user.id).first();
+    id, user.id, user.role, user.id, user.role, user.id).first();
   ensure(order, 'Order not found.', 404);
   order.state = JSON.parse(order.state);
   if (order.state.cancellation) order.status = 'cancelled';
@@ -61,7 +61,7 @@ function presentOrder(order, user, payments, events = [], readyEvidence = []) {
 }
 export async function reportOrders(db,user,from,until){
   ensure([from,until].every(d=>/^\d{4}-\d{2}-\d{2}$/.test(d)) && until>=from && Date.parse(until)-Date.parse(from)<=732*86400000,'Invalid comparison period.');
-  const args=[user.id,user.id,user.role,user.id,user.role,from,until];
+  const args=[user.id,user.role,user.id,user.role,user.id,user.role,from,until];
   const where=scoped+" AND (?<>'rider' OR o.rider_id=?) AND (?<>'production' OR o.status<>'draft') AND json_extract(o.state,'$.cancellation') IS NULL AND substr(o.due_at,1,10) BETWEEN ? AND ?";
   const [orders,payments]=await db.batch([query(db,selectOrders+' WHERE '+where,...args),
     query(db,"SELECT p.* FROM customer_ledger p JOIN active_orders o ON o.id=p.order_id WHERE "+where+" AND ?<>'production'",...args,user.role)]);
@@ -75,7 +75,7 @@ export async function workspace(db, user) {
       AND (?<>'production' OR o.status<>'draft'))
       SELECT * FROM authorised WHERE (status NOT IN ('completed','delivered','returned') AND json_extract(state,'$.cancellation') IS NULL)
         OR substr(due_at,1,10)=? OR id IN (SELECT id FROM authorised ORDER BY due_at DESC,created_at DESC LIMIT 250)
-      ORDER BY due_at DESC,created_at DESC`,user.id,user.id,user.role,user.id,user.role,today),
+      ORDER BY due_at DESC,created_at DESC`,user.id,user.role,user.id,user.role,user.id,user.role,today),
     query(db, `SELECT DISTINCT s.brand_id,s.branch_id,brands.name AS brand,branches.name AS branch,
       branches.address AS branch_address,branches.contact AS branch_contact,branches.opening_hours AS branch_hours
       FROM staff_scopes s JOIN brands ON s.brand_id=brands.id JOIN branches ON s.branch_id=branches.id WHERE s.staff_id=? ORDER BY s.branch_id`, user.id),
@@ -85,11 +85,11 @@ export async function workspace(db, user) {
     query(db, `SELECT p.*, EXISTS(SELECT 1 FROM audit_events a WHERE a.id=p.id AND (a.note='Advance reported. Verification pending.' OR a.action='allocate')) AS is_advance, reporter.role AS reporter_role, reporter.name AS reporter_name, verifier.name AS verifier_name FROM customer_ledger p
       JOIN active_orders o ON p.order_id=o.id JOIN staff reporter ON reporter.id=p.reported_by
       LEFT JOIN staff verifier ON verifier.id=p.verified_by WHERE ` + scoped + " AND (?<>'rider' OR o.rider_id=?)",
-    user.id, user.id, user.role, user.id),
+    user.id, user.role, user.id, user.role, user.id),
     query(db, 'SELECT alert_id FROM alert_acknowledgements WHERE staff_id=?', user.id),
     query(db,`SELECT n.* FROM order_notifications n JOIN active_orders o ON o.id=n.order_id WHERE `+scoped+`
       AND n.audience=? AND n.recipient IN ('',?) AND (?<>'rider' OR (o.rider_id=? AND n.at>=json_extract(o.state,'$.dispatch.assignedAt')))
-      ORDER BY n.at DESC`,user.id,user.id,user.role,user.id,user.role,user.id)
+      ORDER BY n.at DESC`,user.id,user.role,user.id,user.role,user.id,user.role,user.id)
   ]);
   const paymentsByOrder = Object.groupBy(results[3].results, payment => payment.order_id);
   const acknowledged = new Set(results[4].results.map(row => row.alert_id));
@@ -206,16 +206,22 @@ export async function createOrder(db, user, data) {
   brand, booking, dueAt.slice(0, 10), state.customer).first();
   ensure(!duplicate || data.confirmDuplicate === true, 'Possible duplicate ' + (duplicate?.number ?? '') + '. Review it or confirm the duplicate warning.', 409);
   const at = new Date().toISOString();
+  const submitted = data.sendToProduction===true || state.type==='branch';
+  if (submitted) state.submittedAt = at;
   const id = crypto.randomUUID();
   const number = 'AC-' + crypto.randomUUID().slice(0, 8).toUpperCase();
   const statements = [
     query(db, `INSERT INTO orders (id,number,brand_id,branch_id,booking_branch,status,state,due_at,created_by,created_at,updated_at)
       SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE (COALESCE((SELECT version FROM booking_drafts WHERE id=? AND actor=?),0)=?
-      AND NOT EXISTS(SELECT 1 FROM booking_drafts WHERE id=? AND actor<>?))`, id, number, brand, branch, booking, state.type==='branch'?'submitted':'draft', JSON.stringify(state), dueAt, user.id, at, at,
+      AND NOT EXISTS(SELECT 1 FROM booking_drafts WHERE id=? AND actor<>?))`, id, number, brand, branch, booking, submitted?'submitted':'draft', JSON.stringify(state), dueAt, user.id, at, at,
       data.requestId,user.id,data.draftVersion??0,data.requestId,user.id),
-    audit(db, data.requestId, id, user, 'create', 1, duplicate ? 'Draft booked after confirming duplicate warning for ' + duplicate.number + '.' : 'Order draft booked.', at)
+    audit(db, data.requestId, id, user, 'create', 1, duplicate ? 'Order booked after confirming duplicate warning for ' + duplicate.number + '.' : 'Order booked.', at)
   ];
-  if(state.type==='branch')statements.push(audit(db,crypto.randomUUID(),id,user,'submit',1,'Branch order submitted to Production.',at));
+  if(submitted) {
+    const eventId=crypto.randomUUID();
+    statements.push(audit(db,eventId,id,user,'submit',1,'Available in the Production queue.',at),
+      query(db,'INSERT INTO order_notifications VALUES(?,?,?,?,?,?,?)',eventId,id,'production','','submitted','Submitted · review the Production sheet.',at));
+  }
   const advance = integer(data.advance ?? 0, 0, orderTotal(state), 'advance');
   if (advance) {
     const event = crypto.randomUUID();
@@ -353,7 +359,8 @@ export async function changeOrder(db, user, id, data) {
     case 'submit':
       assertAction(packing, ['draft'], user, order);
       order.status = 'submitted';
-      note = 'Submitted to Production.';
+      state.submittedAt = at;
+      note = 'Available in the Production queue.';
       break;
     case 'accept':
       assertAction(production, ['submitted'], user, order);

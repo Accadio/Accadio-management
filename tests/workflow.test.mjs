@@ -454,6 +454,26 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     const paid=verify(await request('/api/orders','admin',draft('Advance on cancelled request',{advance:1000,advanceMethod:'cash'})),201);
     verify(await action('admin',paid,'cancel_booking',{...cancellation,requestId:makeId(),orderNumber:paid.number}),409);
   });
+  await t.test('Booking submission routes to Production at the fulfilment branch',async()=>{
+    await db.prepare("DELETE FROM staff_scopes WHERE staff_id='producer' AND brand_id='caramello' AND branch_id='caramello'").run();
+    try {
+      const unfinished=verify(await request('/api/orders','packing',draft('Unsubmitted cross-branch cake')),201);
+      verify(await request('/api/orders/'+unfinished.id,'production'),404);
+      const data=draft('Submitted cross-branch cake',{sendToProduction:true});
+      const submitted=verify(await request('/api/orders','packing',data),201);
+      assert.equal(submitted.status,'submitted');
+      assert.equal(verify(await request('/api/orders','packing',data),201).id,submitted.id);
+      const queue=verify(await request('/api/workspace','production'));
+      assert.ok(queue.orders.some(order=>order.id===submitted.id));
+      assert.ok(queue.alerts.some(alert=>alert.orderId===submitted.id&&alert.type==='submitted'));
+      assert.equal((await read('production',submitted.id)).events.filter(event=>event.action==='submit').length,1);
+      const accepted=await act('production',submitted,'accept');
+      assert.equal(accepted.status,'preparing');
+      verify(await request('/api/orders/'+submitted.id,'rider1'),404);
+    } finally {
+      await db.prepare("INSERT INTO staff_scopes VALUES('producer','caramello','caramello')").run();
+    }
+  });
   await t.test('Settings persist and are admin-only',async()=>{
     const settings={name:'Test Bakery',width:'76mm',address:'Test bakery address',contact:'Test contact',openingHours:'9 AM to 7 PM',
       paymentDetails:'Pay using company instructions',leadMinutes:60,expiryDays:3,reportDays:14};
