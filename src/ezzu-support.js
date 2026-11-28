@@ -11,7 +11,7 @@ const feedbackTopics={
   cash:'Rider payments and handover',adminCash:'Receivables and settlements',admin:'Exceptions and settings',
   account:'My Account',reset:'Account recovery',access:'Staff access',inspect:'Switch Workspace',
   hours:'Changing branch hours',problem:'Problem reporting',general:'General questions',grounded:'Public web searches',
-  sources:'Official ACCADIO sources',codex:'Codex requests',practice:'Practice walkthroughs',
+  intro:'About the ACCADIO app',sources:'Official ACCADIO sources',codex:'Codex requests',practice:'Practice walkthroughs',
   documents:'Invoices and documents',reports:'Reports and analytics',other:'Other ACCADIO help'
 };
 

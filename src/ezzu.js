@@ -87,7 +87,7 @@ const guide = {
 
 const l = (lang, messages) => messages[lang] || messages[0];
 const language = question => /[\u0d00-\u0d7f]/.test(question) ? 2 :
-  /\b(ente|ethanu|etha|evide|maariyo|engane|venam|cheyy|cheyyam|undo|aano|njan|ini|kittiyo|poyo|aaru|ippo|ninte|alla)\b/i.test(question) ? 1 : 0;
+  /\b(ente|ethanu|etha|evide|maariyo|engane|venam|cheyy|cheyyam|undo|aano|njan|ini|kittiyo|poyo|aaru|ippo|ninte|alla|enthaan|enthanu|ariyamo)\b/i.test(question) ? 1 : 0;
 const link = (label,action,focus) => ({label,action,focus});
 const identifier = value => typeof value==='string' && /^[\w-]{8,80}$/.test(value) ? value : '';
 const currency = new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR'});
@@ -96,6 +96,21 @@ const timeIST = value => value && Number.isFinite(Date.parse(value)) ?
 const noRecord = ['I couldn’t verify an order in your workspace. Open the order you’re allowed to view and try again.',
   'Ningalude workspace-il ee order verify cheyyan pattiyilla. Access ulla order thurannu veendum chodikkuka.',
   'നിങ്ങളുടെ വർക്ക്‌സ്‌പേസിൽ ഈ ഓർഡർ സ്ഥിരീകരിക്കാനായില്ല. കാണാൻ അനുമതിയുള്ള ഓർഡർ തുറന്ന് വീണ്ടും ചോദിക്കുക.'];
+const workspaceIntro = [
+  'ACCADIO is your bakery operations app. It connects order booking, production, packing and delivery, and helps staff see what needs to happen next. 🍰',
+  'ACCADIO ningalude bakery operations app aanu. Order booking, production, packing, delivery ellam orumichu track cheyyam. Next step enthaanennum kaanam. 🍰',
+  'ബേക്കറിയിലെ ഓർഡർ ബുക്കിംഗ്, നിർമ്മാണം, പാക്കിംഗ്, ഡെലിവറി എന്നിവ ഒരിടത്ത് കൈകാര്യം ചെയ്യാനുള്ള ആപ്പാണ് ACCADIO. അടുത്തതായി എന്ത് ചെയ്യണമെന്നും ഇതിൽ കാണാം. 🍰'
+];
+const workspaceStart = {
+  admin:['Orders','nav:orders'],
+  packing:['Order Queue','nav:orders'],
+  production:['Production Sheet','nav:orders'],
+  rider:['My Deliveries','nav:delivery']
+};
+function asksAboutAccadio(question) {
+  const normalized=question.replace(/[?.!]+$/,'').trim();
+  return /^(?:accadio(?: app)?|what(?: is|'s) (?:the )?accadio(?: app)?|(?:do (?:you|u)) know (?:about )?accadio(?: app)?|tell me about (?:the )?accadio(?: app)?|how do i use accadio|what does accadio do|accadio (?:entha|enthaan|enthanu|ariyamo)|അക്കാഡിയോ എന്താണ്)$/.test(normalized);
+}
 const actions = {
   create:'Order created',submit:'Available in Production',accept:'Accepted by Production',assign_maker:'Maker assigned',
   revise:'Cake specifications revised',edit_booking:'Booking revised',ack_revision:'Revision acknowledged',
@@ -205,6 +220,7 @@ async function buildAnswer(request,env,user) {
     'രഹസ്യ വിവരങ്ങൾ പങ്കിടരുത്. പാസ്‌വേഡ് വീണ്ടെടുക്കാനുള്ള മാർഗം ചോദിക്കാം.'],[],{noFeedback:true});
   const q=question.toLowerCase();
   const admin=user.role==='admin';
+  if(asksAboutAccadio(q)) return local(workspaceIntro,[link(...workspaceStart[user.role])],{topic:'intro'});
   const intent=publicIntent(q);
   if(intent && !/\b(?:order|invoice|customer|staff)\s*(?:#|number|id|details|phone|address)/i.test(q)) {
     const {rows,site,profile}=await officialAnswer(env.DB,user,intent);

@@ -109,6 +109,13 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
   await t.test('Ezzu uses the signed-in workspace, provides fallback help and prepares changes for review',async()=>{
     const ask=(account,question,extra={})=>request('/api/ezzu',account,{question,...extra});
     verify(await ask('','Where is order #1046?'),401);
+    for(const [account,label] of [['owner','Orders'],['packing','Order Queue'],['maker','Production Sheet'],['rider1','My Deliveries']]) {
+      const introduction=verify(await ask(account,'Do u Know Accadio'));
+      assert.match(introduction.text,/bakery operations app/);
+      assert.deepEqual(introduction.links.map(item=>item.label),[label]);
+    }
+    assert.match(verify(await ask('maker','Accadio ariyamo?')).text,/app aanu/);
+    assert.match(verify(await ask('maker','അക്കാഡിയോ എന്താണ്?')).text,/ആപ്പാണ്/);
     const general=verify(await ask('maker','What is 12 plus 5?',{orderId:'demo-1046'}));
     assert.equal(general.mode,'unavailable');
     assert.equal(general.providerStatus,'unconfigured');
