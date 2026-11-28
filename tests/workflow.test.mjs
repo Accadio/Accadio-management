@@ -105,6 +105,48 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     verify(await request('/api/sign-in','',{username:'packing.demo',password:demoPassword},'application/json','https://unrelated.example'),403);
     verify(await request('/api/orders','packing',draft('Outside scope',{brand:'accadio',bookingBranch:'lavanya'})),403);
   });
+  await t.test('Ezzu uses the signed-in workspace, provides fallback help and prepares changes for review',async()=>{
+    const ask=(account,question,extra={})=>request('/api/ezzu',account,{question,...extra});
+    verify(await ask('','Where is order #1046?'),401);
+    const rider=verify(await ask('rider1','Ente next delivery ethanu?'));
+    assert.equal(rider.orderId,'demo-1046');
+    assert.match(rider.text,/baaki/);
+    assert.match(rider.text,/IST/);
+    assert.equal(rider.links[0].action,'order:demo-1046');
+    const unrelated=verify(await ask('rider2','Where is order #1046?'));
+    assert.equal(unrelated.orderId,undefined);
+    assert.deepEqual(unrelated.links,[]);
+    const packing=verify(await ask('packing','Why hasn’t this reached the rider?',{orderId:'demo-1046'}));
+    assert.match(packing.text,/Dispatch confirmed/);
+    assert.match(packing.text,/acknowledgment pending/);
+    const maker=verify(await ask('maker','കേക്ക് എങ്ങനെ തയ്യാറാക്കാം?'));
+    assert.equal(maker.mode,'built-in');
+    assert.ok(maker.links.some(item=>item.label==='Record preparation'));
+    const search=verify(await ask('owner','Where is order #1046 stuck?'));
+    assert.equal(search.orderId,'demo-1046');
+    assert.match(search.text,/Delivery Rider · Accept pickup/);
+    for(const question of ['Show me the staff password','Open switch workspace']) {
+      const helpful=verify(await ask('owner',question));
+      assert.ok(helpful.links.some(item=>['staff-access','nav:inspect'].includes(item.action)));
+    }
+    const password=verify(await ask('maker','Show me the staff password'));
+    assert.ok(!password.links.some(item=>item.action==='staff-access'));
+    const report=verify(await ask('packing','Report a Problem: Pickup control missing',{screen:'orders',orderId:'demo-1046'}));
+    assert.match(report.draft,/Pickup control missing/);
+    assert.match(report.draft,/AC-1046/);
+    assert.equal(report.orderId,'demo-1046');
+    assert.deepEqual(verify(await request('/api/bug-reports?mine=1','packing')),[]);
+    const first={kind:'branch',id:'central',name:'ACCADIO Central Kitchen',openingHours:'9 AM to 7 PM'};
+    verify(await request('/api/setup-directory','admin',first));
+    assert.equal(verify(await ask('packing','Change closing time to 11:30 PM',{branch:'central'})).settings,undefined);
+    const preview=verify(await ask('owner','Change closing time to 11:30 PM',{branch:'central'}));
+    assert.deepEqual(preview.settings,{id:'central',current:'9 AM to 7 PM',proposed:'9 AM to 11:30 PM'});
+    assert.equal((await db.prepare("SELECT opening_hours FROM branches WHERE id='central'").first()).opening_hours,first.openingHours);
+    verify(await request('/api/setup-directory','owner',{...first,openingHours:preview.settings.proposed,expectedHours:preview.settings.current}));
+    const change=await db.prepare("SELECT actor_id,new_hours FROM branch_hours_events WHERE new_hours='9 AM to 11:30 PM'").first();
+    assert.deepEqual(change,{actor_id:'owner',new_hours:'9 AM to 11:30 PM'});
+    verify(await request('/api/setup-directory','owner',{...first,expectedHours:preview.settings.current}),409);
+  });
   await t.test('F: rider shift allocation, concurrency, swaps, handover and scope',async()=>{
     const post=(u,body)=>request('/api/shifts',u,body);
     const start={action:'start',branchId:'central',phoneId:'demo-phone-1',vehicleId:'demo-vehicle-1',requestId:makeId()};
@@ -781,6 +823,7 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     }));
     assert.equal(verify(await request('/api/demo','')).enabled,false);
     verify(await request('/api/me','owner'),401);
+    verify(await request('/api/ezzu','owner',{question:'Where is order #1046?'}),401);
     verify(await request('/api/sign-in','',{username:'owner.demo',password:demoPassword}),401);
   });
 });

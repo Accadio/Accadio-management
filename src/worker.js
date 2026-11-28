@@ -15,6 +15,7 @@ import { accountProfile, changePassword, changeStaff, redeemPasswordLink, staffD
 import { demoPassword, demoUsers } from './demo.js';
 import { changeOrder, createOrder, detail, findOrder, inspectWorkspace, reportOrders, workspace } from './orders.js';
 import { bugScreenshot, createBugReport, listBugReports, updateBugStatus } from './bug-reports.js';
+import { askEzzu } from './ezzu.js';
 import { printOrder } from './print.js';
 import { enterTv, readTv, restoreTvDraft, tvLocked } from './tv.js';
 import { availableForLine, listReadyStock, recordCakeLot, releaseCake, reserveCake } from './stock.js';
@@ -77,6 +78,7 @@ async function handle(request, env) {
   if (method === 'POST' && path === '/api/sign-in') return signIn(request, env);
   if (method === 'POST' && path === '/api/sign-out') return signOut(request, env);
   ensure(user, 'Sign in to continue.', 401);
+  if (path==='/api/ezzu' && method==='POST') return askEzzu(request,env,user);
   if (path==='/api/workspace/inspect' && method==='GET') return output(await inspectWorkspace(env.DB,user,url.searchParams));
   if (path==='/api/bug-reports' && method==='GET') return listBugReports(env.DB,user,url.searchParams.get('mine')==='1');
   if (path==='/api/bug-reports' && method==='POST') return createBugReport(request,env.DB,user,validImage);
@@ -130,7 +132,16 @@ async function handle(request, env) {
         try { return textField(data[field],[220,100,160][index]); }
         catch(error) { error.field=field; throw error; }
       });
-      await query(env.DB,'UPDATE branches SET name=?,address=?,contact=?,opening_hours=? WHERE id=?',name,...values,id).run();
+      const previous=await query(env.DB,'SELECT opening_hours FROM branches WHERE id=?',id).first();
+      ensure(previous,'Branch not found.',404);
+      ensure(data.expectedHours===undefined || previous.opening_hours===data.expectedHours,'Branch hours changed. Reopen the form before saving.',409);
+      const changes=[query(env.DB,'UPDATE branches SET name=?,address=?,contact=?,opening_hours=? WHERE id=? AND opening_hours=? RETURNING id',
+        name,...values,id,previous.opening_hours)];
+      if(previous.opening_hours!==values[2]) changes.push(query(env.DB,
+        'INSERT INTO branch_hours_events SELECT ?,?,?,?,?,? WHERE changes()=1',
+        crypto.randomUUID(),id,user.id,previous.opening_hours,values[2],new Date().toISOString()));
+      const [saved]=await env.DB.batch(changes);
+      ensure(saved.results.length,'Branch hours changed. Reopen the form before saving.',409);
     }
     return output({ok:true});
   }

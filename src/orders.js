@@ -34,6 +34,36 @@ export async function findOrder(db, user, id) {
   if (order.state.cancellation) order.status = 'cancelled';
   return order;
 }
+export async function ezzuOrder(db,user,{id,number,branch='',next=false}) {
+  const match = next ? "o.status IN ('assigned','picked_up','out','arrived') AND json_extract(o.state,'$.type')='delivery'" :
+    id ? 'o.id=?' : 'upper(o.number)=?';
+  const values = next ? [] : [id || number];
+  const row=await query(db,`SELECT o.id,o.number,o.status,o.revision,o.due_at,o.state,
+      (SELECT json_object('action',a.action,'at',a.at) FROM audit_events a WHERE a.order_id=o.id
+        AND (?<>'rider' OR a.action IN ('assign','reassign','accept_pickup','out','arrive','deliver','fail','return_pending','return','complete'))
+        AND (?<>'production' OR a.action NOT IN ('receipt','verify_payment','edit_payment','allocate','handover','refund'))
+        ORDER BY a.at DESC,a.rowid DESC LIMIT 1) AS last_event,
+      CASE WHEN ?='production' THEN (SELECT a.note FROM audit_events a WHERE a.order_id=o.id AND a.action='revise'
+        ORDER BY a.at DESC,a.rowid DESC LIMIT 1) END AS cake_revision
+    FROM active_orders o WHERE ${scoped} AND (?<>'rider' OR o.rider_id=?)
+      AND (?<>'production' OR o.status<>'draft')
+      AND (?='' OR o.branch_id=?) AND ${match} ORDER BY o.due_at,o.id LIMIT 1`,
+    user.role,user.role,user.role,user.id,user.role,user.id,user.role,user.id,user.role,branch,branch,...values).first();
+  if(!row) return null;
+  row.state=JSON.parse(row.state);
+  if (row.state.cancellation) row.status='cancelled';
+  row.last_event=JSON.parse(row.last_event);
+  return row;
+}
+export async function ezzuBranch(db,user,branchId) {
+  if (user.role!=='admin' || !branchId) return null;
+  return query(db,`SELECT b.id,b.name,b.opening_hours FROM branches b WHERE b.id=?
+    AND EXISTS(SELECT 1 FROM staff_scopes WHERE staff_id=? AND branch_id=b.id)
+    AND NOT EXISTS(SELECT 1 FROM staff_scopes s WHERE s.branch_id=b.id AND NOT EXISTS(
+      SELECT 1 FROM staff_scopes mine WHERE mine.staff_id=? AND mine.branch_id=s.branch_id AND mine.brand_id=s.brand_id))
+    AND NOT EXISTS(SELECT 1 FROM staff_scopes s JOIN staff owner ON owner.id=s.staff_id WHERE s.branch_id=b.id AND owner.demo<>?)`,
+  branchId,user.id,user.id,user.demo).first();
+}
 export async function inspectWorkspace(db, admin, params) {
   ensure(admin.role==='admin','Admin access is required.',403);
   const role=params.get('role') || 'production';

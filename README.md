@@ -20,6 +20,12 @@ Migration `0007_test_workspace_archive` records confirmed legacy test orders in 
 
 Apply migrations `0009_account_settings` and `0010_business_profile_print` before serving the Business Settings update. Admin and Owner can create one-time invitation and reset links from **Business Settings → Staff & Access**. Links expire in an hour and staff set their passwords directly from the link. Administrators share the links privately. Only owners can grant Admin access. Every role can change its own password under **My Account**.
 
+### Ask Ezzu
+
+Apply migration `0012_ezzu_branch_hours_audit` to retain the actor and before/after values when branch hours are saved. **Ask Ezzu** opens from the workspace header or an order. Built-in help and permission-scoped record answers work without a provider.
+
+For optional wording assistance in generic help, set Worker environment variables `EZZU_PROVIDER=openai` and `EZZU_MODEL` to an available Chat Completions model, such as `gpt-4.1-mini`. Set `EZZU_API_KEY` as a Worker secret with `npx wrangler secret put EZZU_API_KEY`. For an OpenAI-compatible provider, set `EZZU_PROVIDER=openai-compatible` and set `EZZU_ENDPOINT` to its trusted HTTPS Chat Completions URL. For local testing, use an untracked `.dev.vars` file. Keep the API key out of source control and the browser. The provider receives approved generic help text only. ACCADIO handles staff questions, record answers, and drafts itself.
+
 ## Walk through the milestone
 
 1. **Meera Nair · Packing.** Book a cake order, add two cake lines, choose a brand and the booking and fulfilment branches, add a due time and save the draft. Attach a design photo if needed, then submit to Production.
