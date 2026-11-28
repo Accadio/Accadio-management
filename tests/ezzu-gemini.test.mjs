@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { build } from 'esbuild';
+import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { geminiAnswer, publicSearch } from '../src/ezzu-gemini.js';
 
 const configured={GEMINI_API_KEY:'test-key',EZZU_GEMINI_MODEL:'gemini-test',EZZU_GOOGLE_SEARCH:'1'};
@@ -9,6 +11,7 @@ test('Ezzu sends general conversation to Gemini without search or credential-bea
   ]},async(url,request)=>{
     assert.match(url,/generativelanguage\.googleapis\.com.*gemini-test:generateContent/);
     assert.equal(request.headers['x-goog-api-key'],'test-key');
+    assert.equal(request.redirect,'manual');
     const data=JSON.parse(request.body);
     assert.deepEqual(data.contents.map(part=>part.parts[0].text),['What is 12 + 5?','17','And multiply it by 2?']);
     assert.equal(data.tools,undefined);
@@ -46,6 +49,7 @@ test('Gemini diagnostics distinguish configuration, upstream replies and connect
     {state:'unavailable',diagnostic:'http-403'});
   assert.equal((await geminiAnswer(configured,prompt,async()=>Response.json({candidates:[{finishReason:'MAX_TOKENS'}]}))).diagnostic,'output-limit');
   assert.equal((await geminiAnswer(configured,prompt,async()=>{throw new Error('private networking error');})).diagnostic,'network');
+  assert.equal((await geminiAnswer(configured,prompt,async()=>Response.redirect('https://example.com',307))).diagnostic,'http-307');
 });
 
 test('Chat identifies successful Gemini replies, built-in help and actionable failures',async()=>{
@@ -54,4 +58,31 @@ test('Chat identifies successful Gemini replies, built-in help and actionable fa
   assert.equal(ezzuReplyStatus({mode:'built-in'}),'Built-in ACCADIO help');
   assert.equal(ezzuReplyStatus({mode:'unavailable',providerDiagnostic:'key-missing'}),'Gemini key not loaded');
   assert.match(ezzuReplyStatus({mode:'unavailable',providerDiagnostic:'http-429'}),/429/);
+});
+
+test('The Worker runtime sends Gemini requests and refuses upstream redirects',async t=>{
+  const compiled=await build({
+    stdin:{contents:`
+      import { geminiAnswer } from './src/ezzu-gemini.js';
+      export default { async fetch(request,env) {
+        return Response.json(await geminiAnswer(env,{question:'What is 12 plus 5?'}));
+      }};
+    `,resolveDir:process.cwd()},bundle:true,write:false,format:'esm'
+  });
+  const calls=[];
+  const runtime=new Miniflare(convertV4MiniflareOptions({
+    modules:true,script:compiled.outputFiles[0].text,compatibilityDate:'2026-11-20',bindings:configured,
+    outboundService:async request=>{
+      calls.push({url:request.url,key:request.headers.get('x-goog-api-key')});
+      if(calls.length===1) return Response.json({candidates:[{content:{parts:[{text:'17'}]}}]});
+      return Response.redirect('https://example.com/',307);
+    }
+  }));
+  t.after(()=>runtime.dispose());
+  const ask=async()=>await (await runtime.dispatchFetch('http://localhost/')).json();
+  assert.equal((await ask()).text,'17');
+  assert.equal((await ask()).diagnostic,'http-307');
+  assert.deepEqual(calls,Array(2).fill({
+    url:'https://generativelanguage.googleapis.com/v1beta/models/gemini-test:generateContent',key:'test-key'
+  }));
 });

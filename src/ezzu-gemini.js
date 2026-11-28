@@ -51,7 +51,7 @@ export async function geminiAnswer(env,{question,history=[],search='',task=false
   const signal=AbortSignal.timeout(18000);
   try {
     const response=await request('https://generativelanguage.googleapis.com/v1beta/models/'+model+':generateContent',{
-      method:'POST',redirect:'error',headers:{'content-type':'application/json','x-goog-api-key':key},
+      method:'POST',redirect:'manual',headers:{'content-type':'application/json','x-goog-api-key':key},
       body:JSON.stringify({systemInstruction:{parts:[{text:system}]},contents,
         generationConfig:{maxOutputTokens:2048},...(search?{tools:[{google_search:{}}]}:{})}),
       signal
