@@ -34,6 +34,46 @@ export async function findOrder(db, user, id) {
   if (order.state.cancellation) order.status = 'cancelled';
   return order;
 }
+export async function inspectWorkspace(db, admin, params) {
+  ensure(admin.role==='admin','Admin access is required.',403);
+  const role=params.get('role') || 'production';
+  const branch=params.get('branch') || '';
+  const staffId=params.get('staff') || '';
+  const states={
+    production:['submitted','preparing','hold','ready'],
+    packing:['ready','hold','verified','assigned','failed','return_pending','delivered'],
+    rider:['assigned','picked_up','out','arrived','failed','return_pending']
+  };
+  ensure(Object.hasOwn(states,role),'Choose a workspace.');
+  if (branch) ensure(await query(db,'SELECT 1 FROM staff_scopes WHERE staff_id=? AND branch_id=?',admin.id,branch).first(),
+    'This branch is outside your scope.',403);
+  const {results:staff}=await query(db,`SELECT DISTINCT s.id,s.name FROM staff s
+    JOIN staff_scopes theirs ON theirs.staff_id=s.id
+    JOIN staff_scopes mine ON mine.staff_id=? AND mine.brand_id=theirs.brand_id AND mine.branch_id=theirs.branch_id
+    WHERE s.active=1 AND s.demo=? AND s.role=? AND (?='' OR theirs.branch_id=?)
+    ORDER BY s.name`,admin.id,admin.demo,role,branch,branch).all();
+  const selected=staff.find(item=>item.id===staffId);
+  ensure(!staffId || selected,'This employee is outside your scope.',403);
+  const roleFilter=role==='rider' ? " AND o.rider_id IS NOT NULL AND json_extract(o.state,'$.type')='delivery'" : '';
+  const staffFilter=!selected ? '' : role==='rider' ? ' AND o.rider_id=?' : role==='production' ?
+    ` AND EXISTS(SELECT 1 FROM json_each(o.state,'$.lines') WHERE json_extract(value,'$.assigneeId')=? OR json_extract(value,'$.makerId')=?)` : '';
+  const staffArgs=!selected || role==='packing' ? [] : role==='production' ? [staffId,staffId] : [staffId];
+  const {results}=await query(db,selectOrders+' WHERE '+scoped+
+    ` AND (?='' OR o.branch_id=?) AND o.status IN (SELECT value FROM json_each(?))
+      AND json_extract(o.state,'$.cancellation') IS NULL
+      AND (?='' OR EXISTS(SELECT 1 FROM staff_scopes s WHERE s.staff_id=? AND s.brand_id=o.brand_id AND s.branch_id=o.branch_id))
+      AND (?='' OR ?='production' OR EXISTS(SELECT 1 FROM staff_scopes s WHERE s.staff_id=? AND s.brand_id=o.brand_id AND s.branch_id=o.booking_branch))`+
+    roleFilter+staffFilter+' ORDER BY o.due_at,o.created_at',admin.id,admin.role,admin.id,branch,branch,JSON.stringify(states[role]),
+    staffId,staffId,staffId,role,staffId,...staffArgs).all();
+  const orders=results.map(({state,...row})=>{
+    const {type,submittedAt,acceptedAt,needsAck,readyForPackingAt,packingAcknowledged,check,dispatch,delivery,deliveryFailure}=JSON.parse(state);
+    return {id:row.id,number:row.number,revision:row.revision,status:row.status,due_at:row.due_at,brand_name:row.brand_name,
+      branch_name:row.branch_name,rider_name:row.rider_name,state:{type,submittedAt,acceptedAt,needsAck,readyForPackingAt,packingAcknowledged,
+        check:check && {packerId:check.packerId,at:check.at},dispatch:dispatch && {assignedAt:dispatch.assignedAt,pickedUpAt:dispatch.pickedUpAt},
+        delivery:delivery && {at:delivery.at},deliveryFailure}};
+  });
+  return {role,staff,selected: selected?.name ?? '',orders};
+}
 function presentOrder(order, user, payments, events = [], readyEvidence = []) {
   const { state, ...record } = order;
   if (user.role === 'rider') {

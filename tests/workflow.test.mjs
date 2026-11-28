@@ -255,6 +255,13 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     const verifiedOrder=order;
     order=await act('packing',verifiedOrder,'assign',dispatch);
     verify(await action('packing',verifiedOrder,'assign',dispatch));
+    verify(await request('/api/workspace/inspect?role=rider&staff=rider-2','packing'),403);
+    verify(await request('/api/workspace/inspect?role=admin','admin'),400);
+    const inspection=verify(await request('/api/workspace/inspect?role=rider&staff=rider-2&branch=central','admin'));
+    assert.equal(inspection.selected,'Nila Thomas');
+    assert.ok(inspection.orders.some(row=>row.id===order.id));
+    assert.equal(inspection.orders.find(row=>row.id===order.id).state.address,undefined);
+    assert.ok(!verify(await request('/api/workspace/inspect?role=rider&staff=rider-1','admin')).orders.some(row=>row.id===order.id));
     assert.equal((await read('packing',order.id)).events.filter(e=>e.action==='assign').length,1);
     // A full history must never displace an assigned delivery from the live queue.
     await db.prepare(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<251)
@@ -469,10 +476,27 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
       assert.equal((await read('production',submitted.id)).events.filter(event=>event.action==='submit').length,1);
       const accepted=await act('production',submitted,'accept');
       assert.equal(accepted.status,'preparing');
+      const assigned=await act('production',accepted,'assign_maker',{lineId:accepted.state.lines[0].id,staffId:'producer'});
+      assert.equal(assigned.state.lines[0].assigneeId,'producer');
       verify(await request('/api/orders/'+submitted.id,'rider1'),404);
     } finally {
       await db.prepare("INSERT INTO staff_scopes VALUES('producer','caramello','caramello')").run();
     }
+  });
+  await t.test('A submitted pickup completes at the counter without entering My Deliveries',async()=>{
+    let pickup=verify(await request('/api/orders','packing',draft('Counter pickup test',{type:'pickup',sendToProduction:true})),201);
+    pickup=await act('production',pickup,'accept');
+    for(const line of pickup.state.lines){
+      pickup=await act('production',pickup,'assign_maker',{lineId:line.id,staffId:'maker'});
+      pickup=await prep(pickup,line);
+    }
+    pickup=await act('packing',pickup,'pack',{checked:true});
+    pickup=await act('verify',pickup,'verify',{checked:true});
+    verify(await action('packing',pickup,'assign',{staffId:'rider-1',vehicle:'Bike',confirmed:true,checks:true}),400);
+    pickup=await act('packing',pickup,'counter',{receiver:'Test customer',confirmed:true});
+    assert.equal(pickup.status,'delivered');
+    assert.equal(pickup.rider_id,null);
+    verify(await request('/api/orders/'+pickup.id,'rider1'),404);
   });
   await t.test('Settings persist and are admin-only',async()=>{
     const settings={name:'Test Bakery',width:'76mm',address:'Test bakery address',contact:'Test contact',openingHours:'9 AM to 7 PM',
@@ -712,6 +736,34 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     verify(await loginStaff(password),401);
     verify(await request('/api/staff-access','admin',{...edit,id:'owner',active:false}),403);
     await assert.rejects(db.prepare("UPDATE staff SET active=0 WHERE id='owner'").run(),/last active owner/);
+  });
+  await t.test('Problem reports are private, validated, and tracked by status',async()=>{
+    const id=makeId();
+    async function submit(account,requestId,file,mime='image/png') {
+      const body=new FormData();
+      for(const [key,value] of Object.entries({requestId,description:'The delivery screen is slow',screen:'delivery',orderId:order.id})) body.set(key,value);
+      if(file) body.set('screenshot',new Blob([file],{type:mime}),'browser.png');
+      const request=new Request('http://localhost/api/bug-reports',{method:'POST',body});
+      return runtime.dispatchFetch(request.url,{method:'POST',headers:{cookie:cookies[account],'content-type':request.headers.get('content-type')},
+        body:new Uint8Array(await request.arrayBuffer())});
+    }
+    assert.equal((await submit('rider2',makeId())).status,404);
+    assert.equal((await submit('rider1',makeId(),png,'text/html')).status,415);
+    assert.equal((await submit('rider1',makeId(),Buffer.alloc(1_048_577))).status,413);
+    const created=await submit('rider1',id,png);
+    assert.equal(created.status,201,await created.text());
+    assert.equal((await submit('rider1',id,png)).status,200);
+    assert.equal(verify(await request('/api/bug-reports?mine=1','rider1')).filter(row=>row.id===id).length,1);
+    assert.deepEqual(verify(await request('/api/bug-reports','rider2')),[]);
+    verify(await request('/api/bug-reports/'+id+'/screenshot','rider2'),404);
+    assert.deepEqual(verify(await request('/api/bug-reports/'+id+'/screenshot','admin')),png);
+    verify(await request('/api/bug-reports/'+id+'/status','rider1',{status:'Resolved'}),403);
+    verify(await request('/api/bug-reports/'+id+'/status','admin',{status:'In Progress'}));
+    const tracked=verify(await request('/api/bug-reports?mine=1','rider1')).find(row=>row.id===id);
+    assert.equal(tracked.status,'In Progress');
+    assert.equal(tracked.order_id,order.id);
+    assert.equal(tracked.workspace,'rider');
+    assert.equal(tracked.screen,'delivery');
   });
   await t.test('Session revocation and a disabled demo mode', async () => {
     const loggedOut = verify(await request('/api/sign-out','packing',{}));

@@ -708,3 +708,4 @@ tbody, input,select,textarea{background:white}
 
 .dispatch-row { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; padding:10px 0; }
 .dispatch-row + .dispatch-row { border-top:1px solid var(--line); }
+.inspection-banner { position:sticky; top:0; z-index:2; background:var(--card); border-bottom:1px solid var(--line); }

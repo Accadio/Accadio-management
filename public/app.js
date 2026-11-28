@@ -58,13 +58,15 @@ const status = order => '<span class="status status-' + order.status + '">' + st
 const payStatus = order => '<span class="status status-' + (order.money.due ? 'due">Pending Payment' : 'paid">Paid') + '</span>';
 const initials = str => str.split(' ').slice(0, 2).map(part => part[0]).join('');
 const menu = {
-  admin: [['home','home','Overview'],['orders','board','Orders'],['stock','box','Ready Stock'],['delivery','truck','Delivery'],['shift','clock','Rider shifts'],['invoices','board','Invoice report'],['cash','money','Receivables & Cash'],['reports','chart','Reports & Analytics'],['alerts','bell','Alerts'],['exceptions','clock','Today’s Exceptions'],['tv','tv','TV Mode'],['settings','gear','Business Settings']],
+  admin: [['home','home','Overview'],['orders','board','Orders'],['stock','box','Ready Stock'],['delivery','truck','Delivery'],['shift','clock','Rider shifts'],['invoices','board','Invoice report'],['cash','money','Receivables & Cash'],['reports','chart','Reports & Analytics'],['alerts','bell','Alerts'],['exceptions','clock','Today’s Exceptions'],['tv','tv','TV Mode'],['settings','gear','Business Settings'],['inspect','board','Switch Workspace']],
   packing: [['home','home','Packing Home'],['orders','board','Order Queue'],['dispatch','dispatch','Dispatch'],['branch','box','Branch Orders'],['stock','box','Ready Stock'],['invoices','board','Invoice report'],['reports','chart','Packing Reports'],['alerts','bell','Alerts'],['exceptions','clock','Today’s Exceptions']],
   production: [['home','home','Production Home'],['orders','calendar','Production Sheet'],['branch','box','Branch Orders'],['stock','box','Ready Stock'],['reports','chart','Production Reports'],['alerts','bell','Alerts'],['exceptions','clock','Today’s Exceptions']],
   rider: [['home','home','Rider Home'],['delivery','truck','My Deliveries'],['shift','clock','My Shift'],['cash','money','Cash Settlements'],['reports','chart','Reports & Analytics'],['alerts','bell','Alerts'],['exceptions','clock','Today’s Exceptions']]
 };
 const roleIcon = { admin: 'chart', packing: 'box', production: 'cake', rider: 'truck' };
 const alertIcon = { ready: 'check', overdue: 'clock', design: 'calendar', revision: 'board', failed: 'alert', cash: 'money' };
+let inspectionSelection = {role:'production',branch:'',staff:''};
+let inspection = null;
 const canPack = () => ['admin', 'packing'].includes(user.role);
 let user, context, demo, current = 'home', selectedBrand = '', selectedBranch = '', detailOrder = null, menuOpen = false;
 let stock, filters = {}, refreshRunning = false, noticeTimer, sound = null;
@@ -206,6 +208,8 @@ function render({ preserve = false, slide = false } = {}) {
       <div><span class="sidebar-label">Workspace</span><div class="side-workspace">${icon(roleIcon[user.role])}<div><strong>${names[user.role]}</strong><span>${user.is_owner ? 'Owner access' : 'Staff access'}</span></div></div></div>
       <nav aria-label="Workspace navigation">${items.map(([key, symbol, label]) => `<button type="button" class="nav ${current === key ? 'active' : ''}" ${current === key ? 'aria-current="page"' : ''} data-click="nav:${key}"><span class="nav-indicator" aria-hidden="true"></span>${icon(symbol)}${label}${key === 'alerts' && pending ? '<span class="count">' + pending + '</span>' : ''}</button>`).join('')}</nav>
       <div class="side-foot"><div class="user-box"><span class="avatar">${esc(initials(user.name))}</span><div><strong>${esc(user.name)}</strong><small>${user.is_owner ? 'Owner' : names[user.role]}</small></div></div>
+        ${user.role==='admin'?button('Bug Reports','bug-reports','nav','alert'):''}
+        ${button('Report a Problem','report-problem','nav','alert')}
         ${button('My Account','my-account','nav','user')}
         <button class="nav" type="button" data-click="signout">${icon('exit')} Sign out</button></div>
     </aside>
@@ -215,11 +219,11 @@ function render({ preserve = false, slide = false } = {}) {
           ${button('Alerts ('+pending+')','nav:alerts','secondary','bell')}${button('Open TV Mode','nav:tv','primary','tv')}<details class="account-menu"><summary>${esc(initials(user.name))}</summary><div><strong>${esc(user.name)}</strong>${button('Sign out','signout','ghost')}</div></details>` : ''}${demo?.enabled ? '<span class="demo-badge">Test workspace</span>' : ''}
         <span id="connection-status" class="row-secondary" role="status">${connectionStatus}</span>
         <button type="button" class="icon-btn" aria-label="Refresh" title="Refresh" data-click="refresh">${icon('refresh')}</button>
-        ${canPack() && (current !== 'home' || user.role === 'admin') && context.scopes.length ? button('New order', 'new', 'primary', 'plus') : ''}</div>
+        ${current !== 'inspect' && canPack() && (current !== 'home' || user.role === 'admin') && context.scopes.length ? button('New order', 'new', 'primary', 'plus') : ''}</div>
     </header>
     <main id="content" class="main">
       <div class="context"><span class="context-date">${icon('calendar')}${fmtDate(context.today)} · IST</span>
-        ${(user.role !== 'rider' || current==='reports') ? `<div class="context-tools">
+        ${current!=='inspect' && (user.role !== 'rider' || current==='reports') ? `<div class="context-tools">
           <select id="brand-filter" aria-label="Filter by brand"><option value="">All brands</option>${brands.map(item => `<option value="${esc(item.brand_id)}"${selectedBrand === item.brand_id ? ' selected' : ''}>${esc(item.brand)}</option>`).join('')}</select>
           <select id="branch-filter" aria-label="Filter by fulfilment branch"><option value="">All branches</option>${branches.map(item => `<option value="${esc(item.branch_id)}"${selectedBranch === item.branch_id ? ' selected' : ''}>${esc(item.branch)}</option>`).join('')}</select>
         </div>` : ''}
@@ -350,7 +354,7 @@ function orderTable(orders, options = {}) {
     <td>${esc(prod ? order.state.lines.map(line => line.flavour + ' · ' + line.weight + ' × ' + line.quantity).join(', ') : order.state.customer ?? order.state.recipient)}
     <span class="row-secondary">${esc(prod ? order.branch_name : order.brand_name)}</span></td><td>${fmtTime(order.due_at)}${order.due_at.startsWith(context.today) ? '' : '<span class="row-secondary">' + esc(order.due_at.slice(0,10)) + '</span>'}</td>
     <td>${status(order)}<span class="row-secondary">${esc(nextAction(order))}</span>
-    ${options.readyActions ? button('Verify &amp; Dispatch','order:'+esc(order.id),'secondary') : ''}</td><td>${prod ? esc(order.state.lines.map(line => line.makerName || line.assigneeName).filter(Boolean).join(', ') || 'Unassigned') :
+    ${options.readyActions ? button(order.state.type==='pickup'?'Verify for pickup':'Verify &amp; Dispatch','order:'+esc(order.id),'secondary') : ''}</td><td>${prod ? esc(order.state.lines.map(line => line.makerName || line.assigneeName).filter(Boolean).join(', ') || 'Unassigned') :
       order.status === 'cancelled' ? '—' : `<span class="${order.money.due ? 'due-amount' : ''}">${money(order.money.due)}</span>${['delivered','completed'].includes(order.status) ? '<span class="row-secondary">' + (order.money.due ? 'Pending Payment' : 'Paid') + '</span>' : ''}`}</td></tr>`).join('')}</tbody></table></div>`;
 }
 function nextAction(order) {
@@ -512,6 +516,7 @@ function view() {
   const prod = user.role === 'production';
   if (current === 'stock') return stockView();
   if (current === 'home') return home();
+  if (current === 'inspect' && user.role==='admin') return inspectionView();
   if (current === 'exceptions') return exceptionView(orders);
   if (current === 'orders' || current === 'branch' || current === 'dispatch') {
     const rows = current === 'branch' ? orders.filter(order => order.state.type === 'branch') :
@@ -637,6 +642,52 @@ function openDialog(title, contents) {
   dialog.classList.remove('invoice-drawer');delete dialog.dataset.returnOrder;
   dialog.innerHTML = `<header class="dialog-head"><h2 id="dialog-title">${title}</h2><button class="icon-btn" type="button" aria-label="Close dialog" data-click="close">${icon('close')}</button></header><div class="dialog-content">${contents}</div>`;
   if (!dialog.open) dialog.showModal();
+}
+function inspectionView() {
+  const branches=uniqueBy(context.scopes,'branch_id').map(scope=>[scope.branch_id,scope.branch]);
+  const {role,branch,staff}=inspectionSelection;
+  const banner=inspection?.selected ? 'Viewing '+inspection.selected+'’s '+(role==='rider'?'rider queue':'workspace')+' as Admin' :
+    'Viewing '+names[role]+' as Admin';
+  return headings('Switch Workspace','')+
+    '<section class="panel"><div class="panel-head inspection-banner"><div><h2>'+esc(banner)+'</h2><p>Read-only queue</p></div>'+
+    button('Back to Admin','nav:home','primary')+'</div>'+
+    '<form id="inspect-form" class="filters">'+select('Workspace','role',[['admin','Admin'],['production','Production'],['packing','Packing'],['rider','Delivery Rider']],role)+
+    select('Branch','branch',[['','All authorised branches'],...branches],branch)+
+    select('Staff member','staff',[['','Everyone'],...(inspection?.staff||[]).map(item=>[item.id,item.name])],staff)+
+    '<button class="btn secondary" type="submit">View queue</button>'+settingsFeedback+'</form>'+
+    (inspection?.orders.length ? '<div class="table-scroll"><table><thead><tr><th>Order</th><th>Brand and branch</th><th>Due in IST</th><th>Status</th><th>Next Action</th></tr></thead><tbody>'+
+      inspection.orders.map(order=>'<tr><td>'+esc(order.number)+'</td><td>'+esc(order.brand_name+' · '+order.branch_name)+'</td><td>'+
+      fmtStamp(order.due_at)+'</td><td>'+status(order)+'</td><td>'+esc(nextAction(order))+'</td></tr>').join('')+'</tbody></table></div>' :
+      empty(inspection?'No orders in this queue.':'Loading queue…'))+'</section>';
+}
+async function refreshInspection(selection=inspectionSelection, submitted=false) {
+  const next=await api('/api/workspace/inspect?'+new URLSearchParams(selection),{signal:AbortSignal.timeout(10000)});
+  if (!submitted && app.querySelector('#inspect-form[data-editing]')) return;
+  if (current!=='inspect' || selection!==inspectionSelection || JSON.stringify(next)===JSON.stringify(inspection)) return;
+  inspection=next;
+  if (!dialog.open) render({preserve:true});
+  else renderQueued=true;
+}
+function problemForm(orderId='') {
+  const orders=context.orders.map(order=>[order.id,order.number]);
+  if(orderId && !orders.some(([id])=>id===orderId) && detailOrder?.id===orderId) orders.unshift([orderId,detailOrder.number]);
+  openDialog('Report a Problem','<form id="problem-form" class="form" data-request="'+crypto.randomUUID()+'" data-screen="'+esc(current)+'">'+
+    area('What went wrong?','description','required maxlength="1200"')+
+    select('Link an order (optional)','orderId',[['','No order'],...orders],orderId)+
+    text('Screenshot (optional, up to 1 MB)','screenshot','type="file" accept="image/png,image/jpeg,image/webp"')+
+    settingsFeedback+'<div class="line-actions"><button class="btn primary" type="submit">Submit report</button>'+
+    button('My reports','my-bug-reports','ghost')+'</div></form>');
+}
+async function showBugReports(manage=false) {
+  const rows=await api('/api/bug-reports'+(manage?'':'?mine=1'));
+  openDialog(manage?'Bug Reports':'My reports',button('Report a Problem','report-problem','primary')+
+    (rows.length ? rows.map(row=>`<section class="details-section"><h3>Ticket ${esc(row.id.slice(0,8).toUpperCase())} · ${esc(row.status)}</h3>
+      <p>${esc(row.description)}</p><small>${esc(row.reporter_name)} · ${names[row.workspace]} · ${esc(menu[row.workspace]?.find(([key])=>key===row.screen)?.[2] || row.screen)} · ${fmtStamp(row.created_at)} IST</small>
+      <div class="line-actions">${row.order_number ? (manage ? orderLink({id:row.order_id,number:row.order_number}) : '<span>'+esc(row.order_number)+'</span>') : ''}
+      ${row.attachment ? '<a class="btn secondary" href="/api/bug-reports/'+encodeURIComponent(row.id)+'/screenshot">Download screenshot</a>' : ''}</div>
+      ${manage ? '<form class="bug-status-form line-actions" data-id="'+esc(row.id)+'">'+select('Status','status',['New','In Progress','Resolved'].map(s=>[s,s]),row.status)+
+      '<button class="btn secondary" type="submit">Save status</button>'+settingsFeedback+'</form>' : ''}
+      </section>`).join('') : empty('No reports to show.')));
 }
 function rowBox(title, value, sub = '') {
   return '<div class="info-block"><span>' + title + '</span><strong>' + esc(value || '—') + '</strong>' + (sub ? '<span>' + esc(sub) + '</span>' : '') + '</div>';
@@ -784,6 +835,7 @@ function showOrder(order) {
       ${line.ingredients ? '<span>Ingredient lots / actual use · ' + esc(line.ingredients) + '</span>' : ''}`}
       ${(order.reservations||[]).filter(r=>r.line_id===line.id).map(r=>rowBox('Reserved · '+r.quantity, r.batch_reference,'Expiry '+r.expires_on+' · Available '+r.available)).join('')}<div class="line-actions">${lineActions(order,line)}</div></div>`).join('')}</section>
     ${funds(order)}
+    ${button('Report a Problem','report-problem:'+esc(order.id),'ghost')}
     ${invoiceLink(order)}${documents(order)}
     ${order.evidence?.length ? `<section class="details-section"><h3>Private attachments</h3><div class="line-actions">
       ${order.evidence.map(item => `<a class="btn secondary" href="/api/orders/${esc(order.id)}/evidence/${esc(item.id)}" target="_blank" rel="noopener">${item.kind === 'delivery' ? 'Delivery proof' : 'Design photo'}</a>`).join('')}</div></section>` : ''}
@@ -1099,6 +1151,7 @@ async function refresh(quiet = false) {
   if (refreshRunning || !user || tvPending || tv.isActive()) return;
   refreshRunning = true;
   try {
+    if(current==='inspect' && !app.querySelector('#inspect-form[data-editing]')) await refreshInspection();
     const next = await api('/api/workspace',{signal:AbortSignal.timeout(10000)});
     showConnection('Live');
     document.querySelector('#sync-warning')?.remove();
@@ -1109,6 +1162,7 @@ async function refresh(quiet = false) {
       return;
     }
     if(quiet && current==='settings' && app.querySelector('form[data-editing]')) return;
+    if(current==='inspect' && app.querySelector('#inspect-form[data-editing]')) return;
     const previousVersions=new Map(context.orders.map(o=>[o.id,o.version]));
     changedRows.push(...next.orders.filter(order=>previousVersions.get(order.id)!==order.version).map(order=>order.id));
     if(current==='reports') analyticsCache=null;
@@ -1184,6 +1238,7 @@ function nav(target) {
     revealWorkspace();
     if(target==='invoices')void loadInvoices();
     if (target === 'stock') void loadStock();
+    if (target === 'inspect') void refresh();
     document.querySelector('#content h1')?.setAttribute('tabindex','-1');
     document.querySelector('#content h1')?.focus();
   }
@@ -1210,6 +1265,9 @@ document.addEventListener('click', async event => {
   const [action, ...params] = click.split(':');
   try {
     switch (action) {
+      case 'report-problem': problemForm(params[0]); break;
+      case 'my-bug-reports': await showBugReports(); break;
+      case 'bug-reports': if(user.role==='admin') await showBugReports(true); break;
       case 'my-account':
         openDialog('My Account',rowBox('Signed in as',user.name,names[user.role])+button('Change Password','change-password','primary'));
         break;
@@ -1298,6 +1356,10 @@ document.addEventListener('click', async event => {
 });
 document.addEventListener('change', event => {
   const field = event.target;
+  if (field.form?.id==='inspect-form') {
+    field.form.dataset.editing='true';
+    if (['role','branch'].includes(field.name)) field.form.elements.staff.value='';
+  }
   if(field.name==='branchId' && field.form?.id==='shift-form')shiftOptions(field.form);
   if (field.id === 'brand-filter') { selectedBrand = field.value; selectedBranch = ''; render(); }
   if (field.id === 'branch-filter') { selectedBranch = field.value; render(); }
@@ -1325,6 +1387,27 @@ document.addEventListener('submit', event => {
   if(form.id==='shift-form'){event.preventDefault();return runForm(form,()=>submitShift(form));}
   if (form.id === 'login-form') return logInForm(event);
   event.preventDefault();
+  if(form.id==='inspect-form') return runForm(form,async()=>{
+    const selection=Object.fromEntries(new FormData(form));
+    if(selection.role==='admin') return nav('home');
+    const previous=inspectionSelection;
+    inspectionSelection=selection;
+    try { await refreshInspection(selection,true); delete form.dataset.editing; }
+    catch(error) { if(inspectionSelection===selection) inspectionSelection=previous; throw error; }
+  });
+  if(form.id==='problem-form') return runForm(form,async()=>{
+    const multipart=new FormData(form);
+    multipart.set('screen',form.dataset.screen);
+    multipart.set('requestId',form.dataset.request);
+    const result=await api('/api/bug-reports',{multipart});
+    const ticket=result.id.slice(0,8).toUpperCase();
+    openDialog('Report submitted','<p>Your ticket number is <strong>'+esc(ticket)+'</strong>.</p>'+button('My reports','my-bug-reports','primary'));
+    toast('Report submitted · '+ticket);
+  });
+  if(form.matches('.bug-status-form')) return runForm(form,async()=>{
+    await api('/api/bug-reports/'+encodeURIComponent(form.dataset.id)+'/status',{data:Object.fromEntries(new FormData(form))});
+    await showBugReports(true);toast('Report status saved.');
+  });
   if(form.matches('.directory-form')) return runForm(form,async()=>{
     await api('/api/setup-directory',{data:{...Object.fromEntries(new FormData(form)),kind:form.dataset.kind,id:form.dataset.id}});
     delete form.dataset.editing;await refresh();toast('Directory saved.');
@@ -1807,6 +1890,8 @@ function privacyShield(visible) {
   dialog.inert = visible;
 }
 function clearWorkspace() {
+  inspection=null;
+  inspectionSelection={role:'production',branch:'',staff:''};
   reportData=null;reportKey='';reportRequest++;
   user = null;
   context = null;
