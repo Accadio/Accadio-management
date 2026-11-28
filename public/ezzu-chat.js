@@ -16,8 +16,9 @@ export function createEzzuChat({api, context, act, accountChanged}) {
   const messages = panel.querySelector('.ezzu-messages');
   const status = panel.querySelector('#ezzu-status');
   const send = form.querySelector('[type=submit]');
+  const expand = panel.querySelector('[data-ezzu-command=expand]');
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
-  let controller, threadOrder, messagesByOrder = [], lastBranch, pendingAnswer, contextKey, connection = 'Live';
+  let controller, threadOrder, messagesByOrder = [], lastBranch, pendingAnswer, contextKey, generalHistory = [], connection = 'Live';
 
   function mount(parent, available) {
     const isFloating = () => widget.showPopover && widget.matches(':popover-open');
@@ -46,8 +47,8 @@ export function createEzzuChat({api, context, act, accountChanged}) {
     if (key === contextKey) return;
     contextKey = key;
     panel.querySelector('.ezzu-context').textContent = order?.number || screen || '';
-    const prompts = [...(suggestions[role] || []), 'Report a Problem'];
-    if (order && role === 'admin') prompts[0] = 'Where is this order stuck?';
+    const prompts = [...(suggestions[role] || []), 'How do I use this page?', 'Report a Problem'];
+    if (order) prompts.unshift('Where is this order?');
     starters.replaceChildren(...prompts.map(question => {
       const chip = document.createElement('button');
       chip.type = 'button';
@@ -91,11 +92,12 @@ export function createEzzuChat({api, context, act, accountChanged}) {
     lastBranch = null;
     contextKey = null;
     messagesByOrder = [];
+    generalHistory = [];
     messages.replaceChildren();
     input.value = '';
     send.disabled = false;
-    status.textContent = 'Built-in workspace help available';
-    if (greet) bubble('assistant','Hi! I’m Ezzu. Ask about this page, an order or your next step. You can ask in English, മലയാളം or Manglish.');
+    status.textContent = 'ACCADIO help and general questions';
+    if (greet) bubble('assistant','Hey! I’m Ezzu 💚 Ask me anything. I can also help you with ACCADIO orders, stock, delivery and settings. ✨');
   }
 
   function resultTurn(result, page) {
@@ -111,6 +113,7 @@ export function createEzzuChat({api, context, act, accountChanged}) {
           control.type = 'button';
           control.className = 'btn secondary';
           control.onclick = () => {
+            if(item.action==='ask-page') return void ask('How do I use this page?');
             show(false,false);
             void act(item.action,{...result,focus:item.focus},page);
           };
@@ -118,6 +121,20 @@ export function createEzzuChat({api, context, act, accountChanged}) {
         actions.append(control);
       }
       turn.append(actions);
+    }
+    if (result.sources?.length) {
+      const sources=document.createElement('div');
+      sources.className='ezzu-sources';
+      for (const item of result.sources) {
+        if (typeof item.url!=='string' || !item.url.startsWith('https://')) continue;
+        const anchor=document.createElement('a');
+        anchor.href=item.url;
+        anchor.target='_blank';
+        anchor.rel='noopener noreferrer';
+        anchor.textContent=item.label;
+        sources.append(anchor);
+      }
+      turn.append(sources);
     }
     if (result.codex) {
       const label = document.createElement('label');
@@ -152,7 +169,7 @@ export function createEzzuChat({api, context, act, accountChanged}) {
   async function ask(raw) {
     const question = raw.trim();
     if (!question || send.disabled) return;
-    if (/(?:password|api[ _-]?key|reset[ _-]?token|session[ _-]?secret)\s*[:=]\s*\S|\bBearer\s+\S|\bsk-[\w-]{12,}/i.test(question)) {
+    if (/(?:password|api[ _-]?key|reset[ _-]?token|session[ _-]?secret|password[ _-]?hash)\s*(?::|=|\bis\b)\s*\S|\bBearer\s+\S|\bsk-[\w-]{12,}|\bAIza[\w-]{30,}|\beyJ[\w-]{8,}\.[\w-]{8,}|#password=/i.test(question)) {
       input.value = '';
       status.textContent = 'Keep credentials private. Ask about the recovery steps instead.';
       return;
@@ -169,10 +186,10 @@ export function createEzzuChat({api, context, act, accountChanged}) {
     send.disabled = true;
     pendingAnswer = {orderId:page.order?.id || threadOrder};
     const request = controller = new AbortController();
-    const timeout = setTimeout(() => request.abort(),9000);
+    const timeout = setTimeout(() => request.abort(),12500);
     try {
       const result = await api('/api/ezzu',{signal:request.signal,data:{
-        question,accountId:page.accountId,screen:page.key,orderId:page.order?.id,followupOrderId:threadOrder,branch:branch.value || page.selectedBranch
+        question,history:generalHistory,accountId:page.accountId,screen:page.key,orderId:page.order?.id,followupOrderId:threadOrder,branch:branch.value || page.selectedBranch
       }});
       if (controller !== request) return;
       if (result.orderId && (!navigator.onLine || connection !== 'Live')) {
@@ -182,7 +199,8 @@ export function createEzzuChat({api, context, act, accountChanged}) {
       }
       if (result.clearOrder) threadOrder = null;
       if (result.orderId) threadOrder = result.orderId;
-      status.textContent = result.mode === 'provider' ? 'AI provider connected · Approved workspace help' :
+      if(result.remember) generalHistory=[...generalHistory,{question,reply:result.text.slice(0,1800)}].slice(-4);
+      status.textContent = ({gemini:'Google Gemini',grounded:'Google Search · Sources below',unavailable:'Gemini or Google Search unavailable'})[result.mode] ||
         result.mode === 'built-in' ? 'Built-in help · AI provider unavailable' : 'ACCADIO workspace answer';
       resultTurn(result,page);
     } catch (error) {
@@ -203,6 +221,14 @@ export function createEzzuChat({api, context, act, accountChanged}) {
   launcher.onclick = () => show(widget.dataset.open !== 'true');
   panel.addEventListener('click',event => {
     const command = event.target.closest('[data-ezzu-command]')?.dataset.ezzuCommand;
+    if (command === 'expand') {
+      const expanded=widget.dataset.expanded!=='true';
+      widget.dataset.expanded=expanded;
+      expand.setAttribute('aria-pressed',expanded);
+      expand.setAttribute('aria-label',expanded?'Restore compact Ezzu':'Expand Ezzu');
+      expand.title=expanded?'Compact view':'Expand';
+      scrollMessages();
+    }
     if (command === 'minimise') show(false);
     if (command === 'close') { reset(); show(false); }
     if (command === 'new') { reset(); updateContext(); input.focus({preventScroll:true}); }

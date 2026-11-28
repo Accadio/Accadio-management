@@ -1,7 +1,8 @@
+import { containsSecret, geminiAnswer, publicSearch } from './ezzu-gemini.js';
 import { ezzuBranch, ezzuOrder } from './orders.js';
 import { body, businessDate, ensure, output, query, textField } from './shared.js';
 
-// Approved generic wording. A configured provider only sees these entries.
+// Approved instructions use the app’s actual controls.
 const guide = {
   order: [
     ['Choose Delivery or Pickup before submitting. Unfinished drafts stay with Packing.',
@@ -85,11 +86,10 @@ const guide = {
 
 const l = (lang, messages) => messages[lang] || messages[0];
 const language = question => /[\u0d00-\u0d7f]/.test(question) ? 2 :
-  /\b(ente|ethanu|etha|evide|maariyo|engane|venam|cheyy|cheyyam|undo|aano|njan|ini|kittiyo|poyo)\b/i.test(question) ? 1 : 0;
+  /\b(ente|ethanu|etha|evide|maariyo|engane|venam|cheyy|cheyyam|undo|aano|njan|ini|kittiyo|poyo|aaru|ippo|ninte|alla)\b/i.test(question) ? 1 : 0;
 const link = (label,action,focus) => ({label,action,focus});
 const identifier = value => typeof value==='string' && /^[\w-]{8,80}$/.test(value) ? value : '';
 const currency = new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR'});
-const credentials = /(?:password|api[ _-]?key|reset[ _-]?token|session[ _-]?secret)\s*[:=]\s*\S|\bBearer\s+\S|\bsk-[\w-]{12,}/i;
 const timeIST = value => value && Number.isFinite(Date.parse(value)) ?
   new Intl.DateTimeFormat('en-IN',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Kolkata'}).format(new Date(value))+' IST' : '';
 const noRecord = ['I couldn’t verify an order in your workspace. Open the order you’re allowed to view and try again.',
@@ -165,29 +165,21 @@ function closingProposal(question, current) {
   return {closing,hours:normal ? normal[1]+' to '+closing : (!current || /^Closes at /i.test(current)) ? 'Closes at '+closing : null};
 }
 
-function providerSettings(env) {
-  if(!['openai','openai-compatible'].includes(env.EZZU_PROVIDER) || !env.EZZU_API_KEY || !env.EZZU_MODEL) return null;
-  try {
-    const endpoint=new URL(env.EZZU_PROVIDER==='openai'?'https://api.openai.com/v1/chat/completions':env.EZZU_ENDPOINT);
-    return endpoint.protocol==='https:' && !endpoint.username && !endpoint.password ? endpoint.href : null;
-  } catch { return null; }
-}
-async function genericAnswer(env,topic,lang) {
+function genericAnswer(topic,lang) {
   const [examples,buttons]=guide[topic];
-  const result={text:l(lang,examples),links:buttons.map(([label,action])=>link(label,action)),mode:'built-in'};
-  const endpoint=providerSettings(env);
-  if(!endpoint) return result;
-  try {
-    const response=await fetch(endpoint,{method:'POST',redirect:'error',headers:{'Content-Type':'application/json',Authorization:'Bearer '+env.EZZU_API_KEY},
-      body:JSON.stringify({model:env.EZZU_MODEL,max_completion_tokens:220,messages:[
-        {role:'system',content:'Rewrite this approved staff help in two short sentences. Preserve the meaning. Do not add facts, button names, paths, links, or account details. Use '+['English','Malayalam written in Latin script','Malayalam'][lang]+'.'},
-        {role:'user',content:examples[0]}]}),signal:AbortSignal.timeout(4500)});
-    if(response.ok) {
-      const answer=(await response.json()).choices?.[0]?.message?.content?.trim();
-      if(typeof answer==='string' && answer && answer.length<=1400) return {...result,text:answer,mode:'provider'};
-    }
-  } catch { /* Approved help stays available. No request or response details are logged. */ }
-  return result;
+  return {text:l(lang,examples),links:buttons.map(([label,action])=>link(label,action)),mode:'built-in',topic};
+}
+
+async function askGemini(env,user,request) {
+  if(env.GEMINI_API_KEY) {
+    const minute=Math.floor(Date.now()/60000);
+    const allowed=await query(env.DB,`INSERT INTO ezzu_usage(staff_id,minute,requests) VALUES(?,?,1)
+      ON CONFLICT(staff_id) DO UPDATE SET minute=excluded.minute,
+        requests=CASE WHEN ezzu_usage.minute=excluded.minute THEN ezzu_usage.requests+1 ELSE 1 END
+      WHERE ezzu_usage.minute<>excluded.minute OR ezzu_usage.requests<8 RETURNING requests`,user.id,minute).first();
+    if(!allowed) return {state:'busy'};
+  }
+  return geminiAnswer(env,request);
 }
 
 export async function askEzzu(request,env,user) {
@@ -196,18 +188,18 @@ export async function askEzzu(request,env,user) {
   const question=textField(data.question,600,true);
   const lang=language(question);
   const local = (text,links=[],extra={}) => output({text:l(lang,text),links,mode:'local',...extra});
-  if (credentials.test(question)) return local(['Please keep credentials private. Ask about password recovery instead.',
+  if (containsSecret(question)) return local(['Please keep credentials private. Ask about password recovery instead.',
     'Credentials private aayi vekkanam. Password recovery steps chodikkam.',
     'രഹസ്യ വിവരങ്ങൾ പങ്കിടരുത്. പാസ്‌വേഡ് വീണ്ടെടുക്കാനുള്ള മാർഗം ചോദിക്കാം.']);
   const q=question.toLowerCase();
   const admin=user.role==='admin';
   if(/password|reset token|api key|session secret|പാസ്‌?വേഡ്|പാസ്‌?വേർഡ്|password hash|bearer\s/i.test(q))
-    return output(await genericAnswer(env,admin&&/staff|reset|employee|rider|password of|password for/.test(q)?'reset':'account',lang));
-  if(admin && /switch workspace|inspect .*queue|view .*workspace/.test(q)) return output(await genericAnswer(env,'inspect',lang));
+    return output(genericAnswer(admin&&/staff|reset|employee|rider|password of|password for/.test(q)?'reset':'account',lang));
+  if(admin && /switch workspace|inspect .*queue|view .*workspace/.test(q)) return output(genericAnswer('inspect',lang));
   if(admin && /staff.*(?:access|permission|role)|(?:change|edit|assign).*\b(?:permissions?|staff role)\b/.test(q))
-    return output(await genericAnswer(env,'access',lang));
+    return output(genericAnswer('access',lang));
   const payment=/balance|amount (?:due|to collect)|paid|pending payment|cash (?:held|to hand over)|(?:the|this|its) payment|ബാക്കി|പണം/.test(q);
-  const followup=/\b(who|next|when|where|it|that|same|this|now|stuck|acknowledg\w*|pending|revision|dispatch\w*|delivery|status|message|maariyo|ini|aaru|entha|evide)\b|അടുത്ത|ആരാണ്|എന്ത്|മാറി|സ്ഥിതി|എപ്പോൾ|ഈ ഓർഡർ/.test(q) || payment;
+  const followup=/\b(?:this|that|same) order\b|(?:where|when|who).{0,35}(?:handling|handles|stuck|order|go next)|(?:reached|reach|gone to) the rider|\b(?:next action|next step|status|acknowledg\w*|revision|dispatch\w*|cake message|maariyo|aaru|ippo)\b|അടുത്ത നടപടി|ആരാണ്|മാറി|സ്ഥിതി|ഈ ഓർഡർ/.test(q) || payment;
   const thread=identifier(data.followupOrderId);
   const page=identifier(data.orderId);
   const id=followup && !/this order|ഈ ഓർഡർ/.test(q) ? thread || page : page || thread;
@@ -251,8 +243,8 @@ export async function askEzzu(request,env,user) {
   }
   const myNext=user.role==='rider' && !reference && /next.*deliver|deliver.*etha|ente.*delivery|അടുത്ത.*ഡെലിവറി/.test(q);
   const howTo=/\bhow (do|can|to)\b|engane|എങ്ങനെ/.test(q) && !reference;
-  const shiftQuestion=user.role==='rider' && /shift|phone|vehicle|ഷിഫ്റ്റ്/.test(q);
-  const stockCount=admin && !reference && /stock|batch|സ്റ്റോക്ക്/.test(q) && /how many|available|quantity|ethra|എത്ര/.test(q);
+  const shiftQuestion=user.role==='rider' && /\b(?:my shift|active shift|(?:start|end) (?:my |a |the )?shift|phone selection|vehicle selection|(?:choose|select) (?:a |the |my )?(?:company )?(?:phone|vehicle))\b|ഷിഫ്റ്റ്/.test(q);
+  const stockCount=admin && !reference && /ready stock|cake stock|stock batch|സ്റ്റോക്ക്/.test(q) && /how many|available|quantity|ethra|എത്ര/.test(q);
   if(stockCount) {
     const {quantity}=await query(env.DB,`SELECT SUM(lot.quantity-lot.reserved-lot.consumed) AS quantity
       FROM finished_cake_lots lot JOIN staff_scopes s ON s.staff_id=? AND s.brand_id=lot.brand_id AND s.branch_id=lot.branch_id
@@ -262,7 +254,7 @@ export async function askEzzu(request,env,user) {
     return local(['Available cakes in this stock view','Ee stock view-il available cakes','ഈ സ്റ്റോക്ക് കാഴ്ചയിൽ ലഭ്യമായ കേക്കുകൾ']
       .map(label=>label+' · '+quantity),[link('Ready Stock','nav:stock')]);
   }
-  if((id && !howTo && !shiftQuestion && (followup || page)) || reference || myNext) {
+  if((id && !howTo && !shiftQuestion && followup) || reference || myNext) {
     const order=await lookup(myNext,payment && (admin || user.role==='rider'));
     if(!order) return local(myNext ? ['No active delivery is assigned to you.','Ningalkku active delivery assign cheythittilla.','നിങ്ങൾക്ക് സജീവ ഡെലിവറി നിയോഗിച്ചിട്ടില്ല.'] : noRecord,[],{clearOrder:true});
     const answer=describeOrder(order,user,lang,/revision|message|maariyo|മാറി/.test(q));
@@ -287,12 +279,30 @@ export async function askEzzu(request,env,user) {
     'Reports & Analytics thurakkuka. Access ulla operations nokkan date, brand, branch filter use cheyyuka.',
     'Reports & Analytics തുറക്കുക. അനുമതിയുള്ള കണക്കുകൾ കാണാൻ തീയതി, ബ്രാൻഡ്, ബ്രാഞ്ച് ഫിൽട്ടറുകൾ ഉപയോഗിക്കുക.'
   ],[link('Reports & Analytics','nav:reports')]);
-  const stock=/stock|batch|reserve|സ്റ്റോക്ക്/.test(q) || data.screen==='stock';
-  const topic = stock && user.role!=='rider' ? (user.role==='production'?'addStock':'stock') :
+  const stock=/ready stock|stock batch|reserve (?:a |cake|stock)|സ്റ്റോക്ക്/.test(q);
+  const pageHelp=/how do i use this page|what (?:should|can) i do next|help with this (?:page|screen)|ഈ പേജ്/.test(q);
+  const workHelp=pageHelp || stock || /\b(?:accadio|production sheet|packing checks|new order|book(?:ing)? (?:a |an )?order|record preparation|ready to pack|mark ready|my account|account settings|my shift|my deliveries|staff access|invoice report|cash handover|settlement|existing order|business settings|order queue|verify packing|assign (?:a |the )?rider)\b|കേക്ക് എങ്ങനെ തയ്യാറാക്കാം|record (?:cash|payment)|cash.{0,30}record|പണം രേഖ/.test(q);
+  if(!workHelp && !shiftQuestion) {
+    const search=publicSearch(question);
+    if(!search && /^(?:search (?:the web|for)|look up )|(?:latest|current|today's) (?:weather|headlines|news)/i.test(question))
+      return local(['I can ground public weather and news questions when Google Search is enabled. Try “Weather in Kochi” or “Latest news about Kerala”.',
+        'Google Search enabled aanenkil public weather-um news-um nokkam. “Weather in Kochi” try cheyyuka.',
+        'Google Search ലഭ്യമാകുമ്പോൾ കാലാവസ്ഥയും വാർത്തകളും പരിശോധിക്കാം. “Weather in Kochi” എന്ന് ചോദിക്കൂ.']);
+    if(!search && /\b(?:customer|staff|rider) (?:names?|details|phone|address)|\binvoice (?:number|details)|\b(?:AC|demo)-[a-z0-9-]+/i.test(question))
+      return local(noRecord);
+    const answer=await askGemini(env,user,{question,history:data.history,search});
+    if(answer.state==='connected') return output({text:answer.text,sources:answer.sources,links:[],
+      mode:search?'grounded':'gemini',remember:!search});
+    const unavailable=answer.state==='busy'?'Ezzu is busy. Try again in a minute.':search?'I couldn’t verify this with Google Search.':'Gemini is unavailable right now. Built-in ACCADIO help still works.';
+    return output({text:l(lang,[unavailable,'Gemini allenkil Google Search ippo available alla. ACCADIO help use cheyyam.',
+      'Gemini അല്ലെങ്കിൽ Google Search ഇപ്പോൾ ലഭ്യമല്ല. ACCADIO സഹായം ഇപ്പോഴും ലഭ്യമാണ്.']),
+      links:[link('How do I use this page?','ask-page')],mode:'unavailable',providerStatus:answer.state});
+  }
+  const topic = (stock || pageHelp && data.screen==='stock') && user.role!=='rider' ? (user.role==='production'?'addStock':'stock') :
     /my account|account settings/.test(q)?'account':
-    user.role==='rider' && shiftQuestion?'shift':
+    user.role==='rider' && (shiftQuestion || pageHelp && data.screen==='shift')?'shift':
     user.role==='packing' && (/book|new order|order entry/.test(q)||data.screen==='orders')?'order':
     admin && /cash|settlement|payment/.test(q)?'adminCash':
     user.role==='rider'?(/cash|payment|upi|handover|പണം/.test(q)?'cash':'shift'):user.role;
-  return output(await genericAnswer(env,topic,lang));
+  return output(genericAnswer(topic,lang));
 }

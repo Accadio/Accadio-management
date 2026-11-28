@@ -833,3 +833,12 @@ body:has(#ezzu-widget:popover-open) #notice { right: 82px; }
   #ezzu-chat { transition: none; }
 }
 @media print { #ezzu-widget { display: none !important; } }
+#ezzu-widget[data-expanded="true"] #ezzu-chat {
+  width: min(605px, calc(100vw - 36px));
+  height: min(750px, calc(100dvh - 110px));
+}
+.ezzu-sources { display:flex; flex-wrap:wrap; gap:6px 10px; margin-top:8px; font-size:.75rem; }
+.ezzu-sources a { color:#1b6244; text-decoration:underline; overflow-wrap:anywhere; }
+@media (max-width:650px) {
+  #ezzu-widget[data-expanded="true"] #ezzu-chat { width:100%; height:calc(var(--ezzu-viewport,100dvh) - 13px); }
+}

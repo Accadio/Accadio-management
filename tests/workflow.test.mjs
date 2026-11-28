@@ -108,6 +108,13 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
   await t.test('Ezzu uses the signed-in workspace, provides fallback help and prepares changes for review',async()=>{
     const ask=(account,question,extra={})=>request('/api/ezzu',account,{question,...extra});
     verify(await ask('','Where is order #1046?'),401);
+    const general=verify(await ask('maker','What is 12 plus 5?',{orderId:'demo-1046'}));
+    assert.equal(general.mode,'unavailable');
+    assert.equal(general.providerStatus,'unconfigured');
+    assert.match(general.text,/Built-in ACCADIO help still works/);
+    const manglish=verify(await ask('rider1','Aaru aanu ippo handle cheyyunnathu?',{followupOrderId:'demo-1046'}));
+    assert.equal(manglish.orderId,'demo-1046');
+    assert.match(manglish.text,/Adutha step/);
     verify(await ask('rider2','Who handles it next?',{accountId:'rider-1'}),409);
     const rider=verify(await ask('rider1','Ente next delivery ethanu?'));
     assert.equal(rider.orderId,'demo-1046');
