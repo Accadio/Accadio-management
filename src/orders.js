@@ -34,11 +34,11 @@ export async function findOrder(db, user, id) {
   if (order.state.cancellation) order.status = 'cancelled';
   return order;
 }
-export async function ezzuOrder(db,user,{id,number,branch='',next=false,money=false}) {
+export async function ezzuOrder(db,user,{id,number,branch='',brand='',next=false,money=false}) {
   const match = next ? "o.status IN ('assigned','picked_up','out','arrived') AND json_extract(o.state,'$.type')='delivery'" :
     id ? 'o.id=?' : 'upper(o.number)=?';
   const values = next ? [] : [id || number];
-  const row=await query(db,`SELECT o.id,o.number,o.status,o.revision,o.due_at,o.state,EXISTS(SELECT 1 FROM issued_invoices invoice WHERE invoice.order_id=o.id) AS issued_invoice,
+  const {results}=await query(db,`SELECT o.id,o.number,o.status,o.revision,o.due_at,o.state,b.name AS branch_name,EXISTS(SELECT 1 FROM issued_invoices invoice WHERE invoice.order_id=o.id) AS issued_invoice,
       (SELECT json_object('action',a.action,'at',a.at) FROM audit_events a WHERE a.order_id=o.id
         AND a.action IN ('create','submit','accept','assign_maker','revise','edit_booking','ack_revision','line_ready','ack_packing','pack',
           'verify','assign','reassign','accept_pickup','out','arrive','deliver','counter','fail','return_pending','return','complete','cancel_booking','hold')
@@ -48,11 +48,13 @@ export async function ezzuOrder(db,user,{id,number,branch='',next=false,money=fa
         ORDER BY a.at DESC,a.rowid DESC LIMIT 1) END AS cake_revision,
       CASE WHEN ? THEN (SELECT json_group_array(json_object('kind',p.kind,'amount',p.amount,'verified_at',p.verified_at,
         'method',p.method,'rider_id',p.rider_id)) FROM customer_ledger p WHERE p.order_id=o.id) END AS payment_values
-    FROM active_orders o WHERE ${scoped} AND (?<>'rider' OR o.rider_id=?)
+    FROM active_orders o JOIN branches b ON b.id=o.branch_id WHERE ${scoped} AND (?<>'rider' OR o.rider_id=?)
       AND (?<>'production' OR (o.status<>'draft' AND COALESCE(json_extract(o.state,'$.cancellation.from'),'')<>'draft'))
-      AND (?='' OR o.branch_id=?) AND ${match} ORDER BY o.due_at,o.id LIMIT 1`,
-    user.role,user.role,Number(money),user.id,user.role,user.id,user.role,user.id,user.role,branch,branch,...values).first();
-  if(!row) return null;
+      AND (?='' OR o.branch_id=?) AND (?='' OR o.brand_id=?) AND ${match} ORDER BY o.due_at,o.id LIMIT ?`,
+    user.role,user.role,Number(money),user.id,user.role,user.id,user.role,user.id,user.role,branch,branch,brand,brand,...values,number?12:1).all();
+  if(!results.length) return null;
+  if(results.length>1) return {matches:results.map(({id,number,branch_name})=>({id,number,branch_name}))};
+  const [row]=results;
   row.state=JSON.parse(row.state);
   if (row.state.cancellation) row.status='cancelled';
   row.last_event=JSON.parse(row.last_event);
@@ -63,24 +65,26 @@ export async function ezzuOrder(db,user,{id,number,branch='',next=false,money=fa
 export async function ezzuLedgerSummary(db,user,branch,brand) {
   ensure(user.role==='admin','Admin access is required.',403);
   const today=businessDate();
-  const {directUpi,riderCash}=await query(db,`SELECT
-      COALESCE(SUM(CASE WHEN p.method='upi' AND p.rider_id IS NULL
-        AND date(p.verified_at,'+05:30')=? THEN CASE p.kind WHEN 'receipt' THEN p.amount WHEN 'refund' THEN -p.amount ELSE 0 END ELSE 0 END),0) AS directUpi,
-      COALESCE(SUM(CASE WHEN p.method='cash' AND p.rider_id IS NOT NULL
-        THEN CASE p.kind WHEN 'receipt' THEN p.amount WHEN 'handover' THEN -p.amount ELSE 0 END ELSE 0 END),0) AS riderCash
-    FROM customer_ledger p JOIN active_orders o ON o.id=p.order_id
-    WHERE p.verified_at IS NOT NULL AND ${scoped} AND (?='' OR o.branch_id=?) AND (?='' OR o.brand_id=?)`,
-    today,user.id,user.role,user.id,branch,branch,brand,brand).first();
-  return {today,directUpi,riderCash};
+  const {results}=await query(db,`SELECT b.name AS branch,
+      SUM(CASE WHEN p.method='upi' AND p.rider_id IS NULL
+        AND date(p.verified_at,'+05:30')=? THEN CASE p.kind WHEN 'receipt' THEN p.amount WHEN 'refund' THEN -p.amount ELSE 0 END ELSE 0 END) AS directUpi,
+      SUM(CASE WHEN p.method='cash' AND p.rider_id IS NOT NULL
+        THEN CASE p.kind WHEN 'receipt' THEN p.amount WHEN 'handover' THEN -p.amount ELSE 0 END ELSE 0 END) AS riderCash
+    FROM customer_ledger p JOIN active_orders o ON o.id=p.order_id JOIN branches b ON b.id=o.branch_id
+    WHERE p.verified_at IS NOT NULL AND ${scoped} AND (?='' OR o.branch_id=?) AND (?='' OR o.brand_id=?)
+    GROUP BY b.id,b.name ORDER BY b.name`,
+    today,user.id,user.role,user.id,branch,branch,brand,brand).all();
+  return {today,rows:results};
 }
-export async function ezzuBranch(db,user,branchId) {
-  if (user.role!=='admin' || !branchId) return null;
-  return query(db,`SELECT b.id,b.name,b.opening_hours FROM branches b WHERE b.id=?
+export async function ezzuBranches(db,user,branchId) {
+  if (user.role!=='admin') return [];
+  const {results}=await query(db,`SELECT b.id,b.name,b.opening_hours FROM branches b WHERE (?='' OR b.id=?)
     AND EXISTS(SELECT 1 FROM staff_scopes WHERE staff_id=? AND branch_id=b.id)
     AND NOT EXISTS(SELECT 1 FROM staff_scopes s WHERE s.branch_id=b.id AND NOT EXISTS(
       SELECT 1 FROM staff_scopes mine WHERE mine.staff_id=? AND mine.branch_id=s.branch_id AND mine.brand_id=s.brand_id))
     AND NOT EXISTS(SELECT 1 FROM staff_scopes s JOIN staff owner ON owner.id=s.staff_id WHERE s.branch_id=b.id AND owner.demo<>?)`,
-  branchId,user.id,user.id,user.demo).first();
+  branchId,branchId,user.id,user.id,user.demo).all();
+  return results;
 }
 export async function inspectWorkspace(db, admin, params) {
   ensure(admin.role==='admin','Admin access is required.',403);

@@ -33,107 +33,210 @@ export function ezzuReplyStatus(result) {
 }
 
 export function createEzzuChat({api, context, act, accountChanged}) {
-  const widget = document.querySelector('#ezzu-widget');
-  const launcher = widget.querySelector('#ezzu-launcher');
-  const panel = widget.querySelector('#ezzu-chat');
-  const form = panel.querySelector('form');
-  const input = form.elements.question;
-  const branch = form.elements.branch;
-  const starters = panel.querySelector('.ezzu-starters');
-  const messages = panel.querySelector('.ezzu-messages');
-  const status = panel.querySelector('#ezzu-status');
-  const send = form.querySelector('[type=submit]');
-  const expand = panel.querySelector('[data-ezzu-command=expand]');
-  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
-  let controller, threadOrder, messagesByOrder = [], lastBranch, pendingAnswer, contextKey, generalHistory = [], connection = 'Live';
+  const widget=document.querySelector('#ezzu-widget');
+  const launcher=widget.querySelector('#ezzu-launcher');
+  const panel=widget.querySelector('#ezzu-chat');
+  const form=panel.querySelector('form');
+  const input=form.elements.question;
+  const file=form.elements.screenshot;
+  const attach=form.querySelector('.ezzu-attach');
+  const preview=form.querySelector('.ezzu-attachment');
+  const scroll=panel.querySelector('.ezzu-scroll');
+  const messages=panel.querySelector('.ezzu-messages');
+  const welcome=panel.querySelector('.ezzu-welcome');
+  const starters=panel.querySelector('.ezzu-starters');
+  const status=panel.querySelector('#ezzu-status');
+  const send=form.querySelector('[type=submit]');
+  const stop=form.querySelector('.ezzu-stop');
+  const jump=panel.querySelector('.ezzu-jump');
+  const rail=panel.querySelector('#ezzu-history');
+  const history=rail.querySelector('.ezzu-history-list');
+  const historyToggle=panel.querySelector('[data-ezzu-command=history]');
+  const expand=panel.querySelector('[data-ezzu-command=expand]');
+  const reduced=matchMedia('(prefers-reduced-motion: reduce)');
+  let threads=[], thread, request, scopedField, identity, contextKey, connection='Live', previewUrl;
+  const opened=()=>widget.dataset.open==='true';
+  const nearLatest=()=>scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop<50;
 
-  function mount(parent, available) {
-    const isFloating = () => widget.showPopover && widget.matches(':popover-open');
-    if (isFloating() && (widget.parentNode !== parent || !available)) widget.hidePopover();
-    if (widget.parentNode !== parent) parent.append(widget);
-    widget.hidden = !available;
-    if (available && !isFloating()) widget.showPopover?.();
+  function mount(parent,available) {
+    const floating=()=>widget.showPopover && widget.matches(':popover-open');
+    if(floating() && (widget.parentNode!==parent || !available)) widget.hidePopover();
+    if(widget.parentNode!==parent) parent.append(widget);
+    widget.hidden=!available;
+    if(available && !floating()) widget.showPopover?.();
   }
 
-  function show(open, restoreFocus = true) {
-    if (widget.hidden) return;
-    widget.dataset.open = open;
-    panel.inert = !open;
-    launcher.setAttribute('aria-expanded', String(open));
-    if (open) {
+  function setStatus(text='') {
+    status.textContent=text;
+    status.hidden=!text;
+  }
+
+  function scrollLatest(smooth=false) {
+    if(!opened()) return;
+    scroll.scrollTo({top:scroll.scrollHeight,behavior:smooth&&!reduced.matches?'smooth':'instant'});
+    jump.hidden=true;
+  }
+
+  function show(open,restoreFocus=true) {
+    if(widget.hidden) return;
+    if(!open) {
+      thread.scrollTop=scroll.scrollTop;
+      messages.querySelectorAll('.ezzu-new').forEach(turn=>turn.classList.remove('ezzu-new'));
+    }
+    widget.dataset.open=open;
+    panel.inert=!open;
+    launcher.setAttribute('aria-expanded',String(open));
+    if(open) {
       updateContext();
-      scrollMessages();
-      if (!matchMedia('(pointer: coarse)').matches) input.focus({preventScroll:true});
-      else panel.querySelector('[data-ezzu-command="minimise"]').focus({preventScroll:true});
-    } else if (restoreFocus) launcher.focus({preventScroll:true});
+      scroll.scrollTop=thread.scrollTop;
+      jump.hidden=nearLatest();
+      if(matchMedia('(pointer:coarse)').matches) panel.querySelector('[data-ezzu-command=close]').focus({preventScroll:true});
+      else input.focus({preventScroll:true});
+    } else if(restoreFocus) launcher.focus({preventScroll:true});
+  }
+
+  function makeThread() {
+    return {title:'New chat',fragment:document.createDocumentFragment(),history:[],draft:'',orders:[],scrollTop:0,last:null};
+  }
+
+  function showHistory(open) {
+    widget.dataset.history=open;
+    rail.inert=!open;
+    historyToggle.setAttribute('aria-expanded',String(open));
+    if(open) renderHistory();
+  }
+
+  function renderHistory() {
+    const entries=threads.filter(item=>item!==thread || messages.children.length || thread.draft);
+    if(!entries.length) {
+      const empty=document.createElement('p');
+      empty.textContent='Your conversations in this tab appear here.';
+      history.replaceChildren(empty);
+      return;
+    }
+    history.replaceChildren(...entries.map(item=>{
+      const control=nodeButton(item.title,()=>switchThread(item));
+      control.title=item.title;
+      control.setAttribute('aria-current',String(item===thread));
+      return control;
+    }));
+  }
+
+  function drawAttachment() {
+    if(previewUrl) URL.revokeObjectURL(previewUrl);
+    previewUrl=thread.attachment?URL.createObjectURL(thread.attachment):null;
+    preview.hidden=!previewUrl;
+    if(previewUrl) preview.querySelector('img').src=previewUrl;
+    else preview.querySelector('img').removeAttribute('src');
+    preview.querySelector('span').textContent=thread.attachment?.name || '';
+    file.value='';
+  }
+
+  function switchThread(next) {
+    if(thread===next) return;
+    stopReply();
+    if(thread) {
+      thread.draft=input.value;
+      thread.scrollTop=scroll.scrollTop;
+      thread.fragment.append(...messages.childNodes);
+    }
+    thread=next;
+    messages.replaceChildren(thread.fragment);
+    input.value=thread.draft;
+    drawAttachment();
+    welcome.hidden=Boolean(messages.children.length);
+    scroll.scrollTop=thread.scrollTop;
+    jump.hidden=nearLatest();
+    setStatus(connection==='Live'?'':connection);
+    if(widget.dataset.expanded!=='true') showHistory(false);
+    else renderHistory();
+  }
+
+  function newChat() {
+    if(thread && !messages.children.length && !input.value && !thread.attachment) {
+      input.focus({preventScroll:true});
+      return;
+    }
+    const next=makeThread();
+    threads.unshift(next);
+    if(threads.length>25) threads.pop();
+    switchThread(next);
+    input.focus({preventScroll:true});
+  }
+
+  function reset() {
+    stopReply(false);
+    messages.replaceChildren();
+    thread=makeThread();
+    threads=[thread];
+    input.value='';
+    drawAttachment();
+    showHistory(false);
+    widget.dataset.expanded='false';
+    expand.setAttribute('aria-pressed','false');
+    expand.setAttribute('aria-label','Expand Ezzu');
+    welcome.hidden=false;
+    contextKey=null;
+    identity=null;
+    setStatus();
   }
 
   function updateContext() {
-    const {role, order, screen, scopes, selectedBranch,test} = context();
-    const key = JSON.stringify([role,order?.id,screen,selectedBranch,scopes?.map(scope=>[scope.branch_id,scope.branch])]);
-    if (key === contextKey) return;
-    contextKey = key;
-    panel.querySelector('.ezzu-context').textContent = order?.number || screen || '';
-    const prompts = [...(suggestions[role] || []), 'How do I use this page?', 'Report a Problem'];
-    if (order) {
-      if(role==='admin') prompts.shift();
-      prompts.unshift('Where is this order?');
+    const page=context();
+    const nextIdentity=JSON.stringify([page.accountId,page.test,page.role,page.scopes?.map(scope=>[scope.brand_id,scope.branch_id])]);
+    if(identity && nextIdentity!==identity) reset();
+    identity=nextIdentity;
+    attach.hidden=!page.images;
+    if(!page.images && thread.attachment) {
+      thread.attachment=null;
+      drawAttachment();
     }
-    if(test) prompts.push(role==='rider'?'Practice rider handover':role==='production'?'Practice first order':'Practice stock reservation');
-    starters.replaceChildren(...prompts.map(question => {
-      const chip = document.createElement('button');
-      chip.type = 'button';
-      chip.className = 'btn secondary';
-      chip.textContent = question;
-      chip.onclick = () => question.includes('#1042') ?
-        (input.value = question, input.focus(), input.setSelectionRange(question.indexOf('#')+1, question.indexOf('#')+5)) :
-        void ask(question);
-      return chip;
-    }));
-    branch.closest('label').hidden = role !== 'admin';
-    const branches = new Map(scopes?.map(scope => [scope.branch_id, scope.branch]) || []);
-    branch.replaceChildren(new Option('Choose a branch', ''), ...Array.from(branches, ([id, name]) => new Option(name, id)));
-    branch.value = lastBranch && branches.has(lastBranch) ? lastBranch :
-      order?.branch_id || selectedBranch || (branches.size === 1 ? branches.keys().next().value : '');
+    const field=scopedField?.screen===page.key && scopedField?.element.isConnected?scopedField.value:null;
+    const key=JSON.stringify([page.role,page.order?.id,page.screen,page.selectedBranch,field]);
+    if(key===contextKey) return;
+    contextKey=key;
+    panel.querySelector('.ezzu-context').textContent=page.order?.number || page.screen || '';
+    const prompts=field?['What does this field mean?','How do I use this page?']:
+      page.order?['Where is this order?','What should I do next?']:
+      ['How do I use this page?',...(suggestions[page.role]||[]).filter(x=>!x.includes('#1042')).slice(0,2)];
+    starters.replaceChildren(...[...prompts,'Report a Problem'].slice(0,4).map(question=>nodeButton(question,()=>void ask(question))));
   }
 
-  function scrollMessages(animate = false) {
-    if (widget.dataset.open !== 'true') return;
-    messages.scrollTo({top:messages.scrollHeight,behavior:animate && !reducedMotion.matches?'smooth':'instant'});
+  function nodeButton(label,click) {
+    const button=document.createElement('button');
+    button.type='button';
+    button.textContent=label;
+    button.onclick=click;
+    return button;
   }
 
-  function bubble(author, text) {
-    const turn = document.createElement('article');
-    turn.className = 'ezzu-turn ezzu-'+author;
-    const name = document.createElement('strong');
-    name.textContent = author === 'user' ? 'You' : 'Ezzu';
-    const body = document.createElement('p');
-    body.textContent = text;
-    turn.append(name,body);
+  function bubble(author,text) {
+    const stick=nearLatest();
+    const turn=document.createElement('article');
+    turn.className='ezzu-turn ezzu-'+author;
+    if(opened()&&!reduced.matches) turn.classList.add('ezzu-new');
+    turn.addEventListener('animationend',()=>turn.classList.remove('ezzu-new'),{once:true});
+    const label=document.createElement('strong');
+    label.textContent=author==='user'?'You':'Ezzu';
+    const value=document.createElement('p');
+    value.textContent=text;
+    turn.append(label,value);
     messages.append(turn);
-    scrollMessages(true);
+    welcome.hidden=true;
+    if(stick) scrollLatest();
+    else jump.hidden=false;
     return turn;
   }
 
-  function reset(greet = true) {
-    controller?.abort();
-    controller = null;
-    pendingAnswer = null;
-    threadOrder = null;
-    lastBranch = null;
-    contextKey = null;
-    messagesByOrder = [];
-    generalHistory = [];
-    messages.replaceChildren();
-    input.value = '';
-    send.disabled = false;
-    status.textContent = 'ACCADIO help and general questions';
-    if (greet) bubble('assistant','Hey! I’m Ezzu 💚 Ask me anything. I can also help you with ACCADIO orders, stock, delivery and settings. ✨');
-  }
-
-  function resultTurn(result, page) {
-    const turn = bubble('assistant',result.text);
-    if (result.orderId) messagesByOrder.push({id:result.orderId,turn});
+  function resultTurn(result,page,turn,job) {
+    if(!turn) turn=bubble('assistant','');
+    const stick=nearLatest();
+    turn.querySelector('p').textContent=result.text;
+    const source=document.createElement('span');
+    source.className='ezzu-answer-source';
+    source.textContent=result.orderId?'ACCADIO record':result.mode==='local'?'ACCADIO help':ezzuReplyStatus(result);
+    turn.querySelector('strong').after(source);
+    if(result.orderId) thread.orders.push({id:result.orderId,turn});
     if (result.links?.length) {
       const actions = document.createElement('div');
       actions.className = 'ezzu-actions';
@@ -145,6 +248,12 @@ export function createEzzuChat({api, context, act, accountChanged}) {
           control.className = 'btn secondary';
           control.onclick = () => {
             if(item.action==='ask-page') return void ask('How do I use this page?');
+            if(item.action==='ask-report') return void ask('Report a Problem');
+            if(item.action.startsWith('ask-branch:')) return void ask(result.branchQuestion,{branch:item.action.slice(11)});
+            if(item.action.startsWith('ask-order:')) {
+              thread.orderId=item.action.slice(10);
+              return void ask('What is the status of that order?',{orderId:thread.orderId});
+            }
             show(false,false);
             void act(item.action,{...result,focus:item.focus},page);
           };
@@ -154,7 +263,11 @@ export function createEzzuChat({api, context, act, accountChanged}) {
       turn.append(actions);
     }
     if (result.sources?.length) {
-      const sources=document.createElement('div');
+      const sources=document.createElement('details');
+      const title=document.createElement('summary');
+      title.textContent='View sources';
+      const links=document.createElement('div');
+      sources.append(title,links);
       sources.className='ezzu-sources';
       for (const item of result.sources) {
         if (typeof item.url!=='string' || !item.url.startsWith('https://')) continue;
@@ -163,7 +276,7 @@ export function createEzzuChat({api, context, act, accountChanged}) {
         anchor.target='_blank';
         anchor.rel='noopener noreferrer';
         anchor.textContent=item.label;
-        sources.append(anchor);
+        links.append(anchor);
       }
       turn.append(sources);
     }
@@ -224,126 +337,241 @@ export function createEzzuChat({api, context, act, accountChanged}) {
       };
       turn.append(label,copy);
     }
-    scrollMessages(true);
+    const tools=document.createElement('div');
+    tools.className='ezzu-feedback';
+    const copy=nodeButton('Copy',async()=>{
+      try { await navigator.clipboard.writeText(result.text); copy.textContent='Copied'; }
+      catch { setStatus('Select the reply text to copy it.'); }
+    });
+    tools.append(copy);
+    if(job && !job.image) tools.append(nodeButton('Regenerate',()=>{
+      if(thread.last?.turn===turn && !request) void ask(job.question,{replace:turn,history:job.history});
+      else setStatus('Regenerate is available for the latest reply.');
+    }));
+    turn.append(tools);
+    if(stick) scrollLatest();
   }
 
-  function invalidate(predicate, message) {
-    const invalid = messagesByOrder.filter(({id}) => predicate(id));
-    for (const {turn} of invalid) turn.replaceChildren(document.createTextNode(message));
-    messagesByOrder = messagesByOrder.filter(({id}) => !predicate(id));
-    if (threadOrder && predicate(threadOrder)) threadOrder = null;
-    if (pendingAnswer?.orderId && predicate(pendingAnswer.orderId)) controller?.abort();
+  function invalidate(predicate,message) {
+    for(const chat of threads) {
+      for(const {id,turn} of chat.orders) if(predicate(id)) turn.replaceChildren(document.createTextNode(message));
+      chat.orders=chat.orders.filter(({id})=>!predicate(id));
+      if(chat.orderId && predicate(chat.orderId)) chat.orderId=null;
+    }
+    if(request?.orderId && predicate(request.orderId)) stopReply();
   }
 
-  async function ask(raw) {
-    const question = raw.trim();
-    if (!question || send.disabled) return;
-    if (/(?:password|api[ _-]?key|reset[ _-]?token|session[ _-]?secret|password[ _-]?hash)\s*(?::|=|\bis\b)\s*\S|\bBearer\s+\S|\bsk-[\w-]{12,}|\bAIza[\w-]{30,}|\beyJ[\w-]{8,}\.[\w-]{8,}|#password=/i.test(question)) {
-      input.value = '';
-      status.textContent = 'Keep credentials private. Ask about the recovery steps instead.';
+  function busy(value) {
+    stop.hidden=!value;
+    send.hidden=value;
+    send.disabled=value;
+    widget.dataset.state=value?'thinking':'idle';
+  }
+
+  function stopReply(showNotice=true) {
+    if(!request) return;
+    const job=request;
+    request=null;
+    clearTimeout(job.timeout);
+    job.controller.abort();
+    job.turn?.remove();
+    busy(false);
+    if(showNotice) setStatus('Reply stopped.');
+  }
+
+  async function ask(raw,options={}) {
+    const image=options.replace?null:thread.attachment;
+    const question=raw.trim() || (image?'How do I fix what’s shown in this screenshot?':'');
+    if(!question || request) return;
+    if(/(?:password|api[ _-]?key|reset[ _-]?token|session[ _-]?secret|password[ _-]?hash)\s*(?::|=|\bis\b)\s*\S|\bBearer\s+\S|\bsk-[\w-]{12,}|\bAIza[\w-]{30,}|\beyJ[\w-]{8,}\.[\w-]{8,}|#password=/i.test(question)) {
+      input.value='';
+      setStatus('Keep credentials private. Ask about the recovery steps instead.');
       return;
     }
-    const page = context();
-    bubble('user',question);
-    input.value = '';
-    if (!navigator.onLine) {
-      status.textContent = 'Offline';
-      bubble('assistant','Reconnect and ask again to verify live records.');
+    const page=context();
+    const selectedField=scopedField?.screen===page.key && scopedField?.element.isConnected?scopedField.value:null;
+    if(!options.replace) {
+      scrollLatest();
+      bubble('user',question+(image?'\nScreenshot attached':''));
+      if(thread.title==='New chat') thread.title=question.slice(0,60);
+      input.value='';
+      thread.draft='';
+      thread.attachment=null;
+      drawAttachment();
+      renderHistory();
+    }
+    if(!navigator.onLine) {
+      setStatus('Offline. Reconnect to verify live records.');
       return;
     }
-    status.textContent = 'Ezzu is checking…';
-    send.disabled = true;
-    pendingAnswer = {orderId:page.order?.id || threadOrder};
-    const request = controller = new AbortController();
-    const timeout = setTimeout(() => request.abort(),22000);
+    const job=request={controller:new AbortController(),orderId:options.orderId || page.order?.id || thread.orderId,
+      question,image:Boolean(image),history:options.history || thread.history};
+    job.timeout=setTimeout(()=>job.controller.abort(),30000);
+    setStatus();
+    busy(true);
+    job.turn=bubble('assistant','');
+    const content=job.turn.querySelector('p');
+    const dots=document.createElement('span');
+    dots.className='ezzu-dots';
+    dots.setAttribute('aria-label','Ezzu is thinking');
+    for(let i=0;i<3;i++) dots.append(document.createElement('i'));
+    content.append(dots);
+    job.turn.classList.add('ezzu-wait');
+    let streamed='';
     try {
-      const result = await api('/api/ezzu',{signal:request.signal,data:{
-        question,history:generalHistory,accountId:page.accountId,screen:page.key,orderId:page.order?.id,followupOrderId:threadOrder,branch:branch.value || page.selectedBranch,brand:page.selectedBrand
+      const data={question,history:job.history,accountId:page.accountId,screen:page.key,orderId:options.orderId || page.order?.id,
+        followupOrderId:thread.orderId,branch:options.branch || page.selectedBranch,recordBranch:page.order?.branch_id,brand:page.selectedBrand,field:selectedField};
+      let payload={data};
+      if(image) {
+        const multipart=new FormData();
+        multipart.set('data',JSON.stringify(data));
+        multipart.set('screenshot',image);
+        payload={multipart};
+      }
+      const result=await api('/api/ezzu',{...payload,signal:job.controller.signal,onFrame:frame=>{
+        if(request!==job || typeof frame.delta!=='string') return;
+        const stick=nearLatest();
+        job.turn.classList.remove('ezzu-wait');
+        widget.dataset.state='replying';
+        streamed+=frame.delta;
+        content.textContent=streamed;
+        if(stick) scrollLatest();
+        else jump.hidden=false;
       }});
-      if (controller !== request) return;
-      if (result.orderId && (!navigator.onLine || connection !== 'Live')) {
-        status.textContent = 'Connection not current';
-        bubble('assistant','Ask again when the workspace is live to verify the order.');
+      if(request!==job) return;
+      job.turn.classList.remove('ezzu-wait');
+      if(result.orderId && (!navigator.onLine || connection!=='Live')) {
+        job.turn.remove();
+        setStatus('Ask again when the workspace is live to verify the order.');
         return;
       }
-      if (result.clearOrder) threadOrder = null;
-      if (result.orderId) threadOrder = result.orderId;
-      if(result.remember) generalHistory=[...generalHistory,{question,reply:result.text.slice(0,1800)}].slice(-4);
-      status.textContent = ezzuReplyStatus(result);
-      resultTurn(result,page);
-    } catch (error) {
-      if (controller !== request) return;
-      if (error.status === 409 || error.status === 401) return void accountChanged();
-      status.textContent = 'Ezzu couldn’t verify the answer';
-      bubble('assistant','Try again or use Report a Problem.');
+      if(result.clearOrder) thread.orderId=null;
+      if(result.orderId) thread.orderId=result.orderId;
+      if(result.remember) thread.history=[...job.history,{question,reply:result.text.slice(0,1800)}].slice(-4);
+      if(options.replace) {
+        options.replace.remove();
+        thread.orders=thread.orders.filter(item=>item.turn!==options.replace);
+      }
+      thread.last=job;
+      setStatus(result.mode==='unavailable'?ezzuReplyStatus(result):'');
+      resultTurn(result,page,job.turn,job);
+    } catch(error) {
+      if(request!==job) return;
+      job.turn.remove();
+      if(error.status===409 || error.status===401) return void accountChanged();
+      setStatus(job.controller.signal.aborted?'Ezzu took too long. Try again.':error.message || 'Ezzu couldn’t verify the answer.');
     } finally {
-      clearTimeout(timeout);
-      if (controller === request) {
-        send.disabled = false;
-        controller = null;
-        pendingAnswer = null;
+      clearTimeout(job.timeout);
+      if(request===job) {
+        request=null;
+        busy(false);
       }
     }
   }
 
-  launcher.onclick = () => show(widget.dataset.open !== 'true');
-  panel.addEventListener('click',event => {
-    const command = event.target.closest('[data-ezzu-command]')?.dataset.ezzuCommand;
-    if (command === 'expand') {
+  launcher.onclick=()=>show(!opened());
+  panel.addEventListener('click',event=>{
+    const command=event.target.closest('[data-ezzu-command]')?.dataset.ezzuCommand;
+    if(command==='expand') {
       const expanded=widget.dataset.expanded!=='true';
       widget.dataset.expanded=expanded;
       expand.setAttribute('aria-pressed',expanded);
-      expand.setAttribute('aria-label',expanded?'Restore compact Ezzu':'Expand Ezzu');
-      expand.title=expanded?'Compact view':'Expand';
-      scrollMessages();
+      expand.setAttribute('aria-label',expanded?'Restore narrow Ezzu':'Expand Ezzu');
+      showHistory(expanded);
     }
-    if (command === 'minimise') show(false);
-    if (command === 'close') { reset(); show(false); }
-    if (command === 'new') { reset(); updateContext(); input.focus({preventScroll:true}); }
+    if(command==='history') {
+      const open=widget.dataset.history!=='true';
+      showHistory(open);
+      if(open) history.querySelector('button')?.focus({preventScroll:true});
+    }
+    if(command==='close') show(false);
+    if(command==='new') newChat();
   });
-  branch.addEventListener('change',() => { lastBranch = branch.value; });
-  form.addEventListener('submit',event => {
+  stop.onclick=()=>stopReply();
+  jump.onclick=()=>scrollLatest(true);
+  scroll.addEventListener('scroll',()=>{if(opened()) jump.hidden=nearLatest();},{passive:true});
+  attach.onclick=()=>file.click();
+  preview.querySelector('button').onclick=()=>{thread.attachment=null;drawAttachment();setStatus();};
+  file.addEventListener('change',()=>{
+    const image=file.files[0];
+    if(!image) return;
+    if(image.size>1048576 || !['image/jpeg','image/png','image/webp'].includes(image.type)) {
+      setStatus('Attach a PNG, JPEG or WebP screenshot up to 1 MB.');
+      file.value='';
+      return;
+    }
+    thread.attachment=image;
+    drawAttachment();
+    setStatus('Screenshot goes to Gemini when you send. Remove it if it shows credentials or private customer data.');
+  });
+  function captureField(event) {
+    const target=event.target;
+    if(target.closest('#ezzu-widget')) return;
+    if(!target.form || !target.name || target.type==='password' || !target.closest('#app,#dialog')) return;
+    const formId=target.form.id || (target.form.matches('.directory-form')?'directory-form':'');
+    if(!formId) return;
+    const label=target.labels?.[0]?.firstChild?.textContent?.trim();
+    const validation=['valueMissing','typeMismatch','rangeUnderflow','rangeOverflow','tooLong','patternMismatch','stepMismatch']
+      .find(key=>target.validity?.[key]);
+    scopedField={screen:context().key,element:target,value:{form:formId,name:target.name,action:target.form.dataset.action,
+      label,disabled:target.disabled,required:target.required,validation}};
+    contextKey=null;
+  }
+  document.addEventListener('focusin',captureField);
+  document.addEventListener('pointerover',event=>{if(event.target.disabled) captureField(event);},{passive:true});
+  form.addEventListener('submit',event=>{
     event.preventDefault();
     event.stopPropagation();
     void ask(input.value);
   });
-  input.addEventListener('keydown',event => {
-    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+  input.addEventListener('input',()=>{thread.draft=input.value;});
+  input.addEventListener('keydown',event=>{
+    if(event.key==='Enter' && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
       form.requestSubmit();
     }
   });
-  widget.addEventListener('keydown',event => {
-    if (event.key === 'Escape' && widget.dataset.open === 'true') {
+  widget.addEventListener('keydown',event=>{
+    if(event.key==='Tab' && opened() && matchMedia('(max-width:650px)').matches) {
+      const items=Array.from(panel.querySelectorAll('button,textarea,summary,a[href],[tabindex="0"]')).filter(node=>
+        !node.disabled && !node.closest('[inert],[hidden]') && node.getClientRects().length);
+      const edge=event.shiftKey?items[0]:items.at(-1);
+      if(event.target===edge) {
+        event.preventDefault();
+        (event.shiftKey?items.at(-1):items[0])?.focus();
+      }
+    }
+    if(event.key==='Escape' && opened()) {
       event.preventDefault();
       event.stopPropagation();
-      show(false);
+      if(widget.dataset.history==='true' && widget.dataset.expanded!=='true') {
+        showHistory(false);
+        historyToggle.focus();
+      } else show(false);
     }
   });
-  // On mobile, use the visual viewport so the composer stays above the keyboard.
   function fitViewport() {
-    const viewport = window.visualViewport;
-    if (!viewport) return;
+    const viewport=window.visualViewport;
+    if(!viewport) return;
     widget.style.setProperty('--ezzu-viewport',viewport.height+'px');
-    widget.style.setProperty('--ezzu-inset',Math.max(0,innerHeight-viewport.height-viewport.offsetTop)+'px');
+    widget.style.setProperty('--ezzu-top',viewport.offsetTop+'px');
   }
   window.visualViewport?.addEventListener('resize',fitViewport);
   window.visualViewport?.addEventListener('scroll',fitViewport);
   fitViewport();
   reset();
 
-  return {mount, ticket(id) {
-      resultTurn({text:'Report submitted. Ticket '+id.slice(0,8).toUpperCase()+' 💚',
-        links:[{label:'View ticket status',action:'ticket:'+id}]},context());
-    }, updateContext() { if (widget.dataset.open === 'true') updateContext(); },
-    clear() { reset(); show(false,false); mount(document.body,false); },
-    connection(value) {
-      connection = value;
-      if (value !== 'Live') invalidate(() => true,value+' · Ask again to verify the latest order status.');
-    },
-    riderOrders(orders) {
-      const allowed = new Set(orders.map(order => order.id));
-      invalidate(id => !allowed.has(id),'This order is no longer available in your delivery workspace.');
-    }
-  };
+  return {mount,ticket(id) {
+    resultTurn({text:'Report submitted. Ticket '+id.slice(0,8).toUpperCase()+' 💚',
+      links:[{label:'View ticket status',action:'ticket:'+id}]},context());
+  },updateContext() { if(opened()) updateContext(); },
+  clear() { reset(); show(false,false); scopedField=null; mount(document.body,false); },
+  connection(value) {
+    connection=value;
+    if(value!=='Live') invalidate(()=>true,value+' · Ask again to verify the latest order status.');
+  },
+  riderOrders(orders) {
+    const allowed=new Set(orders.map(order=>order.id));
+    invalidate(id=>!allowed.has(id),'This order is no longer available in your delivery workspace.');
+  }};
 }

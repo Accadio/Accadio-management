@@ -1,7 +1,8 @@
+import { fieldGuide, pageGuide, workflowGuide } from './ezzu-help.js';
 import { officialAnswer, publicIntent, trackEzzuReply } from './ezzu-support.js';
 import { containsSecret, geminiAnswer, publicSearch } from './ezzu-gemini.js';
-import { ezzuBranch, ezzuLedgerSummary, ezzuOrder } from './orders.js';
-import { body, businessDate, ensure, output, query, textField } from './shared.js';
+import { ezzuBranches, ezzuLedgerSummary, ezzuOrder } from './orders.js';
+import { body, businessDate, ensure, limitedBytes, output, query, textField } from './shared.js';
 
 // Approved instructions use the app’s actual controls.
 const guide = {
@@ -134,7 +135,7 @@ function describeOrder(order, user, lang, revision) {
     return_pending:['Packing','Receive and inspect return'],delivered:['Packing','Mark Completed']
   }[status];
   const marker=user.role==='rider'?'🛵 ':status==='ready' || status==='verified'?'📦 ':'🍰 ';
-  const sentence = [marker+order.number+(timeIST(order.due_at) ? ' · '+l(lang,['Due','Due','സമയം'])+' '+timeIST(order.due_at) : '')];
+  const sentence = [marker+order.number+' · '+order.branch_name+(timeIST(order.due_at) ? ' · '+l(lang,['Due','Due','സമയം'])+' '+timeIST(order.due_at) : '')];
   if(last_event) sentence.push(l(lang,['Last recorded event','Last record','അവസാനം രേഖപ്പെടുത്തിയത്'])+' · '+
     (actions[last_event.action] || last_event.action.replaceAll('_',' '))+(timeIST(last_event.at)?' · '+timeIST(last_event.at):''));
   else sentence.push(l(lang,['No handoff event is recorded for this view.','Ee view-il handoff record illa.','ഈ കാഴ്ചയിൽ കൈമാറ്റം രേഖപ്പെടുത്തിയിട്ടില്ല.']));
@@ -201,17 +202,56 @@ async function askGemini(env,user,request) {
   return geminiAnswer(env,request);
 }
 
-export async function askEzzu(request,env,user) {
-  const answer=await (await buildAnswer(request,env,user)).json();
-  if(answer.noFeedback) return output(answer);
-  const topic=answer.topic || (answer.orderId?'orderStatus':answer.settings?'hours':answer.mode==='grounded'?'grounded':
-    ['gemini','unavailable'].includes(answer.mode)?'general':'other');
-  return output({...answer,feedbackId:await trackEzzuReply(env.DB,user,topic)});
+async function readEzzuInput(request,env,validImage) {
+  const type=request.headers.get('content-type') || '';
+  if(!type.startsWith('multipart/form-data')) return {data:await body(request)};
+  ensure(env.GEMINI_API_KEY && env.EZZU_GEMINI_IMAGES==='1','Screenshot help is unavailable.',415);
+  const raw=await limitedBytes(request,1048576+49000);
+  const form=await new Response(raw,{headers:{'Content-Type':type}}).formData().catch(()=>null);
+  ensure(form,'Invalid screenshot request.');
+  const metadata=form.get('data');
+  ensure(typeof metadata==='string' && metadata.length<=45000,'Invalid screenshot question.');
+  let data;
+  try { data=JSON.parse(metadata); } catch { ensure(false,'Invalid screenshot question.'); }
+  ensure(data && typeof data==='object' && !Array.isArray(data),'Invalid screenshot question.');
+  const upload=form.get('screenshot');
+  ensure(upload instanceof File && upload.size>0 && upload.size<=1048576,'Choose a screenshot up to 1 MB.',413);
+  const bytes=new Uint8Array(await upload.arrayBuffer());
+  ensure(validImage(bytes,upload.type),'Choose a PNG, JPEG or WebP screenshot.',415);
+  return {data,image:{mimeType:upload.type,data:bytes.toBase64()}};
 }
 
-async function buildAnswer(request,env,user) {
-  const data=await body(request);
-  ensure(!data.accountId || data.accountId===user.id,'The signed-in account changed. Reopen Ask Ezzu.',409);
+export async function askEzzu(request,env,user,validImage) {
+  const input=await readEzzuInput(request,env,validImage);
+  ensure(!input.data.accountId || input.data.accountId===user.id,'The signed-in account changed. Reopen Ask Ezzu.',409);
+  const finish=async runtime=>{
+    const answer=await (await buildAnswer(input,env,user,runtime)).json();
+    const topic=answer.topic || (answer.orderId?'orderStatus':answer.settings?'hours':answer.mode==='grounded'?'grounded':
+      ['gemini','unavailable'].includes(answer.mode)?'general':'other');
+    return answer.noFeedback?answer:{...answer,feedbackId:await trackEzzuReply(env.DB,user,topic)};
+  };
+  if(!request.headers.get('accept')?.includes('application/x-ndjson')) return output(await finish({clientSignal:request.signal}));
+  const encoder=new TextEncoder();
+  const cancel=new AbortController();
+  const clientSignal=AbortSignal.any([request.signal,cancel.signal]);
+  const stream=new ReadableStream({
+    async start(controller) {
+      const send=frame=>{if(!clientSignal.aborted) controller.enqueue(encoder.encode(JSON.stringify(frame)+'\n'));};
+      try {
+        const result=await finish({clientSignal,onText:delta=>send({delta})});
+        send({result});
+      } catch(error) {
+        send({error:error.status && error.status<500?error.message:'Ezzu couldn’t finish the reply.',status:error.status||500});
+      } finally {
+        if(!clientSignal.aborted) controller.close();
+      }
+    },
+    cancel(){cancel.abort();}
+  });
+  return new Response(stream,{headers:{'Content-Type':'application/x-ndjson; charset=utf-8','Cache-Control':'no-store'}});
+}
+
+async function buildAnswer({data,image},env,user,runtime) {
   const question=textField(data.question,600,true);
   const lang=language(question);
   const local = (text,links=[],extra={}) => output({text:l(lang,text),links,mode:'local',...extra});
@@ -220,6 +260,13 @@ async function buildAnswer(request,env,user) {
     'രഹസ്യ വിവരങ്ങൾ പങ്കിടരുത്. പാസ്‌വേഡ് വീണ്ടെടുക്കാനുള്ള മാർഗം ചോദിക്കാം.'],[],{noFeedback:true});
   const q=question.toLowerCase();
   const admin=user.role==='admin';
+  if(image) {
+    const answer=await askGemini(env,user,{question,image,lang,clientSignal:runtime.clientSignal});
+    return local(answer.state==='connected'?[answer.text]:['Screenshot help is unavailable. You can attach the image to a problem report.'],
+      [link('Report a Problem','ask-report')],{mode:answer.state==='connected'?'gemini':'unavailable',providerStatus:answer.state,providerDiagnostic:answer.diagnostic,topic:'problem'});
+  }
+  const field=fieldGuide(q,data,user.role);
+  if(field) return local([field.text],field.links,{topic:'forms'});
   if(asksAboutAccadio(q)) return local(workspaceIntro,[link(...workspaceStart[user.role])],{topic:'intro'});
   const intent=publicIntent(q);
   if(intent && !/\b(?:order|invoice|customer|staff)\s*(?:#|number|id|details|phone|address)/i.test(q)) {
@@ -265,16 +312,22 @@ async function buildAnswer(request,env,user) {
     return output(genericAnswer('access',lang));
   const documents=/\b(?:view|open|download|print|show) (?:the |this |my |its )?(?:invoice|pdf)\b|ഇൻവോയ്സ്/.test(q);
   const payment=/balance (?:due|for this order)|(?:payment|customer|order|closing) balance|amount (?:due|to collect)|paid|pending payment|cash (?:held|to hand over)|(?:the|this|its) payment|ബാക്കി|പണം/.test(q);
-  const followup=/\b(?:this|that|same) order\b|(?:where|when|who).{0,35}(?:handling|handles|stuck|order|go next)|(?:reached|reach|gone to) the rider|\b(?:next action|next step|status|acknowledg\w*|revision|dispatch\w*|cake message|maariyo|aaru|ippo)\b|അടുത്ത നടപടി|ആരാണ്|മാറി|സ്ഥിതി|ഈ ഓർഡർ/.test(q) || payment || documents;
+  const followup=/why.{0,30}(?:reach|arrived|submitted).{0,20}production|why.{0,38}\brider\b.{0,22}(?:see|receive|find)|\b(?:this|that|same) order\b|(?:where|when|who).{0,35}(?:handling|handles|stuck|order|go next)|(?:reached|reach|gone to) the rider|\b(?:next action|next step|status|acknowledg\w*|revision|dispatch\w*|cake message|maariyo|aaru|ippo)\b|അടുത്ത നടപടി|ആരാണ്|മാറി|സ്ഥിതി|ഈ ഓർഡർ/.test(q) || payment || documents;
   const thread=identifier(data.followupOrderId);
   const page=identifier(data.orderId);
   const id=followup && !/this order|ഈ ഓർഡർ/.test(q) ? thread || page : page || thread;
   const branch=typeof data.branch==='string' && /^[\w-]{1,80}$/.test(data.branch) ? data.branch : '';
   const reference=question.match(/\bAC-[A-Z0-9]{4,16}\b|#\d{4,12}|\border\s+\d{4,12}\b/i)?.[0]?.toUpperCase().replace(/^(#|ORDER\s+)/,'AC-');
+  const brand=typeof data.brand==='string' && /^[\w-]{1,80}$/.test(data.brand) ? data.brand : '';
   const lookup=(next=false,money=false,foundId=id)=>ezzuOrder(env.DB,user,{id:reference?'':foundId,number:reference,
-    branch:next || (!reference && !foundId) ? branch : '',next,money});
+    branch:next || reference ? branch : '',brand:next || reference ? brand : '',next,money});
+  const orderChoice=matches=>local(['I found more than one order with that number. Which branch’s order do you mean?',
+    'Ee numberinu onnile kooduthal orders undu. Ethu branch aanu?',
+    'ഈ നമ്പറിൽ ഒന്നിലധികം ഓർഡറുകൾ കണ്ടെത്തി. ഏത് ബ്രാഞ്ചിലെ ഓർഡറാണ്?'],
+    matches.map(match=>link(match.number+' · '+match.branch_name,'ask-order:'+match.id)),{topic:'orderStatus'});
   if(/report a problem|report (a )?bug|bug report|പ്രശ്നം റിപ്പോർട്ട്/.test(q)) {
     const order=(page||reference) && await lookup(false,false,page);
+    if(order?.matches) return orderChoice(order.matches);
     if((page||reference) && !order) return local(noRecord,[],{clearOrder:true});
     const screen=/^[a-z-]{1,32}$/.test(data.screen??'') ? data.screen : 'workspace';
     const detail=question.match(/^(?:report a problem|report (?:a )?bug)\s*[:\-–]\s*(.{1,400})$/i)?.[1];
@@ -285,8 +338,17 @@ async function buildAnswer(request,env,user) {
   }
   if(/closing time|close at|closing hours|opening hours|close cheyy|അടയ്ക്കുന്ന സമയം|അടയ്ക്കാനുള്ള സമയം/.test(q)) {
     if(!admin) return local(['Only Admin/Owner can review changes to branch hours.','Branch hours Admin/Owner maathram maattam.','ബ്രാഞ്ച് സമയം Admin/Owner-ന് മാത്രമേ മാറ്റാനാകൂ.']);
-    const target=await ezzuBranch(env.DB,user,branch);
-    if(!target) return local(['Choose a branch you can manage in Ask Ezzu and ask again.','Ask Ezzu-il manage cheyyan access ulla branch select cheythu veendum chodikkuka.','Ask Ezzu-ൽ കൈകാര്യം ചെയ്യാൻ അനുമതിയുള്ള ബ്രാഞ്ച് തിരഞ്ഞെടുത്ത് വീണ്ടും ചോദിക്കുക.']);
+    const recordBranch=typeof data.recordBranch==='string' && /^[\w-]{1,80}$/.test(data.recordBranch)?data.recordBranch:'';
+    const authorised=await ezzuBranches(env.DB,user,branch || recordBranch);
+    const target=authorised.length===1?authorised[0]:authorised.find(item=>q.includes(item.name.toLowerCase()));
+    const proposed=/change|update|set|edit|maatt|മാറ്റ/.test(q);
+    if(!target) {
+      if(!authorised.length) return local(['I couldn’t verify branch settings for this view.'],[link('Business Settings','nav:settings')],{topic:'hours'});
+      if(!proposed) return local([authorised.map(item=>item.name+' · '+(item.opening_hours||'No saved hours')).join('\n')],
+        [link('Business Settings','nav:settings')],{topic:'hours'});
+      return local(['Which authorised branch should I prepare this change for?'],
+        authorised.slice(0,12).map(item=>link(item.name,'ask-branch:'+item.id)),{topic:'hours',branchQuestion:question});
+    }
     const proposal=closingProposal(question,target.opening_hours);
     if(!proposal && !/change|update|set|edit|maatt|മാറ്റ/.test(q))
       return local(['Saved branch hours','Save cheytha branch hours','സൂക്ഷിച്ച ബ്രാഞ്ച് സമയം'].map(label=>target.name+'\n'+label+' · '+(target.opening_hours||'—')),
@@ -301,7 +363,7 @@ async function buildAnswer(request,env,user) {
   }
   if(/codex|redesign|new feature/.test(q)) {
     const drafted=reference || /\b(?:customer|staff|rider) (?:names?|details|phone|address)/i.test(question) ? null :
-      await askGemini(env,user,{question,history:data.history,task:true});
+      await askGemini(env,user,{question,history:data.history,task:true,clientSignal:runtime.clientSignal});
     return local(['Copy this task into Codex and add any examples or acceptance criteria.',
     'Ee task Codex-il copy cheythu example-um checks-um add cheyyuka.','ടാസ്ക് Codex-ലേക്ക് പകർത്തി ഉദാഹരണങ്ങളും പരിശോധനകളും ചേർക്കുക.'],[],
     {codex:drafted?.text || 'Update the existing ACCADIO app on its working branch.\nRequest: '+question+
@@ -309,6 +371,7 @@ async function buildAnswer(request,env,user) {
   }
   if(/cancel (?:the |this |an? )?(?:booking|order)|cancellation/.test(q) && (admin || user.role==='packing')) {
     const order=(id||reference) && await lookup();
+    if(order?.matches) return orderChoice(order.matches);
     if((id||reference) && !order) return local(noRecord);
     return local(['Open the source order. If Cancel booking is available under More, review the order and enter a reason there. Ask Admin to review orders already in progress.',
       'Order thurakkuka. More-il Cancel booking undenkil order check cheythu reason enter cheyyuka. Work thudangiya order Admin review cheyyanam.',
@@ -320,16 +383,18 @@ async function buildAnswer(request,env,user) {
   const shiftQuestion=user.role==='rider' && /\b(?:my shift|active shift|(?:start|end) (?:my |a |the )?shift|phone selection|vehicle selection|(?:choose|select) (?:a |the |my )?(?:company )?(?:phone|vehicle))\b|ഷിഫ്റ്റ്/.test(q);
   const stockCount=admin && !reference && /ready stock|cake stock|stock batch|സ്റ്റോക്ക്/.test(q) && /how many|available|quantity|ethra|എത്ര/.test(q);
   if(stockCount) {
-    const {quantity}=await query(env.DB,`SELECT SUM(lot.quantity-lot.reserved-lot.consumed) AS quantity
+    const {results}=await query(env.DB,`SELECT b.name AS branch,SUM(lot.quantity-lot.reserved-lot.consumed) AS quantity
       FROM finished_cake_lots lot JOIN staff_scopes s ON s.staff_id=? AND s.brand_id=lot.brand_id AND s.branch_id=lot.branch_id
-      WHERE (?='' OR lot.branch_id=?) AND lot.expires_on>=?`,user.id,branch,branch,businessDate()).first();
-    if(quantity===null) return local(['No unexpired batches are recorded in this stock view.','Ee stock view-il expiry kazhiyatha batch record cheythittilla.',
+      JOIN branches b ON b.id=lot.branch_id WHERE (?='' OR lot.branch_id=?) AND (?='' OR lot.brand_id=?) AND lot.expires_on>=?
+      GROUP BY b.id,b.name ORDER BY b.name`,user.id,branch,branch,brand,brand,businessDate()).all();
+    if(!results.length) return local(['No unexpired batches are recorded in this stock view.','Ee stock view-il expiry kazhiyatha batch record cheythittilla.',
       'ഈ സ്റ്റോക്ക് കാഴ്ചയിൽ കാലാവധി കഴിയാത്ത ബാച്ചുകൾ രേഖപ്പെടുത്തിയിട്ടില്ല.'],[link('Ready Stock','nav:stock')]);
-    return local(['Available cakes in this stock view','Ee stock view-il available cakes','ഈ സ്റ്റോക്ക് കാഴ്ചയിൽ ലഭ്യമായ കേക്കുകൾ']
-      .map(label=>label+' · '+quantity),[link('Ready Stock','nav:stock')]);
+    return local(['Available cakes by branch','Branch-wise available cakes','ബ്രാഞ്ച് അടിസ്ഥാനത്തിൽ ലഭ്യമായ കേക്കുകൾ']
+      .map(label=>label+'\n'+results.map(row=>row.branch+' · '+row.quantity).join('\n')),[link('Ready Stock','nav:stock')]);
   }
   if((id && !howTo && !shiftQuestion && followup && !/daily clos|direct company upi/.test(q)) || reference || myNext) {
     const order=await lookup(myNext,myNext || payment && user.role!=='production');
+    if(order?.matches) return orderChoice(order.matches);
     if(!order) return local(myNext ? ['No active delivery is assigned to you.','Ningalkku active delivery assign cheythittilla.','നിങ്ങൾക്ക് സജീവ ഡെലിവറി നിയോഗിച്ചിട്ടില്ല.'] : noRecord,[],{clearOrder:true});
     const answer=describeOrder(order,user,lang,/revision|message|maariyo|മാറി/.test(q));
     if(documents) {
@@ -365,7 +430,9 @@ async function buildAnswer(request,env,user) {
     const summary=await ezzuLedgerSummary(env.DB,user,branch,brand);
     const upi=l(lang,['Verified direct company UPI today','Innathe verified company UPI','ഇന്നത്തെ സ്ഥിരീകരിച്ച കമ്പനി UPI']);
     const cash=l(lang,['Verified rider cash awaiting handover','Handover cheyyanulla verified rider cash','കൈമാറാനുള്ള സ്ഥിരീകരിച്ച റൈഡർ പണം']);
-    return output({text:summary.today+' IST\n'+upi+' · '+currency.format(summary.directUpi/100)+'\n'+cash+' · '+currency.format(summary.riderCash/100),
+    const rows=summary.rows.length?summary.rows:[{branch:'',directUpi:0,riderCash:0}];
+    const lines=rows.map(row=>[row.branch,upi+' · '+currency.format(row.directUpi/100),cash+' · '+currency.format(row.riderCash/100)].filter(Boolean).join('\n'));
+    return output({text:summary.today+' IST\n'+lines.join('\n\n'),
       links:[link('Receivables & Cash','nav:cash')],topic:'adminCash',mode:'local'});
   }
   if(admin && !reference && /daily clos|direct company upi|closing balance/.test(q)) return local([
@@ -380,6 +447,15 @@ async function buildAnswer(request,env,user) {
   ],[link('Reports & Analytics','nav:reports')]);
   const stock=/ready stock|stock batch|reserve (?:for (?:an? )?order|a |cake|stock)|സ്റ്റോക്ക്/.test(q);
   const pageHelp=/how do i use this page|what (?:should|can) i do next|help with this (?:page|screen)|ഈ പേജ്/.test(q);
+  if(pageHelp) {
+    const indexed=pageGuide(data.screen,user.role);
+    if(indexed) return local([indexed.text],indexed.links,{topic:'forms'});
+  }
+  if(/why.{0,30}(?:reach|arrived|submitted).{0,20}production/.test(q) && !page && !thread) {
+    const indexed=pageGuide('orders',user.role);
+    return local(['Open the order first so I can verify its handoff. Save unfinished draft keeps the booking out of Production.'],
+      indexed?.links || [],{topic:'orderStatus'});
+  }
   if(/^(?:open|show) (?:the )?dispatch(?: queue)?[?.!]*$/.test(q)) {
     const allowed=admin || user.role==='packing';
     return local(allowed?['Open the delivery queue to review verified orders.','Verify cheytha orders nokkan delivery queue thurakkuka.',
@@ -400,6 +476,8 @@ async function buildAnswer(request,env,user) {
       'ബുക്കിങ്ങിൽ Inscription, Advance payment ഉപയോഗിക്കൂ. കരട് സൂക്ഷിച്ച ശേഷം More → Attach design photo തിരഞ്ഞെടുക്കൂ.'];
     return local(answer,transfer?[link(admin?'Orders':'Branch Orders','nav:'+(admin?'orders':'branch'))]:[link('New order','new')],{topic:'order'});
   }
+  const workflow=workflowGuide(q,user.role);
+  if(workflow) return local([workflow.text],workflow.links,{topic:'forms'});
   const workHelp=pageHelp || stock || /\b(?:accadio|production sheet|packing checks|new order|book(?:ing)? (?:a |an )?order|record preparation|ready to pack|mark ready|my account|account settings|my shift|my deliveries|staff access|invoice report|cash handover|settlement|existing order|business settings|order queue|verify packing|assign (?:a |the )?rider)\b|കേക്ക് എങ്ങനെ തയ്യാറാക്കാം|record (?:cash|payment)|cash.{0,30}record|പണം രേഖ/.test(q);
   if(!workHelp && !shiftQuestion) {
     const search=publicSearch(question);
@@ -409,7 +487,7 @@ async function buildAnswer(request,env,user) {
         'Google Search ലഭ്യമാകുമ്പോൾ കാലാവസ്ഥയും വാർത്തകളും പരിശോധിക്കാം. “Weather in Kochi” എന്ന് ചോദിക്കൂ.']);
     if(!search && /\b(?:customer|staff|rider) (?:names?|details|phone|address)|\binvoice (?:number|details)|\b(?:AC|demo)-[a-z0-9-]+/i.test(question))
       return local(noRecord);
-    const answer=await askGemini(env,user,{question,history:data.history,search,lang});
+    const answer=await askGemini(env,user,{question,history:data.history,search,lang,...runtime});
     if(answer.state==='connected') return output({text:answer.text,sources:answer.sources,links:[],
       mode:search?'grounded':'gemini',remember:!search});
     const unavailable=answer.state==='busy'?'Ezzu is busy. Try again in a minute.':search?'I couldn’t verify this with Google Search.':'Gemini is unavailable right now. Built-in ACCADIO help still works.';

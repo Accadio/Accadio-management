@@ -71,7 +71,7 @@ let inspection = null;
 const ezzu = createEzzuChat({api, context:()=>({
   role:user?.role, accountId:user?.id, test:Boolean(demo?.enabled), key:current, screen:menu[user?.role]?.find(([key])=>key===current)?.[2],
   order:ezzuPageOrder(),
-  scopes:context?.scopes, selectedBranch, selectedBrand
+  scopes:context?.scopes, images:context?.ezzuImages, selectedBranch, selectedBrand
 }),act:useEzzuAction,accountChanged:reloadWorkspaceAccount});
 function ezzuPageOrder() {
   if (!dialog.open) return null;
@@ -125,14 +125,40 @@ const listPart = (heading, rows, options = {}) => `<section class="panel"><div c
 const alertNav = () => button('View alerts', 'nav:alerts', 'ghost');
 
 async function api(path, options = {}) {
-  const { data, file, multipart, method, signal } = options;
+  const { data, file, multipart, method, signal, onFrame } = options;
   const epoch = accessEpoch;
   const result = await fetch(path, {
     signal,
     method: method ?? (data || file || multipart ? 'POST' : 'GET'),
-    headers: data ? { 'Content-Type': 'application/json' } : file ? { 'Content-Type': file.type } : {},
+    headers: { ...(data ? {'Content-Type':'application/json'} : file ? {'Content-Type':file.type} : {}),
+      ...(onFrame?{'Accept':'application/x-ndjson'}:{}) },
     body: data ? JSON.stringify(data) : multipart ?? file
   });
+  if(result.ok && onFrame && result.headers.get('content-type')?.startsWith('application/x-ndjson')) {
+    const reader=result.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer='';
+    try {
+      while(true) {
+        const {done,value}=await reader.read();
+        if(done) break;
+        if(epoch!==accessEpoch) throw new DOMException('The workspace changed.','AbortError');
+        buffer+=value;
+        const lines=buffer.split('\n');
+        buffer=lines.pop();
+        for(const line of lines) {
+          if(!line) continue;
+          const frame=JSON.parse(line);
+          if(frame.result) return frame.result;
+          if(frame.error) throw Object.assign(new Error(frame.error),{status:frame.status});
+          onFrame(frame);
+        }
+      }
+      throw new Error('The reply ended early. Try again.');
+    } finally {
+      await reader.cancel().catch(()=>{});
+      reader.releaseLock();
+    }
+  }
   const payload = await result.json().catch(() => ({}));
   if (epoch !== accessEpoch) throw new DOMException('The workspace changed.', 'AbortError');
   if (!result.ok) {
@@ -629,7 +655,11 @@ async function showEzzuSupport() {
     '<button type="submit" class="btn secondary">Remove source</button>'+settingsFeedback+'</form>').join('');
   const rows=data.recurring.map(row=>'<tr><td>'+esc(row.label)+'</td><td>'+esc(names[row.role])+'</td><td>'+esc(row.total)+'</td><td>'+
     esc(row.helpful||0)+'</td><td>'+esc(row.unresolved||0)+'</td></tr>').join('');
-  openDialog('Ezzu Sources & Feedback',setup+add+'<section><h3>Approved sources</h3>'+
+  const provider='<section class="details-section"><h3>Gemini configuration</h3><p>'+
+    (data.provider.configured?'API key configured on the server':'Built-in help · Gemini key missing')+'</p><p>'+
+    esc(data.provider.model)+' · Google Search '+(data.provider.search?'enabled':'off')+' · Screenshot help '+
+    (data.provider.images?'enabled':'off')+'</p></section>';
+  openDialog('Ezzu Sources & Feedback',provider+setup+add+'<section><h3>Approved sources</h3>'+
     (articles||empty('No sources approved.'))+'</section><section><h3>Recurring questions · Last 30 days</h3>'+
     '<p>Counts use question categories. Staff messages and private record details are excluded.</p>'+
     (rows?'<div class="table-scroll"><table><thead><tr><th>Question topic</th><th>Workspace</th><th>Asked</th><th>Helpful</th><th>Still Need Help</th></tr></thead><tbody>'+
@@ -1273,7 +1303,12 @@ async function refresh(quiet = false) {
   try {
     if(current==='inspect' && !app.querySelector('#inspect-form[data-editing]')) await refreshInspection();
     const next = await api('/api/workspace',{signal:AbortSignal.timeout(10000)});
-    if (next.accountId!==user.id) return await reloadWorkspaceAccount();
+    if(next.accountId!==user.id || next.workspaceRole!==user.role || next.workspaceDemo!==context.workspaceDemo)
+      return await reloadWorkspaceAccount();
+    if(JSON.stringify(context.scopes.map(s=>[s.brand_id,s.branch_id]))!==JSON.stringify(next.scopes.map(s=>[s.brand_id,s.branch_id]))) {
+      ezzu.clear();
+      mountEzzu();
+    }
     if (user.role==='rider') ezzu.riderOrders(next.orders);
     showConnection('Live');
     document.querySelector('#sync-warning')?.remove();

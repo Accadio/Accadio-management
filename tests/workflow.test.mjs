@@ -182,6 +182,56 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     assert.deepEqual(change,{actor_id:'owner',new_hours:'9 AM to 11:30 PM'});
     verify(await request('/api/setup-directory','owner',{...first,expectedHours:preview.settings.current}),409);
   });
+  await t.test('Ezzu sidebar: indexed field help, branch selection and authenticated streamed replies',async()=>{
+    const ask=(account,question,data={})=>request('/api/ezzu',account,{question,...data});
+    const field={form:'new-form',name:'advanceReference'};
+    const detail=verify(await ask('packing','What does this field mean?',{screen:'orders',field}));
+    assert.match(detail.text,/Non-cash reference/);
+    assert.match(detail.text,/Required for a non-cash advance/);
+    const forbidden=verify(await ask('rider1','What does this field mean?',{screen:'settings',field:{form:'business-settings',name:'leadMinutes'}}));
+    assert.doesNotMatch(forbidden.text,/Prefills a due time/);
+    const draftOrder=verify(await request('/api/orders','packing',draft('Sidebar draft')),201);
+    const handoff=verify(await ask('packing','Why hasn’t this reached Production?',{screen:'orders',orderId:draftOrder.id}));
+    assert.match(handoff.text,/Submit to Production/);
+    assert.match(handoff.text,/Central Kitchen/);
+    const dispatch=verify(await ask('packing','Why can’t the rider see it?',{followupOrderId:'demo-1046'}));
+    assert.match(dispatch.text,/Dispatch confirmed/);
+    const streamed=await runtime.dispatchFetch('http://localhost/api/ezzu',{
+      method:'POST',headers:{cookie:cookies.rider1,'content-type':'application/json','accept':'application/x-ndjson'},
+      body:JSON.stringify({question:'Who handles it next?',followupOrderId:'demo-1046'})
+    });
+    assert.match(streamed.headers.get('content-type'),/application\/x-ndjson/);
+    const frames=(await streamed.text()).trim().split('\n').map(line=>JSON.parse(line));
+    assert.equal(frames.at(-1).result.orderId,'demo-1046');
+    assert.equal((await runtime.dispatchFetch('http://localhost/api/ezzu',{
+      method:'POST',headers:{cookie:cookies.rider2,'content-type':'application/json','accept':'application/x-ndjson'},
+      body:JSON.stringify({accountId:'rider-1',question:'Who handles it next?',followupOrderId:'demo-1046'})
+    })).status,409);
+
+    // The order number column is case-sensitive; references are looked up case-insensitively.
+    await db.prepare(`INSERT INTO orders(id,number,brand_id,branch_id,booking_branch,status,state,due_at,created_by,created_at,updated_at)
+      SELECT 'ezzu-reference-variant',lower(number),'lavanya','lavanya','central',status,state,due_at,created_by,created_at,updated_at
+      FROM orders WHERE id='demo-1046'`).run();
+    try {
+      const matches=verify(await ask('owner','Where is order #1046?'));
+      assert.equal(matches.links.length,2);
+      assert.ok(matches.links.every(item=>item.action.startsWith('ask-order:') && item.label.includes(' · ')));
+      const locked=verify(await ask('rider1','Where is order #1046?'));
+      assert.equal(locked.orderId,'demo-1046');
+      const narrowed=verify(await ask('owner','Where is order #1046?',{branch:'central'}));
+      assert.equal(narrowed.orderId,'demo-1046');
+    } finally { await db.prepare("DELETE FROM orders WHERE id='ezzu-reference-variant'").run(); }
+
+    const form=new FormData();
+    form.set('data',JSON.stringify({question:'Help with this screenshot'}));
+    form.set('screenshot',new Blob([png],{type:'image/png'}),'form.png');
+    const multipart=new Request('http://localhost/api/ezzu',{method:'POST',body:form});
+    const response=await runtime.dispatchFetch(multipart.url,{method:'POST',headers:{
+      cookie:cookies.owner,'content-type':multipart.headers.get('content-type')
+    },body:new Uint8Array(await multipart.arrayBuffer())});
+    assert.equal(response.status,415);
+    assert.match((await response.json()).error,/Screenshot help is unavailable/);
+  });
   await t.test('Ezzu curated sources apply publication, expiry, profile and role rules',async()=>{
     const manage=(who,data)=>request('/api/ezzu/support',who,data);
     const ask=(who,question)=>request('/api/ezzu',who,{question});

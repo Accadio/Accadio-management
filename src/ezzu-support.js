@@ -1,5 +1,5 @@
 import { body, businessDate, ensure, output, query, textField } from './shared.js';
-import { containsSecret, safeSource } from './ezzu-gemini.js';
+import { containsSecret, defaultGeminiModel, safeSource } from './ezzu-gemini.js';
 
 const sourceTopics={
   about:'About ACCADIO',hours:'Public opening hours',contact:'Public contact details',
@@ -11,7 +11,7 @@ const feedbackTopics={
   cash:'Rider payments and handover',adminCash:'Receivables and settlements',admin:'Exceptions and settings',
   account:'My Account',reset:'Account recovery',access:'Staff access',inspect:'Switch Workspace',
   hours:'Changing branch hours',problem:'Problem reporting',general:'General questions',grounded:'Public web searches',
-  intro:'About the ACCADIO app',sources:'Official ACCADIO sources',codex:'Codex requests',practice:'Practice walkthroughs',
+  forms:'Screen and form help',intro:'About the ACCADIO app',sources:'Official ACCADIO sources',codex:'Codex requests',practice:'Practice walkthroughs',
   documents:'Invoices and documents',reports:'Reports and analytics',other:'Other ACCADIO help'
 };
 
@@ -88,6 +88,8 @@ export async function ezzuSupport(request,env,user,path) {
         FROM ezzu_reply_feedback WHERE demo=? AND created_at>=? GROUP BY topic,role ORDER BY total DESC,topic,role LIMIT 60`,user.demo,recent())
     ]);
     return output({official:await config(db,user),sources:sources.results,topics:sourceTopics,
+      provider:{configured:Boolean(env.GEMINI_API_KEY),model:env.EZZU_GEMINI_MODEL || defaultGeminiModel,
+        search:env.EZZU_GOOGLE_SEARCH==='1',images:env.EZZU_GEMINI_IMAGES==='1'},
       recurring:counts.results.map(row=>({...row,label:feedbackTopics[row.topic] || feedbackTopics.other}))});
   }
 

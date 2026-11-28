@@ -65,7 +65,10 @@ test('The Worker runtime sends Gemini requests and refuses upstream redirects',a
     stdin:{contents:`
       import { geminiAnswer } from './src/ezzu-gemini.js';
       export default { async fetch(request,env) {
-        return Response.json(await geminiAnswer(env,{question:'What is 12 plus 5?'}));
+        const seen=[];
+        const onText=new URL(request.url).pathname==='/stream'?chunk=>seen.push(chunk):undefined;
+        const answer=await geminiAnswer(env,{question:'What is 12 plus 5?',onText,clientSignal:request.signal});
+        return Response.json({...answer,seen});
       }};
     `,resolveDir:process.cwd()},bundle:true,write:false,format:'esm'
   });
@@ -75,6 +78,9 @@ test('The Worker runtime sends Gemini requests and refuses upstream redirects',a
     outboundService:async request=>{
       calls.push({url:request.url,key:request.headers.get('x-goog-api-key')});
       if(calls.length===1) return Response.json({candidates:[{content:{parts:[{text:'17'}]}}]});
+      if(calls.length===3) return new Response(['1','7'].map(text=>'data: '+JSON.stringify({
+        candidates:[{content:{parts:[{text}]}}]
+      })+'\n\n').join(''),{headers:{'Content-Type':'text/event-stream'}});
       return Response.redirect('https://example.com/',307);
     }
   }));
@@ -82,7 +88,32 @@ test('The Worker runtime sends Gemini requests and refuses upstream redirects',a
   const ask=async()=>await (await runtime.dispatchFetch('http://localhost/')).json();
   assert.equal((await ask()).text,'17');
   assert.equal((await ask()).diagnostic,'http-307');
-  assert.deepEqual(calls,Array(2).fill({
-    url:'https://generativelanguage.googleapis.com/v1beta/models/gemini-test:generateContent',key:'test-key'
-  }));
+  const streaming=await (await runtime.dispatchFetch('http://localhost/stream')).json();
+  assert.equal(streaming.text,'17');
+  assert.deepEqual(streaming.seen,['1','7']);
+  const url='https://generativelanguage.googleapis.com/v1beta/models/gemini-test:';
+  assert.deepEqual(calls,['generateContent','generateContent','streamGenerateContent?alt=sse']
+    .map(endpoint=>({url:url+endpoint,key:'test-key'})));
+});
+
+test('Gemini SSE streams visible text only and image requests exclude history and search',async()=>{
+  const chunks=[];
+  const result=await geminiAnswer(configured,{question:'Say hello',onText:delta=>chunks.push(delta)},async(url)=>{
+    assert.match(url,/streamGenerateContent\?alt=sse$/);
+    const event=parts=>'data: '+JSON.stringify({candidates:[{content:{parts}}]})+'\n\n';
+    return new Response(event([{text:'private thinking',thought:true},{text:'Hello'}])+event([{text:' there'}]));
+  });
+  assert.deepEqual(chunks,['Hello',' there']);
+  assert.equal(result.text,'Hello there');
+  const screenshot={mimeType:'image/png',data:'fixture'};
+  const withImage=await geminiAnswer({...configured,EZZU_GEMINI_IMAGES:'1'},{question:'Explain this',image:screenshot,
+    history:[{question:'Earlier private input',reply:'Earlier reply'}]},async(url,request)=>{
+    assert.match(url,/generateContent$/);
+    const body=JSON.parse(request.body);
+    assert.equal(body.tools,undefined);
+    assert.equal(body.contents.length,1);
+    assert.deepEqual(body.contents[0].parts[1],{inlineData:screenshot});
+    return Response.json({candidates:[{content:{parts:[{text:'Form fields visible'}]}}]});
+  });
+  assert.equal(withImage.text,'Form fields visible');
 });

@@ -81,7 +81,7 @@ async function handle(request, env) {
   if (method === 'POST' && path === '/api/sign-in') return signIn(request, env);
   if (method === 'POST' && path === '/api/sign-out') return signOut(request, env);
   ensure(user, 'Sign in to continue.', 401);
-  if (path==='/api/ezzu' && method==='POST') return askEzzu(request,env,user);
+  if (path==='/api/ezzu' && method==='POST') return askEzzu(request,env,user,validImage);
   if (path==='/api/ezzu/support' && ['GET','POST'].includes(method) || path==='/api/ezzu/feedback' && method==='POST')
     return ezzuSupport(request,env,user,path);
   if (path==='/api/workspace/inspect' && method==='GET') return output(await inspectWorkspace(env.DB,user,url.searchParams));
@@ -196,6 +196,9 @@ async function handle(request, env) {
   if (method === 'GET' && path === '/api/workspace') {
     const result=await workspace(env.DB,user);
     result.accountId=user.id;
+    result.workspaceRole=user.role;
+    result.workspaceDemo=Boolean(user.demo);
+    result.ezzuImages=Boolean(env.GEMINI_API_KEY && env.EZZU_GEMINI_IMAGES==='1');
     const settings=await query(env.DB,'SELECT * FROM business_settings WHERE demo=?',user.demo).first();
     if(user.role==='admin') result.settings=settings;
     result.branding=settings && {name:settings.business_name,logoId:settings.logo_id,openingHours:settings.opening_hours};
