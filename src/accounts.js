@@ -34,13 +34,13 @@ async function reauthenticate(request,db,user,data) {
 }
 
 export async function accountProfile(request,db,user) {
-  ensure(user.is_owner && user.role==='admin','Owner access is required.',403);
+  ensure(user.role==='admin','Owner access is required.',403);
   if (request.method==='GET') {
     return output(await query(db,'SELECT id,name,email,contact FROM staff WHERE id=?',user.id).first());
   }
   const {name,email,contact} = profile(await body(request));
   const result = await query(db,`UPDATE staff SET name=?,email=?,contact=?,account_version=?
-    WHERE id=? AND active=1 AND is_owner=1 RETURNING id,name,email,contact`,name,email,contact,crypto.randomUUID(),user.id).first();
+    WHERE id=? AND active=1 AND role='admin' RETURNING id,name,email,contact`,name,email,contact,crypto.randomUUID(),user.id).first();
   ensure(result,'Owner access changed. Sign in again.',403);
   return output(result);
 }
@@ -67,16 +67,15 @@ export async function staffDirectory(db,user) {
   ensure(user.role==='admin','Admin access is required.',403);
   const {results} = await query(db,`SELECT s.id,s.username,s.name,s.email,s.contact,s.role,s.active,s.account_version,
     (SELECT json_group_array(json_array(brand_id,branch_id)) FROM staff_scopes WHERE staff_id=s.id) AS scopes
-    FROM staff s WHERE s.demo=? AND s.id<>? AND s.is_owner=0 AND (?=1 OR (s.role<>'admin'
-      AND EXISTS(SELECT 1 FROM staff_scopes WHERE staff_id=s.id))) AND ${managedScopes}
-    ORDER BY s.active DESC,s.name`,user.demo,user.id,user.is_owner,user.id).all();
+    FROM staff s WHERE s.demo=? AND s.id<>?  AND ${managedScopes}
+    ORDER BY s.active DESC,s.name`,user.demo,user.id,user.id).all();
   return results.map(row=>({...row,scopes:JSON.parse(row.scopes)}));
 }
 
 const requestScopes = `SELECT json_extract(value,'$[0]') AS brand_id,json_extract(value,'$[1]') AS branch_id FROM json_each(?)`;
 const scopeAllowed = `NOT EXISTS (SELECT 1 FROM (${requestScopes}) requested WHERE NOT EXISTS (
   SELECT 1 FROM staff_scopes mine WHERE mine.staff_id=? AND mine.brand_id=requested.brand_id AND mine.branch_id=requested.branch_id))`;
-const adminStillAuthorized = `EXISTS(SELECT 1 FROM staff WHERE id=? AND active=1 AND role='admin' AND is_owner=? AND password_hash=?)`;
+const adminStillAuthorized = `EXISTS(SELECT 1 FROM staff WHERE id=? AND active=1 AND role='admin' AND password_hash=?)`;
 function selectedScopes(value) {
   if (!Array.isArray(value) || !value.length || value.length>200 ||
     value.some(pair=>!Array.isArray(pair) || pair.length!==2 || pair.some(id=>typeof id!=='string'||!id||id.length>80)))
@@ -104,14 +103,14 @@ export async function changeStaff(request,db,user) {
   if (reset) ensure(target.active,'Activate the account before creating a password reset link.',409);
   const changed = reset ? target : profile(data);
   const role = reset ? target.role : data.role;
-  if (!roles.includes(role) || (role==='admin' && !user.is_owner)) fieldError('role','Choose an authorised role.',403);
+  if (!roles.includes(role)) fieldError('role','Choose an authorised role.',403);
   const scopes = selectedScopes(reset ? target.scopes : data.scopes);
   if (!(await query(db,'SELECT '+scopeAllowed+' AS allowed',scopes,user.id).first()).allowed)
     fieldError('scopes','One or more branches are outside your scope.',403);
   const username = invite ? fieldText(data,'username',80,true).toLowerCase() : target.username;
   if (invite && !/^[a-z0-9][a-z0-9._-]{2,79}$/.test(username)) fieldError('username','Use 3 to 80 letters, digits, periods, underscores or hyphens.');
   const managerHash = await reauthenticate(request,db,user,data);
-  const manager = [user.id,user.is_owner,managerHash];
+  const manager = [user.id,managerHash];
   const id = target?.id ?? crypto.randomUUID();
   const version = crypto.randomUUID();
   const active = reset || invite ? 1 : Number(data.active===true);
@@ -122,11 +121,11 @@ export async function changeStaff(request,db,user) {
       SELECT ?,?,?,?,?,?,?,?,? WHERE ${adminStillAuthorized} AND ${scopeAllowed}
       ON CONFLICT(username) DO NOTHING RETURNING id`,
     id,username,changed.name,role,await hashPassword(crypto.randomUUID()),user.demo,changed.email,changed.contact,version,...manager,scopes,user.id) :
-    query(db,`UPDATE staff AS s SET name=?,email=?,contact=?,role=?,active=?,account_version=?
-      WHERE id=? AND account_version=? AND demo=? AND is_owner=0 AND (?=1 OR role<>'admin')
+    query(db,`UPDATE staff AS s SET name=?,email=?,contact=?,role=?,is_owner=CASE WHEN ?='admin' THEN is_owner ELSE 0 END,active=?,account_version=?
+      WHERE id=? AND account_version=? AND demo=? 
       AND ${managedScopes} AND ${adminStillAuthorized} AND ${scopeAllowed}
       AND (?=0 OR NOT (${activeWork.replaceAll('staff.id','s.id')})) RETURNING id`,
-    changed.name,changed.email,changed.contact,role,active,version,id,target.account_version,user.demo,user.is_owner,user.id,...manager,scopes,user.id,Number(accessChanged))];
+    changed.name,changed.email,changed.contact,role,role,active,version,id,target.account_version,user.demo,user.id,...manager,scopes,user.id,Number(accessChanged))];
   const saved = 'EXISTS(SELECT 1 FROM staff WHERE id=? AND account_version=?)';
   if (invite || accessChanged) {
     statements.push(query(db,`DELETE FROM staff_scopes WHERE staff_id=? AND ${saved}`,id,id,version),

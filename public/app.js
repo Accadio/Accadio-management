@@ -4,7 +4,7 @@ import { createTv, tvPreferences, saveTvPreferences } from '/tv.js';
 const app = document.querySelector('#app');
 const dialog = document.querySelector('#dialog');
 const notice = document.querySelector('#notice');
-const names = { admin: 'Admin/Owner', packing: 'Packing', production: 'Production', rider: 'Delivery Rider' };
+const names = { admin: 'Admin', packing: 'Packing', production: 'Production', rider: 'Delivery Rider' };
 const eventLabels = {
   create:'Order created', submit:'Submitted to Production', accept:'Accepted by Production', line_ready:'Preparation recorded',
   pack:'Packing checked', verify:'Packing verified', ack_packing:'Packing handoff acknowledged',
@@ -186,7 +186,7 @@ function showLogin() {
         <button class="btn primary" type="submit">Sign in</button>
       </form>
       ${demo?.enabled ? `<div class="demo-accounts"><h3>Test workspace accounts</h3><p>Choose a person to fill in their demo credentials.</p><div class="account-grid">
-      ${demo.accounts.map(account => `<button type="button" class="account" data-demo="${esc(account.username)}">${icon(roleIcon[account.role])}<span><strong>${esc(account.name)}</strong><small>${account.is_owner ? 'Owner' : account.role === 'admin' ? 'Admin' : names[account.role]}</small></span></button>`).join('')}
+      ${demo.accounts.map(account => `<button type="button" class="account" data-demo="${esc(account.username)}">${icon(roleIcon[account.role])}<span><strong>${esc(account.name)}</strong><small>${names[account.role]}</small></span></button>`).join('')}
       </div></div>` : ''}
     </section></main></div>`;
 }
@@ -249,9 +249,9 @@ function render({ preserve = false, slide = false } = {}) {
   const branches = uniqueBy(context.scopes.filter(item => !selectedBrand || item.brand_id === selectedBrand), 'branch_id');
   app.innerHTML = `<div class="shell ${menuOpen ? 'menu-open' : ''}"><button class="backdrop" type="button" data-click="menu" aria-label="Close menu" ${menuOpen ? '' : 'hidden'}></button>
     <aside class="sidebar">${brand()}
-      <div><span class="sidebar-label">Workspace</span><div class="side-workspace">${icon(roleIcon[user.role])}<div><strong>${names[user.role]}</strong><span>${user.is_owner ? 'Owner access' : 'Staff access'}</span></div></div></div>
+      <div><span class="sidebar-label">Workspace</span><div class="side-workspace">${icon(roleIcon[user.role])}<div><strong>${names[user.role]}</strong><span>${user.role==='admin' ? 'Admin access' : 'Staff access'}</span></div></div></div>
       <nav aria-label="Workspace navigation">${items.map(([key, symbol, label]) => `<button type="button" class="nav ${current === key ? 'active' : ''}" ${current === key ? 'aria-current="page"' : ''} data-click="nav:${key}"><span class="nav-indicator" aria-hidden="true"></span>${icon(symbol)}${label}${key === 'alerts' && pending ? '<span class="count">' + pending + '</span>' : ''}</button>`).join('')}</nav>
-      <div class="side-foot"><div class="user-box"><span class="avatar">${esc(initials(user.name))}</span><div><strong>${esc(user.name)}</strong><small>${user.is_owner ? 'Owner' : names[user.role]}</small></div></div>
+      <div class="side-foot"><div class="user-box"><span class="avatar">${esc(initials(user.name))}</span><div><strong>${esc(user.name)}</strong><small>${names[user.role]}</small></div></div>
         ${user.role==='admin'?button('Bug Reports','bug-reports','nav','alert'):''}
         ${button('Report a Problem','report-problem','nav','alert')}
         ${button('My Account','my-account','nav','user')}
@@ -608,7 +608,7 @@ function businessSettings(){
   const suffix=saved?.printer_width==='76mm'?'?format=thermal':'';
   return headings('Business Settings','')+
     '<section class="panel panel-body"><h2>Accounts and access</h2><div class="line-actions">'+
-    (user.is_owner?button('Owner Account','owner-account'):'')+button('Staff &amp; Access','staff-access')+'</div></section>'+
+    button('Admin Account','owner-account')+button('Staff &amp; Access','staff-access')+'</div></section>'+
     '<form id="business-settings" class="panel form panel-body"><h2>Business Profile &amp; Branches</h2>'+
     text('Business name','name','required maxlength="100" value="'+esc(saved?.business_name||'')+'"')+
     text('Business address','address','maxlength="220" value="'+esc(saved?.address)+'"')+
@@ -701,7 +701,7 @@ function staffForm(action,id) {
   const account = staffAccounts.find(item=>item.id===id);
   if (action!=='invite' && !account) return;
   const reset=action==='reset';
-  const roles=(user.is_owner?['admin','production','packing','rider']:['production','packing','rider']).map(role=>[role,names[role]]);
+  const roles=['admin','production','packing','rider'].map(role=>[role,names[role]]);
   const scopeFields=context.scopes.map(scope=>{
     const pair = [scope.brand_id,scope.branch_id];
     const checked = account?.scopes.some(([brand,branch])=>brand===pair[0]&&branch===pair[1]);
@@ -912,7 +912,7 @@ function orderActions(order) {
   }
   if (canPack() && ['draft','submitted'].includes(status)) {
     occasional.push(button('Attach design photo','upload-design','secondary'));
-    if (!order.invoice_number && !order.payments.length) occasional.push(actionButton('Cancel booking','cancel_booking','','danger'));
+    if (user.role==='admin' && !order.invoice_number && !order.payments.length) occasional.push(actionButton('Cancel booking','cancel_booking','','danger'));
   }
   if (canPack() && (['draft','submitted'].includes(status) ||
       (user.role==='admin' && ['preparing','ready','hold','verified'].includes(status) && !state.lines.some(line=>line.transfer?.sent))))
@@ -936,7 +936,7 @@ function funds(order) {
     </div><div class="line-actions">${buttons.join('')}</div>
     ${order.payments?.length ? `<div class="table-scroll"><table><thead><tr><th>Entry</th><th>Amount</th><th>Status</th><th>Staff</th></tr></thead><tbody>
       ${order.payments.map(payment => `<tr><td>${payment.kind === 'handover' ? 'Cash handover' : payment.kind==='refund'?'Company refund':paymentNames[payment.method] + ' receipt'}</td>
-      <td>${money(payment.amount)}</td><td>${payment.verified_at ? 'Verified' : 'Pending'} ${!payment.verified_at && canPack() && (payment.kind!=='refund'||user.role==='admin') && (payment.kind!=='receipt'||payment.reporter_role!=='rider'||user.role==='admin') && payment.reported_by !== user.id ? actionButton('Verify','verify_payment',payment.id) : ''}</td>
+      <td>${money(payment.amount)}</td><td>${payment.verified_at ? 'Verified' : 'Pending'} ${!payment.verified_at && canPack() && (payment.kind!=='refund'||user.role==='admin') && (payment.kind!=='receipt'||payment.reporter_role!=='rider'||user.role==='admin') && (user.role==='admin'||payment.reported_by !== user.id) ? actionButton('Verify','verify_payment',payment.id) : ''}</td>
       <td>${payment.kind==='receipt'&&payment.verified_at&&user.role==='admin'&&order.invoice_number?actionButton('Report refund','refund',payment.id):''}${payment.kind==='receipt'&&!payment.verified_at&&user.role==='rider'&&payment.reported_by===user.id?actionButton('Edit payment','edit_payment',payment.id):''}${invoiceLink(order)}${esc(payment.reporter_name)}${payment.verifier_name ? '<span class="row-secondary">Verified by ' + esc(payment.verifier_name) + '</span>' : ''}</td></tr>`).join('')}
       </tbody></table></div>` : ''}</section>`;
 }
@@ -1111,7 +1111,7 @@ const actions = {
   fail: ['Report failed delivery','Record the reason the handover could not be completed.'],
   return_pending: ['Request return','Record why the goods are being handed back to Packing.'],
   return: ['Receive and inspect return','Record the inspection before the returned goods are accepted.'],
-  receipt: ['Record Payment','This entry stays pending until a different authorised person verifies it.'],
+  receipt: ['Record Payment','This entry stays pending until verification.'],
   handover: ['Report cash handover','Record the actual amount handed over for independent verification.'],
   verify_payment: ['Verify payment entry','Confirm you checked the receipt or cash handover evidence.']
 };
@@ -1649,7 +1649,7 @@ function fundsPanel() {
   const rows=context.funds.filter(f=>(!selectedBrand||f.brand_id===selectedBrand)&&(!selectedBranch||f.branch_id===selectedBranch));
   return `<section class="panel"><div class="panel-head"><h2>Customer advances</h2>${button('Record advance','fund-new','secondary')}</div>
     <div class="panel-body">${rows.map(f=>`<div class="info-block"><strong>${esc(f.customer)} · ${money(f.amount)}</strong><span>${esc(f.reference)} · ${f.verified_at?money(f.available)+' available to allocate':'Pending verification'}</span>
-    ${!f.verified_at&&f.reported_by!==user.id?button('Verify advance','fund-verify:'+esc(f.id)):''}</div>`).join('')||empty('No customer advances recorded.')}</div></section>`;
+    ${!f.verified_at?button('Verify advance','fund-verify:'+esc(f.id)):''}</div>`).join('')||empty('No customer advances recorded.')}</div></section>`;
 }
 function newFund() {
   openDialog('Record customer advance',`<form id="fund-form" class="form" data-request="${crypto.randomUUID()}">${select('Brand and booking branch','scope',context.scopes.map(s=>[s.brand_id+'|'+s.branch_id,s.brand+' · '+s.branch]))}

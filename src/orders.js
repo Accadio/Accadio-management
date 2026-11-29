@@ -322,7 +322,8 @@ export async function createOrder(db, user, data) {
     const reference = method === 'cash' ? event : textField(data.advanceReference, 120, true);
     statements.push(audit(db, event, id, user, 'receipt', 1, 'Advance reported. Verification pending.', at),
       query(db, `INSERT INTO payment_events (id,order_id,kind,method,amount,reported_by,reference,reported_at) VALUES (?,?,?,?,?,?,?,?)`,
-      event, id, 'receipt', method, advance, user.id, reference, at));
+      event, id, 'receipt', method, advance, user.id, reference, at),
+      query(db,'INSERT INTO order_notifications VALUES(?,?,?,?,?,?,?)',event,id,'admin','','payment','Advance recorded · awaiting verification.',at));
   }
   statements.push(query(db,'DELETE FROM booking_drafts WHERE id=? AND actor=? AND version=?',data.requestId,user.id,data.draftVersion??0));
   try { await db.batch(statements); }
@@ -364,8 +365,19 @@ function eventNotices(order,action,recipient){
     add('packing',action==='fail'||action==='return_pending'?'failed':action,'Order exception · review the timeline and coordinate handover.');
   if(['assign','reassign','out'].includes(action))
     add('rider',order.status,action==='out'?'Dispatched · confirm arrival.':'Assignment changed · open My Deliveries.',order.rider_id);
-  if(['receipt','edit_payment','refund','handover','fail'].includes(action))
-    add('admin',action==='fail'?'failed':'payment',action==='fail'?'Delivery failed · review the exception.':'Ledger entry · review verification.');
+  const adminEvents = {
+    receipt:['payment','Payment recorded · awaiting verification.'],
+    edit_payment:['payment','Payment corrected · review the pending entry.'],
+    verify_payment:['verified_payment','Ledger entry verified · view the updated balance.'],
+    refund:['payment','Refund recorded · review verification.'],
+    handover:['payment','Cash handover recorded · verify the settlement.'],
+    fail:['failed','Delivery failed · review the exception.'],
+    return_pending:['failed','Return requested · review the handover.'],
+    deliver:['delivered','Delivery completed · review the order and balance.'],
+    counter:['delivered','Counter handover completed · review the order and balance.'],
+    complete:['completed','Order marked completed · view the order history.']
+  };
+  if(adminEvents[action]) add('admin',...adminEvents[action]);
   return notices;
 }
 function updateOrder(db, order, user, action, requestId, note, at, extras = [], shift = null, recipient = '') {
@@ -431,7 +443,7 @@ export async function changeOrder(db, user, id, data) {
       break;
     }
     case 'cancel_booking': {
-      assertAction(packing, ['draft','submitted'], user, order);
+      assertAction(rolesIn('admin'), ['draft','submitted'], user, order);
       ensure(data.orderNumber === order.number, 'Enter the order number to confirm cancellation.');
       const reason = textField(data.reason, 250, true);
       const payment = await query(db,'SELECT 1 FROM customer_ledger WHERE order_id=? LIMIT 1',id).first();
@@ -733,7 +745,7 @@ export async function changeOrder(db, user, id, data) {
     case 'handover':
     case 'edit_payment':
     case 'verify_payment':
-      note = await paymentAction(db, order, user, data, at, extras) ?? (action === 'verify_payment' ? 'Independently verified payment entry.' :
+      note = await paymentAction(db, order, user, data, at, extras) ?? (action === 'verify_payment' ? 'Verified payment entry.' :
         action === 'handover' ? 'Cash handover reported. Verification pending.' : data.advance===true?'Advance reported. Verification pending.':'Customer payment reported. Verification pending.');
       break;
     default:
@@ -770,7 +782,7 @@ async function paymentAction(db, order, user, data, at, extras) {
     ensure(packing(user), 'Verification requires Packing or Admin/Owner access.', 403);
     const payment = all.find(item => item.id === data.paymentId);
     ensure(payment && !payment.verified_at, 'This payment is no longer pending verification.', 409);
-    ensure(payment.reported_by !== user.id, 'Another authorised employee must verify this entry.', 403);
+    ensure(user.role==='admin' || payment.reported_by !== user.id, 'Another authorised employee must verify this entry.', 403);
     const table=payment.kind==='refund'?'receipt_refunds':'payment_events';
     if(payment.kind==='receipt' && (await query(db,'SELECT role FROM staff WHERE id=?',payment.reported_by).first())?.role==='rider')
       ensure(user.role==='admin','Admin must verify a rider payment.',403);

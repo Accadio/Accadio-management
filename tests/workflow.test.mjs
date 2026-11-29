@@ -530,6 +530,11 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     assert.equal(order.money.cashHeld,0);
     order = await act('rider1',order,'receipt',{method:'cash',amount:40000});
     assert.equal(order.money.pending,100000);
+    for(const account of ['admin','owner']) {
+      const alerts=verify(await request('/api/workspace',account)).alerts.filter(a=>a.orderId===order.id);
+      assert.ok(alerts.some(a=>a.type==='payment' && a.message.includes('verification')));
+      assert.ok(alerts.some(a=>a.type==='delivered'));
+    }
     for (const payment of order.payments) order = await act('admin',order,'verify_payment',{paymentId:payment.id});
     verify(await action('rider1',order,'edit_payment',{...correction,requestId:makeId()}),409);
     assert.equal(order.money.due,0);
@@ -651,11 +656,12 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     const allocated=await read('packing',initial.id);
     const cancellation={requestId:makeId(),orderNumber:initial.number,reason:'Customer cancelled'};
     verify(await action('production',allocated,'cancel_booking',cancellation),403);
-    verify(await action('packing',allocated,'cancel_booking',{...cancellation,orderNumber:'wrong order'}),400);
-    const cancelled=await act('packing',allocated,'cancel_booking',cancellation);
+    verify(await action('packing',allocated,'cancel_booking',cancellation),403);
+    verify(await action('admin',allocated,'cancel_booking',{...cancellation,orderNumber:'wrong order'}),400);
+    const cancelled=await act('admin',allocated,'cancel_booking',cancellation);
     assert.equal(cancelled.status,'cancelled');
     assert.equal(cancelled.reservations.length,0);
-    assert.equal((await act('packing',allocated,'cancel_booking',cancellation)).events.filter(event=>event.action==='cancel_booking').length,1);
+    assert.equal((await act('admin',allocated,'cancel_booking',cancellation)).events.filter(event=>event.action==='cancel_booking').length,1);
     assert.equal(verify(await request('/api/ready-stock','packing')).lots.find(l=>l.id===lot.id).reserved,0);
     verify(await action('production',cancelled,'accept'),409);
     verify(await request('/api/orders/'+initial.id,'rider1'),404);
@@ -777,8 +783,8 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     }
     const f={action:'report',id:makeId(),brand:'accadio',branch:'central',customer,amount:150000,method:'bank',reference:'FICTIONAL-BANK-TRANSFER'};
     verify(await request('/api/customer-funds','admin',f));verify(await request('/api/customer-funds','admin',f));
-    verify(await request('/api/customer-funds','admin',{action:'verify',id:f.id}),403);
-    verify(await request('/api/customer-funds','owner',{action:'verify',id:f.id}));
+    verify(await request('/api/customer-funds','admin',{action:'verify',id:f.id}));
+    verify(await request('/api/customer-funds','owner',{action:'verify',id:f.id}),403);
     const first=await read('admin','alloc-first'),second=await read('admin','alloc-second');
     const race=await Promise.all([action('admin',first,'allocate',{fundId:f.id,amount:100000}),action('admin',second,'allocate',{fundId:f.id,amount:100000})]);
     assert.equal(race.filter(r=>r.status===200).length,1);
@@ -789,8 +795,8 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     const refund=await act('admin',after,'refund',{amount:10000,paymentId:after.payments[0].id,reference:'FICTIONAL-REFUND',reason:'Customer correction'});
     const entry=refund.payments.find(p=>p.kind==='refund');
     assert.equal(refund.money.due,50000);
-    verify(await action('admin',refund,'verify_payment',{paymentId:entry.id}),403);
-    await act('owner',refund,'verify_payment',{paymentId:entry.id});
+    const approvals=await Promise.all(['admin','owner'].map(a=>action(a,refund,'verify_payment',{paymentId:entry.id})));
+    assert.deepEqual(approvals.map(a=>a.status).sort(),[200,409]);
     const invoice=verify(await request('/api/invoices/'+remaining.id,'owner'));
     assert.deepEqual(invoice.document,before);assert.equal(invoice.current.due,60000);
     const report=verify(await request('/api/invoice-report?ref=INV-ALLOC','owner'));
@@ -892,7 +898,7 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
   });
   await t.test('Owner profile, scoped staff access and password lifecycle',async()=>{
     const owner={name:'Test Owner',email:'owner@example.test',contact:'+91 90000 12345'};
-    verify(await request('/api/account/owner','admin',owner),403);
+    assert.equal(verify(await request('/api/account/owner','admin')).id,'admin');
     assert.equal(verify(await request('/api/account/owner','owner',{...owner,email:'invalid'}),400).field,'email');
     verify(await request('/api/account/owner','owner',owner));
     assert.equal(verify(await request('/api/me','owner')).name,owner.name);
@@ -900,7 +906,7 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     verify(await request('/api/staff-access','maker'),403);
     const invite={action:'invite',username:'settings-test.demo',name:'Settings test',email:'staff@example.test',
       role:'production',scopes:[['accadio','central']],currentPassword:demoPassword};
-    verify(await request('/api/staff-access','admin',{...invite,role:'admin'}),403);
+    verify(await request('/api/staff-access','admin',{...invite,username:'invited-admin',role:'admin'}),201);
     verify(await request('/api/staff-access','admin',{...invite,scopes:[['accadio','lavanya']]}),403);
     const created=verify(await request('/api/staff-access','admin',invite),201);
     const password='Test-account-2026-setup';
@@ -936,8 +942,8 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     staff=verify(await request('/api/staff-access','admin')).find(row=>row.id===staff.id);
     verify(await request('/api/staff-access','admin',{...edit,version:staff.account_version,active:false}));
     verify(await loginStaff(password),401);
-    verify(await request('/api/staff-access','admin',{...edit,id:'owner',active:false}),403);
-    await assert.rejects(db.prepare("UPDATE staff SET active=0 WHERE id='owner'").run(),/last active owner/);
+    assert.ok(verify(await request('/api/staff-access','admin')).some(row=>row.id==='owner'));
+    await assert.rejects(db.prepare("UPDATE staff SET active=0 WHERE role='admin'").run(),/last active Admin/);
   });
   await t.test('Problem reports are private, validated, and tracked by status',async()=>{
     const id=makeId();

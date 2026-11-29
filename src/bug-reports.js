@@ -2,13 +2,13 @@ import { findOrder } from './orders.js';
 import { body, ensure, limitedBytes, output, query, textField } from './shared.js';
 
 const permitted = `r.demo=? AND (r.reporter_id=? OR (?='admin' AND
-  (json_array_length(r.required_scopes)>0 OR ?=1) AND NOT EXISTS (
+  NOT EXISTS (
     SELECT 1 FROM json_each(r.required_scopes) scope WHERE NOT EXISTS (
       SELECT 1 FROM staff_scopes mine WHERE mine.staff_id=? AND mine.brand_id=json_extract(scope.value,'$[0]')
         AND mine.branch_id=json_extract(scope.value,'$[1]')
     )
   )))`;
-const args = user => [user.demo,user.id,user.role,user.is_owner,user.id];
+const args = user => [user.demo,user.id,user.role,user.id];
 const validId = value => typeof value==='string' && /^[a-f0-9-]{36}$/.test(value);
 const screens = new Set(['home','orders','stock','delivery','shift','invoices','cash','reports','alerts',
   'exceptions','tv','settings','dispatch','branch','inspect','bug-reports']);
