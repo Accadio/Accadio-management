@@ -1,4 +1,9 @@
+import analyticsModelSource from './analytics-model.js' with {type:'text'};
+import { analyticsExport } from './analytics-export.js';
 import logo from '../public/accadio.png';
+import pwaWorker from '../public/pwa-worker.js';
+import smallIcon from '../public/icon-192.png';
+import largeIcon from '../public/icon-512.png';
 import inter from '../public/fonts/inter.woff2';
 import manrope from '../public/fonts/manrope.woff2';
 import { changeFund } from './funds.js';
@@ -25,6 +30,12 @@ import { body, ensure, HttpError, limitedBytes, output, query, textField } from 
 import { PDFDocument } from 'pdf-lib';
 
 const assets = new Map([
+  ['/manifest.webmanifest',[JSON.stringify({id:'/',name:'ACCADIO Bakery Operations',short_name:'ACCADIO',start_url:'/',scope:'/',display:'standalone',theme_color:'#14392e',background_color:'#fafaf7',
+    icons:[192,512].map(size=>({src:'/icon-'+size+'.png',sizes:size+'x'+size,type:'image/png'}))}),'application/manifest+json']],
+  ['/sw.js',[pwaWorker,'application/javascript']],
+  ['/icon-192.png',[smallIcon,'image/png']],
+  ['/icon-512.png',[largeIcon,'image/png']],
+  ['/analytics-model.js',[analyticsModelSource,'application/javascript']],
   ['/accadio.png',[logo,'image/png']],
   ['/inter.woff2',[inter,'font/woff2']],
   ['/manrope.woff2',[manrope,'font/woff2']],
@@ -101,6 +112,11 @@ async function handle(request, env) {
   if (method === 'GET' && path === '/api/me') return output(identity(user));
   if (method === 'POST' && path === '/api/tv/enter') return enterTv(request, env, user);
   if (method === 'POST' && path === '/api/tv/draft/restore') return restoreTvDraft(request, env, user);
+  if(path==='/api/analytics-export' && method==='GET'){
+    const params=url.searchParams,format=params.get('format');
+    ensure(['pdf','xlsx'].includes(format),'Choose PDF or Excel.');
+    return download(await analyticsExport(env.DB,user,params),format,'analytics-'+params.get('from')+'-'+params.get('until'));
+  }
   if(path==='/api/report-orders' && method==='GET') return output(await reportOrders(env.DB,user,url.searchParams.get('from'),url.searchParams.get('until')));
   const testPrint=/^\/print\/test-page\/(invoice|packing)$/.exec(path);
   if(testPrint && ['GET','HEAD'].includes(method)){
@@ -148,6 +164,15 @@ async function handle(request, env) {
       const [saved]=await env.DB.batch(changes);
       ensure(saved.results.length,'Branch hours changed. Reopen the form before saving.',409);
     }
+    return output({ok:true});
+  }
+  if (path==='/api/assistant-name' && method==='POST') {
+    ensure(user.role==='admin','Admin access required.',403);
+    const {displayName}=await body(request);
+    ensure(typeof displayName==='string' && displayName.trim().length>0 && displayName.trim().length<=40 &&
+      !/[\p{Cc}\p{Cf}<>]/u.test(displayName),'Enter a display name of 1 to 40 printable characters.');
+    await query(env.DB,`INSERT INTO business_settings(demo,business_name,printer_width,assistant_name) VALUES(?,'ACCADIO','A4',?)
+      ON CONFLICT(demo) DO UPDATE SET assistant_name=excluded.assistant_name`,user.demo,displayName.trim()).run();
     return output({ok:true});
   }
   if (path === '/api/business-settings' && method === 'POST') {
@@ -202,6 +227,7 @@ async function handle(request, env) {
     const settings=await query(env.DB,'SELECT * FROM business_settings WHERE demo=?',user.demo).first();
     if(user.role==='admin') result.settings=settings;
     result.branding=settings && {name:settings.business_name,logoId:settings.logo_id,openingHours:settings.opening_hours};
+    result.assistantName=settings?.assistant_name || 'Ezzu AI';
     result.defaults=settings && {leadMinutes:settings.lead_minutes,expiryDays:settings.expiry_days,reportDays:settings.report_days};
     return output(result);
   }

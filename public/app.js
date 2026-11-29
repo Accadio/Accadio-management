@@ -1,3 +1,4 @@
+import { metricsFor, matchesOrderSearch, matchesAnalytics } from '/analytics-model.js';
 import { createEzzuChat } from '/ezzu-chat.js';
 import { createTv, tvPreferences, saveTvPreferences } from '/tv.js';
 
@@ -69,7 +70,7 @@ const alertIcon = { ready: 'check', overdue: 'clock', design: 'calendar', revisi
 let inspectionSelection = {role:'production',branch:'',staff:''};
 let inspection = null;
 const ezzu = createEzzuChat({api, context:()=>({
-  role:user?.role, accountId:user?.id, test:Boolean(demo?.enabled), key:current, screen:menu[user?.role]?.find(([key])=>key===current)?.[2],
+  assistantName:context?.assistantName, role:user?.role, accountId:user?.id, test:Boolean(demo?.enabled), key:current, screen:menu[user?.role]?.find(([key])=>key===current)?.[2],
   order:ezzuPageOrder(),
   scopes:context?.scopes, images:context?.ezzuImages, selectedBranch, selectedBrand
 }),act:useEzzuAction,accountChanged:reloadWorkspaceAccount});
@@ -84,6 +85,10 @@ function mountEzzu() {
   ezzu.mount(dialog.open ? dialog : document.body, Boolean(user && !tvPending && !tv.isActive() &&
     !document.documentElement.classList.contains('privacy-shielded')));
 }
+let installOffer;
+window.addEventListener('beforeinstallprompt',event=>{event.preventDefault();installOffer=event;});
+window.addEventListener('appinstalled',()=>{installOffer=null;if(user)render({preserve:true});});
+if('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('/sw.js').catch(()=>{});
 const canPack = () => ['admin', 'packing'].includes(user.role);
 let user, context, demo, current = 'home', selectedBrand = '', selectedBranch = '', detailOrder = null, menuOpen = false;
 let stock, filters = {}, refreshRunning = false, noticeTimer, sound = null;
@@ -254,6 +259,7 @@ function render({ preserve = false, slide = false } = {}) {
       <div class="side-foot"><div class="user-box"><span class="avatar">${esc(initials(user.name))}</span><div><strong>${esc(user.name)}</strong><small>${names[user.role]}</small></div></div>
         ${user.role==='admin'?button('Bug Reports','bug-reports','nav','alert'):''}
         ${button('Report a Problem','report-problem','nav','alert')}
+        ${!matchMedia('(display-mode: standalone)').matches && !navigator.standalone ? button('Install App','install-app','nav') : ''}
         ${button('My Account','my-account','nav','user')}
         <button class="nav" type="button" data-click="signout">${icon('exit')} Sign out</button></div>
     </aside>
@@ -453,18 +459,10 @@ function tableFilters(production, report = false) {
     ${text(report ? 'From date' : 'Due date','day','type="date" value="' + esc(filters.day) + '"')}
     ${report ? text('To date','until','type="date" value="' + esc(filters.until) + '"') : ''}
     ${select('Status','state',[['','Any status'], ...Object.entries(statusNames)],filters.state)}
+    ${report ? select('Booking counter','counter',[['','All booking locations'],...uniqueBy(context.scopes,'branch_id').map(s=>[s.branch_id,s.branch])],filters.counter):''}
     ${production ? text('Weight','weight','placeholder="e.g. 1 kg" value="' + esc(filters.weight) + '"') + text('Due by','time','type="time" value="' + esc(filters.time) + '"') : ''}
     <button class="btn primary" type="submit">Apply</button>${button('Clear', 'clear-filters', 'ghost')}
   </form>`;
-}
-function matchesOrderSearch(order,q) {
-  if (!q) return true;
-  const state = order.state;
-  const searchable = [order.number,order.invoice_number,state.customer,state.recipient,state.contact,order.rider_name,
-    ...state.lines.map(line=>line.flavour)].join(' ').toLowerCase();
-  const phone = q.replace(/\D/g,'');
-  return searchable.includes(q.toLowerCase()) ||
-    (/^[+()\d .-]+$/.test(q) && phone.length>=4 && (state.contact ?? '').replace(/\D/g,'').includes(phone));
 }
 function applyFilters(orders, range = false) {
   return orders.filter(order => {
@@ -484,12 +482,7 @@ function analytics() {
   const span=Math.round((end-start)/day)+1;
   const controls=tableFilters(false,true);
   if(!(span>0 && span<=366)) return controls+empty('Choose a period between 1 and 366 days.');
-  const metrics={
-    admin:[['Orders',()=>1],['Verified collections',o=>o.money.verified,true],['Outstanding balances',o=>o.money.due,true],['Completed deliveries',o=>o.state.type==='delivery'&&['delivered','completed'].includes(o.status)]],
-    production:[['Orders accepted',o=>Boolean(o.state.acceptedBy)],['Cakes prepared',o=>o.state.lines.reduce((n,l)=>n+(l.ready?l.quantity:0),0)],['Pending work',o=>['submitted','preparing'].includes(o.status)],['Recorded wastage',o=>o.state.lines.reduce((n,l)=>n+Number(l.wastage||0),0)]],
-    packing:[['Ready to Pack',o=>o.status==='ready'],['Packed',o=>Boolean(o.state.check?.packedAt)],['Dispatched',o=>Boolean(o.state.dispatch?.pickedUpAt || o.state.lines.some(l=>l.transfer?.sent))],['Pending handovers',o=>['verified','assigned'].includes(o.status)]],
-    rider:[['Own assigned',()=>1],['Delivered',o=>['delivered','completed'].includes(o.status)],['Returned',o=>o.status==='returned'],['Cash awaiting handover',o=>o.money.cashHeld,true]]
-  }[user.role];
+  const metrics=metricsFor(user.role);
   const period=(from)=>Array.from({length:span},(_,i)=>new Date(from+i*day).toISOString().slice(0,10));
   const dates=period(start),prior=period(start-span*day);
   const key=[user.id,prior[0],dates.at(-1)].join(':');
@@ -505,12 +498,14 @@ function analytics() {
     return controls+empty('Loading analytics…');
   }
   if(analyticsCache.error)return controls+empty('Analytics unavailable. Use Refresh to retry.');
-  const orders=filterBrand(analyticsCache.data);
-  const rows=orders.filter(o=>(!filters.state || o.status===filters.state) && matchesOrderSearch(o,filters.q));
+  const criteria={brand:selectedBrand,branch:selectedBranch,counter:filters.counter||'',status:filters.state||'',q:filters.q||''};
+  const rows=analyticsCache.data.filter(o=>matchesAnalytics(o,criteria));
+  const params=new URLSearchParams({...criteria,from:dates[0],until:dates.at(-1)});
+  const exports=['pdf','xlsx'].map(format=>'<a class="btn secondary" href="/api/analytics-export?'+esc(params.toString())+'&amp;format='+format+'">'+(format==='pdf'?'Export PDF':'Export Excel (.xlsx)')+'</a>').join(' ');
   const groups=Object.groupBy(rows,o=>o.due_at.slice(0,10));
   const values=(days,measure)=>days.map(d=>(groups[d]||[]).reduce((n,o)=>n+Number(measure(o)),0));
   const points=(v,max)=> (v.length===1?[v[0],v[0]]:v).map((n,i,a)=> (3+294*i/(a.length-1))+','+(54-48*n/max)).join(' ');
-  const title=headings('Reports & Analytics','Current totals grouped by order due date · '+dates[0]+' to '+dates.at(-1));
+  const title=headings('Reports & Analytics','Current totals grouped by order due date · '+dates[0]+' to '+dates.at(-1))+exports;
   if(![...dates,...prior].some(d=>groups[d]))return title+controls+empty('No matching orders in either period.');
   const cards=metrics.map(([name,measure,currency])=>{
     const v=values(dates,measure),total=v.reduce((a,b)=>a+b,0);
@@ -629,7 +624,10 @@ function businessSettings(){
     ('<div class="line-actions">'+['invoice','packing'].map((type,i)=>'<a class="btn secondary" target="_blank" rel="noopener" href="/print/test-page/'+type+suffix+'">'+(i?'Packing slip':'Invoice')+' preview / test print</a>').join('')+'</div>')+
     '<details class="panel panel-body"><summary>Existing brands and branches</summary>'+['brand','branch'].map(k=>uniqueBy(context.scopes,k+'_id').map(v=>directoryForm(k,v)).join('')).join('')+'</details>'+
     '<section class="panel panel-body"><h2>Delivery</h2>'+button('Rider Phones &amp; Vehicles','nav:shift')+'</section>'+
-    '<section class="panel panel-body"><h2>Ezzu AI</h2>'+button('Ezzu Sources &amp; Feedback','ezzu-support')+'</section>';
+    '<form id="assistant-settings" class="panel form panel-body"><h2>AI Assistant</h2>'+
+    text('Display Name','displayName','required maxlength="40" value="'+esc(context.assistantName||'Ezzu AI')+'"')+
+    '<div class="line-actions"><button class="btn primary">Save display name</button><button class="btn secondary" name="restore" formnovalidate>Restore default</button></div>'+settingsFeedback+'</form>'+
+    button('Assistant Sources &amp; Feedback','ezzu-support');
 }
 const settingsFeedback = '<p class="feedback" role="alert" hidden></p>';
 async function showEzzuSupport() {
@@ -659,11 +657,11 @@ async function showEzzuSupport() {
     (data.provider.configured?'API key configured on the server':'Built-in help · Gemini key missing')+'</p><p>'+
     esc(data.provider.model)+' · Google Search '+(data.provider.search?'enabled':'off')+' · Screenshot help '+
     (data.provider.images?'enabled':'off')+'</p></section>';
-  openDialog('Ezzu Sources & Feedback',provider+setup+add+'<section><h3>Approved sources</h3>'+
+  openDialog('Assistant Sources & Feedback',provider+setup+add+'<section><h3>Approved sources</h3>'+
     (articles||empty('No sources approved.'))+'</section><section><h3>Recurring questions · Last 30 days</h3>'+
     '<p>Counts use question categories. Staff messages and private record details are excluded.</p>'+
     (rows?'<div class="table-scroll"><table><thead><tr><th>Question topic</th><th>Workspace</th><th>Asked</th><th>Helpful</th><th>Still Need Help</th></tr></thead><tbody>'+
-      rows+'</tbody></table></div>':empty('No Ezzu activity in this workspace.'))+'</section>');
+      rows+'</tbody></table></div>':empty('No assistant activity in this workspace.'))+'</section>');
 }
 function profileFields(profile={}) {
   return text('Name','name','required maxlength="100" value="'+esc(profile.name)+'"')+
@@ -683,7 +681,7 @@ function passwordForm(resetToken) {
 }
 async function ownerAccount() {
   const profile=await api('/api/account/owner');
-  openDialog('Owner Account','<form id="owner-profile-form" class="form">'+profileFields(profile)+
+  openDialog('Admin Account','<form id="owner-profile-form" class="form">'+profileFields(profile)+
     settingsFeedback+'<div class="line-actions"><button class="btn primary" type="submit">Save profile</button>'+
     button('Change Password','change-password')+'</div></form>');
 }
@@ -1430,6 +1428,10 @@ document.addEventListener('click', async event => {
         openDialog('My Account',rowBox('Signed in as',user.name,names[user.role])+button('Change Password','change-password','primary'));
         break;
       case 'change-password': passwordForm(); break;
+      case 'install-app':
+        if(installOffer){const offer=installOffer;installOffer=null;await offer.prompt();await offer.userChoice;}
+        else openDialog('Install App','<p>In Chrome or Edge, open the browser menu and choose Install app if available. On iPhone or iPad, open ACCADIO in Safari and select Share → Add to Home Screen.</p>');
+        break;
       case 'owner-account': await ownerAccount(); break;
       case 'staff-access': await showStaffAccess(); break;
       case 'staff-invite': staffForm('invite'); break;
@@ -1558,7 +1560,7 @@ document.addEventListener('submit', event => {
       verified:Boolean(form.elements.verified?.checked)};
     await api('/api/ezzu/support',{data});
     await showEzzuSupport();
-    toast('Ezzu sources updated.');
+    toast('Assistant sources updated.');
   });
   if(form.id==='problem-form') return runForm(form,async()=>{
     const multipart=new FormData(form);
@@ -1583,6 +1585,10 @@ document.addEventListener('submit', event => {
   if(form.id==='home-search'){
     const q=form.querySelector('input').value.trim();nav('orders');filters={q};render();return;
   }
+  if(form.id==='assistant-settings') return runForm(form,async()=>{
+    const displayName=event.submitter?.name==='restore'?'Ezzu AI':form.elements.displayName.value;
+    await api('/api/assistant-name',{data:{displayName}});await refresh();toast('Display name saved.');
+  });
   if(form.id==='business-settings') return runForm(form,async()=>{
     await api('/api/business-settings',{data:Object.fromEntries(new FormData(form))}); delete form.dataset.editing;await refresh();toast('Settings saved.');
   });

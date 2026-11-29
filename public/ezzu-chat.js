@@ -55,6 +55,18 @@ export function createEzzuChat({api, context, act, accountChanged}) {
   const expand=panel.querySelector('[data-ezzu-command=expand]');
   const reduced=matchMedia('(prefers-reduced-motion: reduce)');
   let threads=[], thread, request, scopedField, identity, contextKey, connection='Live', previewUrl;
+  const displayName=()=>context().assistantName || 'Ezzu AI';
+  function applyName(){
+    const name=displayName();
+    panel.querySelector('#ezzu-title').textContent=name;
+    welcome.querySelector('.assistant-name').textContent=name;
+    launcher.querySelector('span').textContent='Ask '+name;
+    launcher.title='Ask '+name;
+    launcher.setAttribute('aria-label',launcher.title);
+    panel.querySelector('[data-ezzu-command=close]').setAttribute('aria-label','Close '+name);
+    expand.setAttribute('aria-label',(widget.dataset.expanded==='true'?'Restore narrow ':'Expand ')+name);
+    scroll.setAttribute('aria-label',name+' conversation');
+  }
   const opened=()=>widget.dataset.open==='true';
   const nearLatest=()=>scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop<50;
 
@@ -63,6 +75,7 @@ export function createEzzuChat({api, context, act, accountChanged}) {
     if(floating() && (widget.parentNode!==parent || !available)) widget.hidePopover();
     if(widget.parentNode!==parent) parent.append(widget);
     widget.hidden=!available;
+    if(available)applyName();
     if(available && !floating()) widget.showPopover?.();
   }
 
@@ -221,7 +234,7 @@ export function createEzzuChat({api, context, act, accountChanged}) {
     if(opened()&&!reduced.matches) turn.classList.add('ezzu-new');
     turn.addEventListener('animationend',()=>turn.classList.remove('ezzu-new'),{once:true});
     const label=document.createElement('strong');
-    label.textContent=author==='user'?'You':'Ezzu';
+    label.textContent=author==='user'?'You':displayName();
     const value=document.createElement('p');
     value.textContent=text;
     turn.append(label,value);
@@ -311,7 +324,7 @@ export function createEzzuChat({api, context, act, accountChanged}) {
               report.textContent='Report a Problem';
               report.onclick=()=>{
                 show(false,false);
-                void act('report',{draft:'Ezzu could not resolve my question about this screen.\n'+
+                void act('report',{draft:displayName()+' could not resolve my question about this screen.\n'+
                   (result.orderNumber?'Order: '+result.orderNumber:''),orderId:result.orderId,orderNumber:result.orderNumber},page);
               };
               feedback.append(report);
@@ -421,7 +434,7 @@ export function createEzzuChat({api, context, act, accountChanged}) {
     const content=job.turn.querySelector('p');
     const dots=document.createElement('span');
     dots.className='ezzu-dots';
-    dots.setAttribute('aria-label','Ezzu is thinking');
+    dots.setAttribute('aria-label',displayName()+' is thinking');
     for(let i=0;i<3;i++) dots.append(document.createElement('i'));
     content.append(dots);
     job.turn.classList.add('ezzu-wait');
@@ -468,7 +481,7 @@ export function createEzzuChat({api, context, act, accountChanged}) {
       if(request!==job) return;
       job.turn.remove();
       if(error.status===409 || error.status===401) return void accountChanged();
-      setStatus(job.controller.signal.aborted?'Ezzu took too long. Try again.':error.message || 'Ezzu couldn’t verify the answer.');
+      setStatus(job.controller.signal.aborted?displayName()+' took too long. Try again.':error.message || displayName()+' couldn’t verify the answer.');
     } finally {
       clearTimeout(job.timeout);
       if(request===job) {
@@ -508,7 +521,7 @@ export function createEzzuChat({api, context, act, accountChanged}) {
       const expanded=widget.dataset.expanded!=='true';
       widget.dataset.expanded=expanded;
       expand.setAttribute('aria-pressed',expanded);
-      expand.setAttribute('aria-label',expanded?'Restore narrow Ezzu':'Expand Ezzu');
+      expand.setAttribute('aria-label',(expanded?'Restore narrow ':'Expand ')+displayName());
       showHistory(expanded);
     }
     if(command==='guide') void ask('App guide',{keepDraft:true});
