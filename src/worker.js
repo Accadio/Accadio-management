@@ -1,4 +1,6 @@
 import analyticsModelSource from './analytics-model.js' with {type:'text'};
+import { createLocation, saveDefaults } from './locations.js';
+import { listReports, manageableDrafts, removeRecord, savedReport, saveReport } from './records.js';
 import { analyticsExport } from './analytics-export.js';
 import logo from '../public/accadio.png';
 import pwaWorker from '../public/pwa-worker.js';
@@ -112,6 +114,14 @@ async function handle(request, env) {
   if (method === 'GET' && path === '/api/me') return output(identity(user));
   if (method === 'POST' && path === '/api/tv/enter') return enterTv(request, env, user);
   if (method === 'POST' && path === '/api/tv/draft/restore') return restoreTvDraft(request, env, user);
+  if(path==='/api/record-removal' && method==='POST')return output(await removeRecord(env.DB,user,await body(request)));
+  if(path==='/api/saved-reports' && method==='POST')return output(await saveReport(env.DB,user,await body(request)),201);
+  if(path==='/api/saved-reports' && method==='GET')return output(await listReports(env.DB,user));
+  const file=/^\/api\/saved-reports\/([a-f0-9-]{36})$/.exec(path);
+  if(file && method==='GET'){
+    const report=await savedReport(env.DB,user,file[1]);
+    return download(new Uint8Array(report.file),report.format,report.label);
+  }
   if(path==='/api/analytics-export' && method==='GET'){
     const params=url.searchParams,format=params.get('format');
     ensure(['pdf','xlsx'].includes(format),'Choose PDF or Excel.');
@@ -136,6 +146,8 @@ async function handle(request, env) {
   if (stock && method === 'POST') return reserveCake(request,env.DB,user,stock[1]);
   const release = /^\/api\/orders\/([\w-]+)\/release-stock$/.exec(path);
   if (release && method === 'POST') return releaseCake(request,env.DB,user,release[1]);
+  if(path==='/api/locations' && method==='POST'){await createLocation(env.DB,user,await body(request));return output({ok:true});}
+  if(path==='/api/location-defaults' && method==='POST'){await saveDefaults(env.DB,user,await body(request));return output({ok:true});}
   if(path==='/api/setup-directory' && method==='POST'){
     ensure(user.role==='admin','Admin access required.',403);
     const data=await body(request), id=textField(data.id,80,true), name=textField(data.name,100,true);
@@ -225,10 +237,10 @@ async function handle(request, env) {
     result.workspaceDemo=Boolean(user.demo);
     result.ezzuImages=Boolean(env.GEMINI_API_KEY && env.EZZU_GEMINI_IMAGES==='1');
     const settings=await query(env.DB,'SELECT * FROM business_settings WHERE demo=?',user.demo).first();
-    if(user.role==='admin') result.settings=settings;
+    if(user.role==='admin'){result.settings=settings;result.manageableDrafts=await manageableDrafts(env.DB,user);}
     result.branding=settings && {name:settings.business_name,logoId:settings.logo_id,openingHours:settings.opening_hours};
     result.assistantName=settings?.assistant_name || 'Ezzu AI';
-    result.defaults=settings && {leadMinutes:settings.lead_minutes,expiryDays:settings.expiry_days,reportDays:settings.report_days};
+    result.defaults=settings && {leadMinutes:settings.lead_minutes,expiryDays:settings.expiry_days,reportDays:settings.report_days,brand:settings.default_brand,branch:settings.default_location};
     return output(result);
   }
   if (path === '/api/orders' && method === 'POST') return output(await createOrder(env.DB, user, await body(request)), 201);
@@ -345,6 +357,7 @@ export default {
     } catch (error) {
       if (error instanceof HttpError) return output({ error: error.message, ...(error.field && {field:error.field}) }, error.status);
       const message = String(error.message ?? '');
+      if (message.includes('The last active Admin must retain access.')) return output({error:'The last active Admin must retain access.'},409);
       if (/CHECK constraint failed: available/.test(message)) return output({error:'Advance balance changed. Reopen it before allocating.'},409);
       if (/duplicate company reference|UNIQUE constraint failed/.test(message)) return output({ error: 'That action or payment reference was already recorded. Reopen the order.' }, 409);
       console.error('ACCADIO request error', error.name, message.slice(0, 160));

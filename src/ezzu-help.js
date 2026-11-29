@@ -48,7 +48,7 @@ const pages = {
   alerts:{all:['Alerts','Review reminders for your workspace and open the source order. A cleared alert does not cancel the order.']},
   exceptions:{all:['Today’s Exceptions','Open an exception to review the responsible team and the next action. Earlier orders can stay here until resolved.']},
   tv:{admin:['TV Mode','Choose the display scope in TV Mode settings. Return to the signed-in workspace before viewing private order details.']},
-  settings:{admin:['Business Settings','Manage business profile, branch hours, defaults, printing, staff access and Ezzu Sources & Feedback. Changes take effect after Save.']},
+  settings:{admin:['Business Settings','Manage business profile, branch hours, defaults, printing, staff access and Assistant Sources & Feedback. Changes take effect after Save.']},
   inspect:{admin:['Switch Workspace','Choose a role, branch and staff member, then select View queue. This inspection is read-only.']}
 };
 
@@ -134,7 +134,7 @@ const forms = {
     name:['Name','Required. Use the name staff recognise.'],username:['Username','Required. Use a unique username.'],
     active:['Account active','Inactive accounts cannot sign in.']
   }],
-  'owner-profile-form': [['admin'],'Owner Account',{
+  'owner-profile-form': [['admin'],'Admin Account',{
     name:['Name','Required. The signed-in owner name shown in ACCADIO.'],contact:['Contact number or details','Optional owner contact.'],
     email:['Email','Optional email. Use a valid address.']
   }],
@@ -190,7 +190,7 @@ const actionFields = {
 
 const actionsByRole={
   admin:['assign','reassign','verify','pack','line_ready','correct_preparation','revise','edit_booking','branch_send','branch_receive','allocate','refund','receipt','counter','return','hold','accept','assign_maker','cancel_booking','edit_payment','reset_packing'],
-  packing:['assign','reassign','verify','pack','revise','edit_booking','branch_send','branch_receive','receipt','counter','return','hold','cancel_booking','reset_packing'],
+  packing:['assign','reassign','verify','pack','revise','edit_booking','branch_send','branch_receive','receipt','counter','return','hold','reset_packing'],
   production:['assign_maker','line_ready','correct_preparation','accept','ack_revision','wastage','release_hold'],
   rider:['deliver','fail','receipt','handover','edit_payment','return_pending']
 };
@@ -357,7 +357,7 @@ const handbook = {
   },
   settings: {
     terms:['business settings','printer width','brand names','opening hours','branch settings','business logo','change business profile','ezzu sources','model settings','default lead time'],
-    tips:['Business Settings has business identity, branch details, stock and order defaults, printing, and Ezzu Sources & Feedback. Review the correct branch and Save. Model credentials belong on the server.']
+    tips:['Business Settings has business identity, branch details, stock and order defaults, printing, and Assistant Sources & Feedback. Review the correct branch and Save. Model credentials belong on the server.']
   },
   inspect: {
     terms:['switch workspace','view a staff workspace','inspect staff queue','view as rider','read-only queue'],

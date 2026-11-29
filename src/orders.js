@@ -169,7 +169,7 @@ export async function workspace(db, user) {
         OR substr(due_at,1,10)=? OR id IN (SELECT id FROM authorised ORDER BY due_at DESC,created_at DESC LIMIT 250)
       ORDER BY due_at DESC,created_at DESC`,user.id,user.role,user.id,user.role,user.id,user.role,today),
     query(db, `SELECT DISTINCT s.brand_id,s.branch_id,brands.name AS brand,branches.name AS branch,
-      branches.address AS branch_address,branches.contact AS branch_contact,branches.opening_hours AS branch_hours
+      branches.address AS branch_address,branches.contact AS branch_contact,branches.opening_hours AS branch_hours,branches.location_kind
       FROM staff_scopes s JOIN brands ON s.brand_id=brands.id JOIN branches ON s.branch_id=branches.id WHERE s.staff_id=? ORDER BY s.branch_id`, user.id),
     query(db, `SELECT DISTINCT staff.id,staff.name,staff.role,s.brand_id,s.branch_id FROM staff
       JOIN staff_scopes s ON s.staff_id=staff.id JOIN staff_scopes mine ON mine.staff_id=? AND mine.brand_id=s.brand_id AND mine.branch_id=s.branch_id
@@ -184,6 +184,7 @@ export async function workspace(db, user) {
       ORDER BY n.at DESC`,user.id,user.role,user.id,user.role,user.id,user.role,user.id)
   ]);
   const paymentsByOrder = Object.groupBy(results[3].results, payment => payment.order_id);
+  const deadline=user.role==='production'?(await query(db,'SELECT deadline_minutes FROM business_settings WHERE demo=?',user.demo).first())?.deadline_minutes??60:60;
   const acknowledged = new Set(results[4].results.map(row => row.alert_id));
   const notifications=Object.groupBy(results[5].results,n=>n.order_id);
   const alerts = [];
@@ -207,7 +208,7 @@ export async function workspace(db, user) {
       for(const line of order.state.lines.filter(l=>l.assigneeId===user.id && !l.ready))
         add('maker','Assigned cake · record preparation.',line.id+':'+order.revision);
       const until=Date.parse(order.due_at)-Date.now();
-      if(['submitted','preparing'].includes(order.status)&&until>0&&until<=3600000) add('deadline','Due within an hour · check preparation.');
+      if(['submitted','preparing'].includes(order.status)&&until>0&&until<=deadline*60000) add('deadline','Due within '+deadline+' minutes · check preparation.');
     }
     if(user.role==='rider' && ['assigned','out'].includes(order.status))
       add(order.status,order.status==='assigned'?'Assigned delivery · accept pickup.':'Dispatched · confirm arrival.',order.state.dispatch?.assignedAt || order.revision);
@@ -305,8 +306,8 @@ export async function createOrder(db, user, data) {
   const statements = [
     query(db, `INSERT INTO orders (id,number,brand_id,branch_id,booking_branch,status,state,due_at,created_by,created_at,updated_at)
       SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE (COALESCE((SELECT version FROM booking_drafts WHERE id=? AND actor=?),0)=?
-      AND NOT EXISTS(SELECT 1 FROM booking_drafts WHERE id=? AND actor<>?))`, id, number, brand, branch, booking, submitted?'submitted':'draft', JSON.stringify(state), dueAt, user.id, at, at,
-      data.requestId,user.id,data.draftVersion??0,data.requestId,user.id),
+      AND NOT EXISTS(SELECT 1 FROM booking_drafts WHERE id=? AND actor<>?) AND NOT EXISTS(SELECT 1 FROM retired_booking_requests WHERE id=?) AND NOT EXISTS(SELECT 1 FROM removal_log WHERE kind='draft' AND record_id=?))`, id, number, brand, branch, booking, submitted?'submitted':'draft', JSON.stringify(state), dueAt, user.id, at, at,
+      data.requestId,user.id,data.draftVersion??0,data.requestId,user.id,data.requestId,data.requestId),
     audit(db, data.requestId, id, user, 'create', 1, duplicate ? 'Order booked after confirming duplicate warning for ' + duplicate.number + '.' : 'Order booked.', at)
   ];
   if(submitted) {
@@ -355,7 +356,8 @@ function eventNotices(order,action,recipient){
     add('production','revision','Order revised · check the new due time and instructions.');
     if(order.state.acceptedBy) add('packing','revision','Order revised · review the booking before dispatch.');
   }
-  if(action==='cancel_booking' && order.status==='submitted') add('production','cancelled','Order cancelled · stop work on this booking.');
+  if(action==='cancel_booking' && order.status!=='draft') add('production','cancelled','Order cancelled · stop work on this booking.');
+  if(action==='cancel_booking' && order.status!=='draft') add('packing','cancelled','Order cancelled · stop fulfilment.');
   if(action==='cancel_booking') add('admin','cancelled','Order cancelled · review the reason in the timeline.');
   if(action==='assign_maker') add('production','maker','Assigned cake · review your preparation work.',recipient);
   if(action==='revise') add('production','revision','Specifications changed · review the revision.');
@@ -404,7 +406,7 @@ export async function changeOrder(db, user, id, data) {
     ensure(previous.actor_id === user.id && previous.order_id === id && previous.action === data.action, 'This request ID was already used.', 409);
     return detail(db, user, id);
   }
-  ensure(order.status !== 'cancelled', 'This order was cancelled.', 409);
+  ensure(order.status !== 'cancelled' || data.action==='archive_order', 'This order was cancelled.', 409);
   ensure(data.version === order.version, 'Someone updated this order. Reopen it before continuing.', 409);
   const at = new Date().toISOString();
   const { state } = order;
@@ -442,8 +444,16 @@ export async function changeOrder(db, user, id, data) {
       }
       break;
     }
+    case 'archive_order': {
+      assertAction(rolesIn('admin'),['completed','returned','cancelled','delivered'],user,order);
+      ensure(!state.archive && data.orderNumber===order.number,'Confirm the order number and check it is still active.');
+      note='Archived from the default order list. '+textField(data.reason,250,true);
+      state.archive={at,by:user.id};
+      if(state.cancellation)order.status=state.cancellation.from;
+      break;
+    }
     case 'cancel_booking': {
-      assertAction(rolesIn('admin'), ['draft','submitted'], user, order);
+      assertAction(rolesIn('admin'), ['draft','submitted','preparing','hold','ready'], user, order);
       ensure(data.orderNumber === order.number, 'Enter the order number to confirm cancellation.');
       const reason = textField(data.reason, 250, true);
       const payment = await query(db,'SELECT 1 FROM customer_ledger WHERE order_id=? LIMIT 1',id).first();

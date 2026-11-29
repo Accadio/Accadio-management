@@ -278,6 +278,7 @@ function render({ preserve = false, slide = false } = {}) {
           <select id="branch-filter" aria-label="Filter by fulfilment branch"><option value="">All branches</option>${branches.map(item => `<option value="${esc(item.branch_id)}"${selectedBranch === item.branch_id ? ' selected' : ''}>${esc(item.branch)}</option>`).join('')}</select>
         </div>` : ''}
       </div>${view()}
+      ${current==='orders' && user.role==='admin' && context.manageableDrafts?.length ? '<section class="panel panel-body"><h2>Manage unfinished drafts</h2>'+context.manageableDrafts.map(d=>'<div>'+esc(d.customer||'Untitled booking')+'<details><summary>More</summary>'+button('Delete draft','remove-draft:'+esc(d.id),'danger')+'</details></div>').join('')+'</section>':''}
       ${canPack() && ['home','orders'].includes(current) && context.drafts?.length ? '<section class="panel"><div class="panel-head"><h2>My unfinished bookings</h2></div><div class="panel-body line-actions">'+context.drafts.map(d=>button(esc(d.customer||'Untitled booking'),'resume-booking:'+esc(d.id))).join('')+'</div></section>':''}
     </main></div></div>`;
   if (saved) restoreView(saved);
@@ -461,6 +462,7 @@ function tableFilters(production, report = false) {
     ${select('Status','state',[['','Any status'], ...Object.entries(statusNames)],filters.state)}
     ${report ? select('Booking counter','counter',[['','All booking locations'],...uniqueBy(context.scopes,'branch_id').map(s=>[s.branch_id,s.branch])],filters.counter):''}
     ${production ? text('Weight','weight','placeholder="e.g. 1 kg" value="' + esc(filters.weight) + '"') + text('Due by','time','type="time" value="' + esc(filters.time) + '"') : ''}
+    ${!report && user.role==='admin'?check('Include archived orders','includeArchive',filters.includeArchive?'checked':''):''}
     <button class="btn primary" type="submit">Apply</button>${button('Clear', 'clear-filters', 'ghost')}
   </form>`;
 }
@@ -505,7 +507,7 @@ function analytics() {
   const groups=Object.groupBy(rows,o=>o.due_at.slice(0,10));
   const values=(days,measure)=>days.map(d=>(groups[d]||[]).reduce((n,o)=>n+Number(measure(o)),0));
   const points=(v,max)=> (v.length===1?[v[0],v[0]]:v).map((n,i,a)=> (3+294*i/(a.length-1))+','+(54-48*n/max)).join(' ');
-  const title=headings('Reports & Analytics','Current totals grouped by order due date · '+dates[0]+' to '+dates.at(-1))+exports;
+  const title=headings('Reports & Analytics','Current totals grouped by order due date · '+dates[0]+' to '+dates.at(-1))+exports+(user.role==='admin'?button('Save report file','save-report'):'');
   if(![...dates,...prior].some(d=>groups[d]))return title+controls+empty('No matching orders in either period.');
   const cards=metrics.map(([name,measure,currency])=>{
     const v=values(dates,measure),total=v.reduce((a,b)=>a+b,0);
@@ -564,7 +566,7 @@ function view() {
       current === 'dispatch' ? orders.filter(order => order.state.type === 'delivery' && ['verified','assigned','picked_up','out','arrived','delivered','completed','failed','return_pending','returned'].includes(order.status)) : orders;
     const title = current === 'branch' ? 'Branch Orders' : current === 'dispatch' ? 'Dispatch' : menu[user.role][1][2];
     return headings(title, prod ? 'Review cake lines, batches and maker assignments.' : 'Find orders by date, status or booking details.') +
-      (current==='branch'&&canPack()?button('+ New Branch Order','new-branch','primary'):'')+listPart('Order records', applyFilters(rows), { production: prod, filters: tableFilters(prod) });
+      (current==='branch'&&canPack()?button('+ New Branch Order','new-branch','primary'):'')+listPart('Order records', applyFilters(rows.filter(o=>!o.state.archive || filters.includeArchive || filters.q)), { production: prod, filters: tableFilters(prod) });
   }
   if (current === 'delivery') {
     if (user.role === 'rider') return headings('My Deliveries', 'Only your assigned deliveries appear here.') + riderCards(orders);
@@ -582,7 +584,7 @@ function view() {
       ${metric('board','Pending receipts',money(cashOrders.reduce((sum,order) => sum + order.money.pending,0)),'Customer payments reported')}</div>` +
       (mine ? riderCards(cashOrders) : listPart('Orders with balances or settlement activity', cashOrders));
   }
-  if (current === 'reports') return analytics(orders);
+  if (current === 'reports') return analytics(orders)+(user.role==='admin'?button('Saved reports','saved-reports'):'');
   if (current === 'alerts') return headings('Alerts','Open reminders and production handovers in this workspace.') +
     `<section class="panel"><div class="panel-head"><h2>Open alerts</h2>${canPack() ? button(sound ? 'Ready sound enabled' : 'Enable ready sound','sound','secondary','bell') : ''}</div><div class="panel-body">${alertsList(visibleAlerts(),true)}</div></section>`;
   if (current === 'tv' && user.role === 'admin') return tvSettings();
@@ -590,9 +592,19 @@ function view() {
   if(current==='invoices')return invoiceView();
   return businessSettings();
 }
+async function openReports(){
+  const rows=await api('/api/saved-reports');
+  openDialog('Saved reports',rows.length?rows.map(r=>'<section class="panel panel-body"><h3>'+esc(r.label)+'</h3><a class="btn secondary" href="/api/saved-reports/'+esc(r.id)+'">Download '+esc(r.format.toUpperCase())+'</a><details><summary>More</summary>'+button('Delete report file','remove-report:'+esc(r.id),'danger')+'</details></section>').join(''):empty('No saved report files.'));
+}
+function removalForm(kind,id,label,version=0){
+  const title=kind==='report'?'Delete report file':'Delete draft';
+  openDialog(title,'<form class="form" id="record-removal" data-request="'+crypto.randomUUID()+'" data-kind="'+kind+'" data-version="'+version+'" data-id="'+esc(id)+'"><strong>'+esc(label)+'</strong><p>'+
+    (kind==='report'?'Deletes this saved copy. Source orders and payments stay available.':'Permanently removes this unprocessed draft and logs the deletion.')+'</p>'+
+    text('Type the record name to confirm','confirm','required autocomplete="off"')+area('Reason','reason','required maxlength="250"')+settingsFeedback+'<button class="btn danger">'+title+'</button></form>');
+}
 function directoryForm(kind,scope) {
   return '<form class="directory-form filters" data-kind="'+kind+'" data-id="'+esc(scope[kind+'_id'])+'">'+
-    text(kind==='brand'?'Brand':'Branch','name','required maxlength="100" value="'+esc(scope[kind])+'"')+
+    text(kind==='brand'?'Brand':scope.location_kind==='counter'?'Booking counter':'Branch','name','required maxlength="100" value="'+esc(scope[kind])+'"')+
     (kind==='branch'?text('Branch address','address','maxlength="220" value="'+esc(scope.branch_address)+'"')+
       text('Branch contact','contact','maxlength="100" value="'+esc(scope.branch_contact)+'"')+
       text('Branch opening hours','openingHours','maxlength="160" value="'+esc(scope.branch_hours)+'"'):'')+
@@ -600,11 +612,13 @@ function directoryForm(kind,scope) {
 }
 function businessSettings(){
   const saved=context.settings;
+  const scopeOptions=context.scopes.map(s=>[JSON.stringify([s.brand_id,s.branch_id]),s.brand+' · '+s.branch]);
+  const missing=[!saved?.business_name && 'business name',!saved?.contact && 'contact details',!saved?.opening_hours && 'opening hours',!context.scopes.length && 'authorised location'].filter(Boolean);
   const suffix=saved?.printer_width==='76mm'?'?format=thermal':'';
-  return headings('Business Settings','')+
-    '<section class="panel panel-body"><h2>Accounts and access</h2><div class="line-actions">'+
+  return headings('Business Settings','')+(missing.length?'<p>Setup remaining · '+missing.join(', ')+'</p>':'')+
+    '<section class="panel panel-body"><h2>Users &amp; Roles</h2><div class="line-actions">'+
     button('Admin Account','owner-account')+button('Staff &amp; Access','staff-access')+'</div></section>'+
-    '<form id="business-settings" class="panel form panel-body"><h2>Business Profile &amp; Branches</h2>'+
+    '<form id="business-settings" class="panel form panel-body"><h2>Business Profile</h2>'+
     text('Business name','name','required maxlength="100" value="'+esc(saved?.business_name||'')+'"')+
     text('Business address','address','maxlength="220" value="'+esc(saved?.address)+'"')+
     text('Business contact','contact','maxlength="100" value="'+esc(saved?.contact)+'"')+
@@ -622,7 +636,14 @@ function businessSettings(){
     brand()+text('PNG logo up to 256 KB','logo','type="file" accept="image/png" required')+
     '<p class="feedback" hidden></p><button class="btn primary">Save logo</button></form>'+
     ('<div class="line-actions">'+['invoice','packing'].map((type,i)=>'<a class="btn secondary" target="_blank" rel="noopener" href="/print/test-page/'+type+suffix+'">'+(i?'Packing slip':'Invoice')+' preview / test print</a>').join('')+'</div>')+
-    '<details class="panel panel-body"><summary>Existing brands and branches</summary>'+['brand','branch'].map(k=>uniqueBy(context.scopes,k+'_id').map(v=>directoryForm(k,v)).join('')).join('')+'</details>'+
+    '<section class="panel panel-body"><h2>Brands, Branches &amp; Counters</h2><form class="form" id="create-location" data-request="'+crypto.randomUUID()+'">'+
+    select('Add','kind',[['brand','Brand'],['branch','Branch'],['counter','Booking counter']])+select('Existing brand and location','anchor',scopeOptions,'',true)+
+    text('Name','name','required maxlength="100"')+settingsFeedback+'<button class="btn primary">Add to directory</button></form></section>'+
+    '<form class="panel form panel-body" id="location-defaults"><h2>Booking &amp; alert defaults</h2>'+
+    select('Default booking location','scope',[['','First authorised location'],...scopeOptions],JSON.stringify([saved?.default_brand,saved?.default_location]))+
+    select('Alert Production before an order is due','deadline',[15,30,60,120].map(n=>[String(n),n+' minutes']),String(saved?.deadline_minutes??60))+
+    settingsFeedback+'<button class="btn primary">Save defaults</button></form>'+
+    '<details class="panel panel-body"><summary>Edit brands, branches and counters</summary>'+['brand','branch'].map(k=>uniqueBy(context.scopes,k+'_id').map(v=>directoryForm(k,v)).join('')).join('')+'</details>'+
     '<section class="panel panel-body"><h2>Delivery</h2>'+button('Rider Phones &amp; Vehicles','nav:shift')+'</section>'+
     '<form id="assistant-settings" class="panel form panel-body"><h2>AI Assistant</h2>'+
     text('Display Name','displayName','required maxlength="40" value="'+esc(context.assistantName||'Ezzu AI')+'"')+
@@ -910,11 +931,19 @@ function orderActions(order) {
   }
   if (canPack() && ['draft','submitted'].includes(status)) {
     occasional.push(button('Attach design photo','upload-design','secondary'));
-    if (user.role==='admin' && !order.invoice_number && !order.payments.length) occasional.push(actionButton('Cancel booking','cancel_booking','','danger'));
+
   }
   if (canPack() && (['draft','submitted'].includes(status) ||
       (user.role==='admin' && ['preparing','ready','hold','verified'].includes(status) && !state.lines.some(line=>line.transfer?.sent))))
     actions.push(actionButton('Edit Order','edit_booking'));
+  if(user.role==='admin'){
+    if(status==='draft' && !order.payments.length && !order.evidence.length && order.events.every(e=>e.action==='create'))
+      occasional.push(button('Delete draft','remove-order','danger'));
+    if(['draft','submitted','preparing','hold','ready'].includes(status) && !order.invoice_number && !order.payments.length)
+      occasional.push(actionButton('Cancel booking','cancel_booking','','danger'));
+    if(!state.archive && ['completed','delivered','returned','cancelled'].includes(status))
+      occasional.push(actionButton('Archive order','archive_order','','danger'));
+  }
   if(occasional.length) actions.push('<details><summary>More</summary><div class="line-actions">'+occasional.join('')+'</div></details>');
   return actions.join('');
 }
@@ -1011,7 +1040,8 @@ function newLine(index) {
     ${index>1?button('Remove cake','remove-line','ghost'):''}</fieldset>`;
 }
 function newForm() {
-  const scope=context.scopes.find(s=>(!selectedBrand||s.brand_id===selectedBrand)&&(!selectedBranch||s.branch_id===selectedBranch)) || context.scopes[0];
+  const candidates=context.scopes.filter(s=>(!selectedBrand||s.brand_id===selectedBrand)&&(!selectedBranch||s.branch_id===selectedBranch));
+  const scope=candidates.find(s=>s.brand_id===context.defaults?.brand && s.branch_id===context.defaults?.branch)||candidates[0]||context.scopes[0];
   if (!scope) return toast('Ask Admin to assign a brand and branch before booking.');
   const lead=context.defaults?.leadMinutes;
   const due=lead ? new Date(Date.now()+lead*60000) : null;
@@ -1026,7 +1056,7 @@ function newForm() {
     ${text('Landmark','landmark','maxlength="250"')}${text('Delivery charge (₹)','deliveryCharge','type="number" min="0" step=".01"')}</div>
     <div id="cake-lines" class="form">${newLine(1)}</div>
     <details id="booking-details"><summary>Add details</summary><div class="field-grid">
-    ${select('Brand','brand',brands,scope.brand_id)}${select('Booking branch','bookingBranch',branches,scope.branch_id)}
+    ${select('Brand','brand',brands,scope.brand_id)}${select('Booking branch / counter','bookingBranch',branches,scope.branch_id)}
     ${select('Fulfilment branch','branch',branches,scope.branch_id)}${text('Discount (₹)','discount','type="number" min="0" step=".01"')}
     ${area('Order instructions','instructions','maxlength="350"')}${text('Design photo','photo','type="file" accept="image/png,image/jpeg,image/webp"')}
     ${check('Design order · Two-day reminder','designOrder')}${check('Bulk order · Two-day reminder','bulkOrder')}</div>
@@ -1082,6 +1112,7 @@ const actions = {
   reset_packing: ['Reset packing checks','Packing must record fresh checks before independent verification.'],
   edit_booking: ['Edit Order','Update the due time, contact details or instructions.'],
   edit_payment: ['Edit payment','Admin will verify the corrected submission.'],
+  archive_order: ['Archive order','Hides this order from the default orders list. Invoices, balances, reports and order history remain available.'],
   cancel_booking: ['Cancel booking','The order and reason will remain in order history. Any unused stock reservations will be released.'],
   branch_send:['Dispatch cakes','Record the actual quantity leaving the fulfilment branch.'],
   branch_receive:['Receive cakes','Confirm actual quantities at the booking branch.'],
@@ -1110,7 +1141,7 @@ const actions = {
   return_pending: ['Request return','Record why the goods are being handed back to Packing.'],
   return: ['Receive and inspect return','Record the inspection before the returned goods are accepted.'],
   receipt: ['Record Payment','This entry stays pending until verification.'],
-  handover: ['Report cash handover','Record the actual amount handed over for independent verification.'],
+  handover: ['Report cash handover','Record the actual amount handed over for verification.'],
   verify_payment: ['Verify payment entry','Confirm you checked the receipt or cash handover evidence.']
 };
 function actionForm(action, itemId) {
@@ -1143,10 +1174,10 @@ function actionForm(action, itemId) {
       text('Delivery address','address','required maxlength="350" value="'+esc(state.address)+'"') +
       text('Landmark','landmark','maxlength="250" value="'+esc(state.landmark)+'"');
   }
-  if (action === 'cancel_booking') fields += text('Type '+esc(order.number)+' to confirm','orderNumber','required maxlength="30" autocomplete="off"');
+  if (['cancel_booking','archive_order'].includes(action)) fields += text('Type '+esc(order.number)+' to confirm','orderNumber','required maxlength="30" autocomplete="off"');
   if ((action === 'assign_maker' && line?.assigneeId) ||
     (action==='edit_booking' && order.status!=='draft') ||
-    ['edit_payment','cancel_booking','correct_preparation','reset_packing','hold','revise','reassign','fail','return_pending','return','release_hold'].includes(action))
+    ['edit_payment','archive_order','cancel_booking','correct_preparation','reset_packing','hold','revise','reassign','fail','return_pending','return','release_hold'].includes(action))
     fields += area('Reason','reason','required maxlength="200"');
   if(action==='wastage') fields+=text('Quantity','quantity','type="number" min="1" max="500" required')+area('Reason','reason','required maxlength="200"');
   if (action === 'revise') fields += text('Cake message','inscription','maxlength="250" value="' + esc(line.inscription) + '"') +
@@ -1458,6 +1489,19 @@ document.addEventListener('click', async event => {
       }
       case 'order': await openOrder(params[0]); break;
       case 'save-draft': await saveBookingDraft(); break;
+      case 'saved-reports': await openReports();break;
+      case 'save-report': {
+        const url=new URL(app.querySelector('a[href^="/api/analytics-export"]').href);
+        openDialog('Save report file','<form class="form" id="save-report" data-request="'+crypto.randomUUID()+'" data-query="'+esc(url.searchParams.toString())+'">'+text('Report name','label','required maxlength="100"')+select('File format','format',[['pdf','PDF'],['xlsx','Excel (.xlsx)']])+settingsFeedback+'<button class="btn primary">Save file</button></form>');break;
+      }
+      case 'remove-report': {
+        const item=(await api('/api/saved-reports')).find(r=>r.id===params[0]);
+        if(item)removalForm('report',item.id,item.label);break;
+      }
+      case 'remove-order': removalForm('order',detailOrder.id,detailOrder.number,detailOrder.version);break;
+      case 'remove-draft': {
+        const d=context.manageableDrafts.find(d=>d.id===params[0]);if(d)removalForm('draft',d.id,d.customer||'Untitled booking',d.version);break;
+      }
       case 'resume-booking': await resumeBooking(params[0]);break;
       case 'fund-new': newFund();break;
       case 'fund-verify': await api('/api/customer-funds',{data:{action:'verify',id:params[0]}});await refresh();break;
@@ -1536,7 +1580,7 @@ document.addEventListener('change', event => {
   if(field.form?.id==='new-form') updateBooking(field.form);
   if (field.form?.id === 'action-form' && field.name === 'photo') delete field.form.dataset.uploaded;
 });
-document.addEventListener('input',event=>{if(event.target.form?.matches('#business-settings,.directory-form'))event.target.form.dataset.editing='true';if(event.target.form?.id==='new-form')updateBooking(event.target.form);});
+document.addEventListener('input',event=>{if(event.target.form?.matches('#business-settings,#assistant-settings,#location-defaults,#create-location,.directory-form'))event.target.form.dataset.editing='true';if(event.target.form?.id==='new-form')updateBooking(event.target.form);});
 document.addEventListener('submit', event => {
   const form = event.target;
   if(form.id==='fund-form'){event.preventDefault();return runForm(form,async()=>{
@@ -1585,9 +1629,29 @@ document.addEventListener('submit', event => {
   if(form.id==='home-search'){
     const q=form.querySelector('input').value.trim();nav('orders');filters={q};render();return;
   }
+  if(form.id==='create-location')return runForm(form,async()=>{
+    const f=Object.fromEntries(new FormData(form)),[anchorBrand,anchorBranch]=JSON.parse(f.anchor);
+    await api('/api/locations',{data:{...f,anchorBrand,anchorBranch,requestId:form.dataset.request}});
+    delete form.dataset.editing;await refresh();toast('Directory updated. Assign staff under Users & Roles.');
+  });
+  if(form.id==='location-defaults')return runForm(form,async()=>{
+    const [brand,branch]=JSON.parse(form.elements.scope.value||'["",""]');
+    await api('/api/location-defaults',{data:{brand,branch,deadline:form.elements.deadline.value}});
+    delete form.dataset.editing;await refresh();toast('Defaults saved.');
+  });
+  if(form.id==='save-report') return runForm(form,async()=>{
+    await api('/api/saved-reports',{data:{requestId:form.dataset.request,filters:Object.fromEntries(new URLSearchParams(form.dataset.query)),...Object.fromEntries(new FormData(form))}});
+    await openReports();toast('Report file saved.');
+  });
+  if(form.id==='record-removal')return runForm(form,async()=>{
+    const {id,request,kind,version}=form.dataset;
+    await api('/api/record-removal',{data:{kind,id,version:Number(version),requestId:request,...Object.fromEntries(new FormData(form))}});
+    if(kind==='report')await openReports();else {dialog.close();await refresh();}
+    toast('Record deleted.');
+  });
   if(form.id==='assistant-settings') return runForm(form,async()=>{
     const displayName=event.submitter?.name==='restore'?'Ezzu AI':form.elements.displayName.value;
-    await api('/api/assistant-name',{data:{displayName}});await refresh();toast('Display name saved.');
+    await api('/api/assistant-name',{data:{displayName}});delete form.dataset.editing;await refresh();toast('Display name saved.');
   });
   if(form.id==='business-settings') return runForm(form,async()=>{
     await api('/api/business-settings',{data:Object.fromEntries(new FormData(form))}); delete form.dataset.editing;await refresh();toast('Settings saved.');
@@ -1763,11 +1827,12 @@ function invoiceView() {
   const fields=`<form id="filter-form" class="filters">${text('From','from','type="date" value="'+esc(filters.from)+'"')}${text('Until','until','type="date" value="'+esc(filters.until)+'"')}
     ${select('Payment status','status',[['','All'],['due','Due'],['paid','Paid'],['pending','Pending verification']],filters.status)}
     ${select('Receipt method','method',[['','All methods'],...paymentOptions],filters.method)}${text('Invoice / reference','ref','value="'+esc(filters.ref)+'"')}
+    ${select('Booking counter','counter',[['','All booking locations'],...uniqueBy(context.scopes,'branch_id').map(s=>[s.branch_id,s.branch])],filters.counter)}
     <button class="btn primary" type="submit">Apply</button>${button('Clear','clear-filters','ghost')}</form>`;
   const r=reportKey===reportQuery()?reportData:null;
   return headings('Invoice report','Issued documents and current verified balances.')+fields+(r?
     `<div class="metrics">${Object.entries({total:'Billed',paid:'Verified paid',pending:'Pending verification',due:'Due'}).map(([k,label])=>metric('money',label,money(r.totals[k]),'')).join('')}</div>
-    <section class="panel"><div class="panel-head"><h2>${r.rows.length} invoice${r.rows.length===1?'':'s'}</h2><div class="line-actions">${['pdf','xlsx'].map(f=>'<a class="btn secondary" href="/api/invoice-report?'+esc(reportQuery())+'&amp;format='+f+'">'+f.toUpperCase()+'</a>').join('')}</div></div>
+    <section class="panel"><div class="panel-head"><h2>${r.rows.length} invoice${r.rows.length===1?'':'s'}</h2><div class="line-actions">${['pdf','xlsx'].map(f=>'<a class="btn secondary" href="/api/invoice-report?'+esc(reportQuery())+'&amp;format='+f+'">'+(f==='pdf'?'Export PDF':'Export Excel (.xlsx)')+'</a>').join('')}</div></div>
     ${r.rows.length?'<div class="table-scroll"><table><thead><tr><th>Invoice</th><th>Order</th><th>Issued</th><th>Paid</th><th>Due</th></tr></thead><tbody>'+r.rows.map(o=>'<tr><td>'+invoiceLink({id:o.order_id,invoice_number:o.number})+'</td><td>'+esc(o.reference)+'</td><td>'+fmtStamp(o.issued_at)+'</td><td>'+money(o.paid)+'</td><td>'+money(o.due)+'</td></tr>').join('')+'</tbody></table></div>':empty('No matching invoices.')}</section>`:empty('Loading invoices…'));
 }
 

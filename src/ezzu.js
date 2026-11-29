@@ -223,7 +223,7 @@ async function readEzzuInput(request,env,validImage) {
 
 export async function askEzzu(request,env,user,validImage) {
   const input=await readEzzuInput(request,env,validImage);
-  ensure(!input.data.accountId || input.data.accountId===user.id,'The signed-in account changed. Reopen Ask Ezzu.',409);
+  ensure(!input.data.accountId || input.data.accountId===user.id,'The signed-in account changed. Reopen the assistant.',409);
   const finish=async runtime=>{
     const answer=await (await buildAnswer(input,env,user,runtime)).json();
     const topic=answer.topic || (answer.orderId?'orderStatus':answer.settings?'hours':answer.mode==='grounded'?'grounded':
@@ -241,7 +241,7 @@ export async function askEzzu(request,env,user,validImage) {
         const result=await finish({clientSignal,onText:delta=>send({delta})});
         send({result});
       } catch(error) {
-        send({error:error.status && error.status<500?error.message:'Ezzu couldn’t finish the reply.',status:error.status||500});
+        send({error:error.status && error.status<500?error.message:'The assistant couldn’t finish the reply.',status:error.status||500});
       } finally {
         if(!clientSignal.aborted) controller.close();
       }
@@ -505,7 +505,7 @@ async function buildAnswer({data,image},env,user,runtime) {
     const answer=await askGemini(env,user,{question,history:data.history,search,lang,...runtime});
     if(answer.state==='connected') return output({text:answer.text,sources:answer.sources,links:[],
       mode:search?'grounded':'gemini',remember:!search});
-    const unavailable=answer.state==='busy'?'Ezzu is busy. Try again in a minute.':search?'I couldn’t verify this with Google Search.':'Gemini is unavailable right now. Built-in ACCADIO help still works.';
+    const unavailable=answer.state==='busy'?'The assistant is busy. Try again in a minute.':search?'I couldn’t verify this with Google Search.':'Gemini is unavailable right now. Built-in ACCADIO help still works.';
     return output({text:l(lang,[unavailable,'Gemini allenkil Google Search ippo available alla. ACCADIO help use cheyyam.',
       'Gemini അല്ലെങ്കിൽ Google Search ഇപ്പോൾ ലഭ്യമല്ല. ACCADIO സഹായം ഇപ്പോഴും ലഭ്യമാണ്.']),
       links:[link('How do I use this page?','ask-page')],mode:'unavailable',providerStatus:answer.state,providerDiagnostic:answer.diagnostic});

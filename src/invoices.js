@@ -1,6 +1,6 @@
 import { ensure, orderTotal, query } from './shared.js';
 import { findOrder } from './orders.js';
-import { pdfRegister, workbook } from './exports.js';
+import { pdfTable, workbook } from './exports.js';
 
 export async function invoice(db,user,id) {
   ensure(['packing','admin','rider'].includes(user.role),'Invoice access is required.',403);
@@ -26,7 +26,7 @@ export async function invoiceReport(db,user,params) {
   ensure(['packing','admin'].includes(user.role),'Invoice report access is required.',403);
   const arg=k=>params.get(k)||'';
   const filter=[],args=[user.id,user.id];
-  for(const [k,column,op] of [['branch','o.branch_id','='],['brand','o.brand_id','='],['from',"date(i.issued_at,'+330 minutes')",'>='],['until',"date(i.issued_at,'+330 minutes')",'<=']]) {
+  for(const [k,column,op] of [['counter','o.booking_branch','='],['branch','o.branch_id','='],['brand','o.brand_id','='],['from',"date(i.issued_at,'+330 minutes')",'>='],['until',"date(i.issued_at,'+330 minutes')",'<=']]) {
     if(arg(k)){filter.push(column+op+'?');args.push(arg(k));}
   }
   if(arg('ref')) {
@@ -48,14 +48,14 @@ export async function invoiceReport(db,user,params) {
     return {...row,total,due:total-row.paid};
   }).filter(row=>!arg('status') || (arg('status')==='paid'?row.due===0:arg('status')==='pending'?row.pending>0:row.due>0));
   const totals=Object.fromEntries(['total','paid','pending','due'].map(k=>[k,rows.reduce((n,r)=>n+r[k],0)]));
-  return {rows,totals,generatedAt:new Date().toISOString()};
+  return {rows,totals,criteria:Object.fromEntries(['from','until','brand','branch','counter','status','method','ref'].map(k=>[k,arg(k)||'All'])),generatedAt:new Date().toISOString()};
 }
 export async function reportBytes(report,format) {
   const columns=['Billed INR','Verified INR','Pending INR','Due INR'];
   const amounts=r=>[r.total,r.paid,r.pending,r.due].map(n=>n/100);
-  const rows=[['Invoice report',report.generatedAt],['Invoice','Order','Issued (UTC)',...columns],
-    ...report.rows.map(r=>[r.number,r.reference,r.issued_at,...amounts(r)]),['Total','','',...amounts(report.totals)]];
-  return format==='xlsx'?workbook(rows):pdfRegister('Invoice report',[report.generatedAt,
-    ...report.rows.flatMap(r=>[r.number+' · '+r.reference+' · '+r.issued_at.slice(0,10),columns.map((c,i)=>c+' '+amounts(r)[i].toFixed(2)).join('     ')]),
-    'Totals',columns.map((c,i)=>c+' '+amounts(report.totals)[i].toFixed(2)).join('     ')]);
+  const filters=Object.entries(report.criteria).map(([k,v])=>k+' = '+v).join('   ');
+  const header=['Invoice','Order','Issued (UTC)',...columns];
+  const rows=[...report.rows.map(r=>[r.number,r.reference,new Date(r.issued_at),...amounts(r)]),['Total','','',...amounts(report.totals)]];
+  return format==='xlsx'?workbook([['Invoice report',new Date(report.generatedAt)],[filters],header,...rows]):
+    pdfTable('ACCADIO · Invoice report',['Generated '+report.generatedAt,filters],header,rows);
 }

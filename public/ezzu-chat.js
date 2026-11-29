@@ -24,7 +24,7 @@ const providerDiagnostics = {
   network:'The ACCADIO server could not reach Gemini',
   'search-disabled':'Google Search is disabled',
   unverified:'Google Search returned no verifiable sources',
-  busy:'Ezzu is busy. Try again in a minute.'
+  busy:'Assistant is busy. Try again in a minute.'
 };
 export function ezzuReplyStatus(result) {
   if(result.mode!=='unavailable') return replyStatus[result.mode] || 'ACCADIO workspace answer';
@@ -62,6 +62,8 @@ export function createEzzuChat({api, context, act, accountChanged}) {
     welcome.querySelector('.assistant-name').textContent=name;
     launcher.querySelector('span').textContent='Ask '+name;
     launcher.title='Ask '+name;
+    panel.querySelector('[data-ezzu-command=close]').title='Close '+name;
+    expand.title=widget.dataset.expanded==='true'?'Restore narrow view':'Expand '+name;
     launcher.setAttribute('aria-label',launcher.title);
     panel.querySelector('[data-ezzu-command=close]').setAttribute('aria-label','Close '+name);
     expand.setAttribute('aria-label',(widget.dataset.expanded==='true'?'Restore narrow ':'Expand ')+name);
@@ -191,7 +193,7 @@ export function createEzzuChat({api, context, act, accountChanged}) {
     showHistory(false);
     widget.dataset.expanded='false';
     expand.setAttribute('aria-pressed','false');
-    expand.setAttribute('aria-label','Expand Ezzu');
+    expand.setAttribute('aria-label','Expand chat');
     welcome.hidden=false;
     contextKey=null;
     identity=null;

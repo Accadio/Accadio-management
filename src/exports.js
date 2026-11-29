@@ -11,46 +11,21 @@ export function workbook(rows) {
   const rel = 'http://schemas.openxmlformats.org/package/2006/relationships';
   const doc = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
   const files = {
-    '[Content_Types].xml':'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>',
+    '[Content_Types].xml':'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>',
     '_rels/.rels':`<Relationships xmlns="${rel}"><Relationship Id="rId1" Type="${doc}/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
     'xl/workbook.xml':`<workbook xmlns="${main}" xmlns:r="${doc}"><sheets><sheet name="Register" sheetId="1" r:id="rId1"/></sheets></workbook>`,
-    'xl/_rels/workbook.xml.rels':`<Relationships xmlns="${rel}"><Relationship Id="rId1" Type="${doc}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`,
+    'xl/_rels/workbook.xml.rels':`<Relationships xmlns="${rel}"><Relationship Id="rId1" Type="${doc}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${doc}/styles" Target="styles.xml"/></Relationships>`,
+    'xl/styles.xml':`<styleSheet xmlns="${main}"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="3"><xf xfId="0"/><xf xfId="0" numFmtId="14" applyNumberFormat="1"/><xf xfId="0" numFmtId="22" applyNumberFormat="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`,
     'xl/worksheets/sheet1.xml':`<worksheet xmlns="${main}"><sheetData>${rows.map((row,i)=>`<row r="${i+1}">${row.map((value,j)=>{
       const ref=String.fromCharCode(65+j)+(i+1);
-      if(value instanceof Date)return `<c r="${ref}" t="d"><v>${value.toISOString()}</v></c>`;
+      if(value instanceof Date){
+        const serial=value.getTime()/86400000+25569;
+        return `<c r="${ref}" s="${Number.isInteger(serial)?1:2}"><v>${serial}</v></c>`;
+      }
       return typeof value==='number'  ? `<c r="${ref}"><v>${value}</v></c>` : `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${xml(value)}</t></is></c>`;
     }).join('')}</row>`).join('')}</sheetData></worksheet>`
   };
   return zipSync(Object.fromEntries(Object.entries(files).map(([name,data])=>[name,strToU8(data)])));
-}
-
-export async function pdfRegister(title,lines) {
-  const pdf=await PDFDocument.create();
-  pdf.setTitle(title);
-  pdf.registerFontkit(fontkit);
-  const [en,ml]=await Promise.all([pdf.embedFont(latin,{subset:true}),pdf.embedFont(malayalam,{subset:true})]);
-  let page,y;
-  function newPage() { page=pdf.addPage([595,842]);y=793; }
-  newPage();
-  for (const [i,line] of [title,...lines].entries()) {
-    const size=i===0?19:10;
-    let x=40;
-    for (const token of String(line).split(/(\s+)/)) {
-      const runs=token.match(/[\u0d00-\u0d7f\u200c\u200d]+|[^\u0d00-\u0d7f\u200c\u200d]+/gu)??[];
-      for (const run of runs) {
-        const font=/[\u0d00-\u0d7f]/u.test(run)?ml:en;
-        for (const piece of run.match(/.{1,54}/gu)??[]) {
-          const width=font.widthOfTextAtSize(piece,size);
-          if (x+width>555) {x=40;y-=18;}
-          if (y<50) newPage();
-          page.drawText(piece,{font,size,x,y});x+=width;
-        }
-      }
-    }
-    y-=i===0?32:20;
-    if(y<50)newPage();
-  }
-  return pdf.save();
 }
 
 export async function customerInvoicePdf(data, image = logo) {
@@ -120,7 +95,7 @@ export async function pdfTable(title,metadata,columns,rows){
   pdf.setTitle(title);
   pdf.registerFontkit(fontkit);
   const [latinFont,malayalamFont]=await Promise.all([pdf.embedFont(latin,{subset:true}),pdf.embedFont(malayalam,{subset:true})]);
-  const widths=[108,88,118,145,146,158];
+  const widths=columns.length===7?[122,118,100,100,100,100,123]:[108,88,118,145,146,158];
   let page,y;
   function cell(text,x,top,width,size){
     let left=x;

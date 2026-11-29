@@ -20,10 +20,10 @@ export async function saveDraft(db,user,data) {
   const result=await query(db,`INSERT INTO booking_drafts(id,actor,body,updated_at)
     SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM staff_scopes WHERE staff_id=? AND brand_id=? AND branch_id=?)
     AND EXISTS(SELECT 1 FROM staff_scopes WHERE staff_id=? AND brand_id=? AND branch_id=?)
-    AND NOT EXISTS(SELECT 1 FROM audit_events WHERE id=?) AND (?=0 OR EXISTS(SELECT 1 FROM booking_drafts WHERE id=? AND actor=? AND version=?))
+    AND NOT EXISTS(SELECT 1 FROM removal_log WHERE kind='draft' AND record_id=?) AND NOT EXISTS(SELECT 1 FROM retired_booking_requests WHERE id=?) AND NOT EXISTS(SELECT 1 FROM audit_events WHERE id=?) AND (?=0 OR EXISTS(SELECT 1 FROM booking_drafts WHERE id=? AND actor=? AND version=?))
     ON CONFLICT(id) DO UPDATE SET body=excluded.body,updated_at=excluded.updated_at,version=version+1
     WHERE actor=excluded.actor AND version=? RETURNING version`,
-  id,user.id,encoded,new Date().toISOString(),user.id,body.brand,body.branch,user.id,body.brand,body.bookingBranch,id,version,id,user.id,version,version).first();
+  id,user.id,encoded,new Date().toISOString(),user.id,body.brand,body.branch,user.id,body.brand,body.bookingBranch,id,id,id,version,id,user.id,version,version).first();
   ensure(result,'Draft changed or is outside your scope. Reopen it before saving.',409);
   return result;
 }
