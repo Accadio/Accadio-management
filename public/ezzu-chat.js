@@ -1,5 +1,5 @@
 const suggestions = {
-  admin: ['Where is order #1042 stuck?', 'Change closing time to 11:30 PM', 'How do I review settlements?'],
+  admin: ['Which completed orders are still waiting for payment verification?', 'Change closing time to 11:30 PM', 'How do I review settlements?'],
   packing: ['Why hasn’t this order reached the rider?', 'How do I reserve Ready Stock?', 'How do I enter a new order?'],
   production: ['Cake message maariyo?', 'How do I record preparation?', 'What should I do next?'],
   rider: ['Ente next delivery ethanu?', 'Cash engane record cheyyum?', 'How do I change my password?']
@@ -46,6 +46,7 @@ export function createEzzuChat({api, context, act, accountChanged}) {
   const welcome=panel.querySelector('.ezzu-welcome');
   const starters=panel.querySelector('.ezzu-starters');
   const status=panel.querySelector('#ezzu-status');
+  const retry=panel.querySelector('.ezzu-retry');
   const send=form.querySelector('[type=submit]');
   const stop=form.querySelector('.ezzu-stop');
   const jump=panel.querySelector('.ezzu-jump');
@@ -81,7 +82,9 @@ export function createEzzuChat({api, context, act, accountChanged}) {
     if(available && !floating()) widget.showPopover?.();
   }
 
-  function setStatus(text='') {
+  function setStatus(text='', retryAction=null) {
+    retry.hidden=!retryAction;
+    retry.onclick=retryAction;
     status.textContent=text;
     status.hidden=!text;
   }
@@ -105,7 +108,7 @@ export function createEzzuChat({api, context, act, accountChanged}) {
       updateContext();
       scroll.scrollTop=thread.scrollTop;
       jump.hidden=nearLatest();
-      if(matchMedia('(pointer:coarse)').matches) panel.querySelector('[data-ezzu-command=close]').focus({preventScroll:true});
+      if(matchMedia('(pointer:coarse)').matches) (panel.querySelector('.ezzu-back').getClientRects().length?panel.querySelector('.ezzu-back'):panel.querySelector('[data-ezzu-command=close]')).focus({preventScroll:true});
       else input.focus({preventScroll:true});
     } else if(restoreFocus) launcher.focus({preventScroll:true});
   }
@@ -397,11 +400,11 @@ export function createEzzuChat({api, context, act, accountChanged}) {
     job.controller.abort();
     job.turn?.remove();
     busy(false);
-    if(showNotice) setStatus('Reply stopped.');
+    if(showNotice) setStatus('Reply stopped.',job.retry);
   }
 
   async function ask(raw,options={}) {
-    const image=options.replace || options.keepDraft?null:thread.attachment;
+    const image=options.image || (options.replace || options.keepDraft?null:thread.attachment);
     const question=raw.trim() || (image?'How do I fix what’s shown in this screenshot?':'');
     if(!question || request) return;
     if(/(?:password|api[ _-]?key|reset[ _-]?token|session[ _-]?secret|password[ _-]?hash)\s*(?::|=|\bis\b)\s*\S|\bBearer\s+\S|\bsk-[\w-]{12,}|\bAIza[\w-]{30,}|\beyJ[\w-]{8,}\.[\w-]{8,}|#password=/i.test(question)) {
@@ -411,7 +414,7 @@ export function createEzzuChat({api, context, act, accountChanged}) {
     }
     const page=context();
     const selectedField=scopedField?.screen===page.key && scopedField?.element.isConnected?scopedField.value:null;
-    if(!options.replace) {
+    if(!options.replace && !options.retry) {
       scrollLatest();
       bubble('user',question+(image?'\nScreenshot attached':''));
       if(thread.title==='New chat') thread.title=question.slice(0,60);
@@ -423,12 +426,16 @@ export function createEzzuChat({api, context, act, accountChanged}) {
       }
       renderHistory();
     }
+    const selectedOrder=options.orderId || page.order?.id;
+    const previousOrder=options.followupOrderId ?? thread.orderId ?? '';
+    const history=options.history || thread.history;
+    const retryReply=()=>void ask(question,{...options,orderId:selectedOrder,followupOrderId:previousOrder,history,image,retry:true});
     if(!navigator.onLine) {
-      setStatus('Offline. Reconnect to verify live records.');
+      setStatus('Offline. Reconnect to verify live records.',retryReply);
       return;
     }
-    const job=request={controller:new AbortController(),orderId:options.orderId || page.order?.id || thread.orderId,
-      question,image:Boolean(image),history:options.history || thread.history,helpKey:options.helpKey};
+    const job=request={controller:new AbortController(),orderId:selectedOrder || previousOrder,
+      question,image:Boolean(image),history,helpKey:options.helpKey,retry:retryReply};
     job.timeout=setTimeout(()=>job.controller.abort(),30000);
     setStatus();
     busy(true);
@@ -440,10 +447,23 @@ export function createEzzuChat({api, context, act, accountChanged}) {
     for(let i=0;i<3;i++) dots.append(document.createElement('i'));
     content.append(dots);
     job.turn.classList.add('ezzu-wait');
-    let streamed='';
+    let pending='', visible='', revealTimer;
+    function reveal() {
+      revealTimer=null;
+      if(request!==job || !pending) return;
+      const words=pending.match(/\s*\S+\s*|\s+/gu);
+      const part=words.slice(0,Math.max(1,Math.ceil(words.length/14))).join('');
+      visible+=part;
+      pending=pending.slice(part.length);
+      const atLatest=nearLatest();
+      content.textContent=visible;
+      if(atLatest) scrollLatest();
+      else jump.hidden=false;
+      if(pending) revealTimer=setTimeout(reveal,24);
+    }
     try {
-      const data={question,history:job.history,accountId:page.accountId,screen:page.key,orderId:options.orderId || page.order?.id,
-        followupOrderId:thread.orderId,previousHelp:thread.helpKey,helpKey:options.helpKey,branch:options.branch || page.selectedBranch,recordBranch:page.order?.branch_id,brand:page.selectedBrand,field:selectedField};
+      const data={question,history:job.history,accountId:page.accountId,screen:page.key,orderId:selectedOrder,
+        followupOrderId:previousOrder,previousHelp:thread.helpKey,helpKey:options.helpKey,branch:options.branch || page.selectedBranch,recordBranch:page.order?.branch_id,brand:page.selectedBrand,counter:page.selectedCounter,field:selectedField};
       let payload={data};
       if(image) {
         const multipart=new FormData();
@@ -453,19 +473,17 @@ export function createEzzuChat({api, context, act, accountChanged}) {
       }
       const result=await api('/api/ezzu',{...payload,signal:job.controller.signal,onFrame:frame=>{
         if(request!==job || typeof frame.delta!=='string') return;
-        const stick=nearLatest();
         job.turn.classList.remove('ezzu-wait');
         widget.dataset.state='replying';
-        streamed+=frame.delta;
-        content.textContent=streamed;
-        if(stick) scrollLatest();
-        else jump.hidden=false;
+        pending+=frame.delta;
+        if(reduced.matches){visible+=pending;pending='';const stick=nearLatest();content.textContent=visible;if(stick)scrollLatest();}
+        else if(!revealTimer) reveal();
       }});
       if(request!==job) return;
       job.turn.classList.remove('ezzu-wait');
       if(result.orderId && (!navigator.onLine || connection!=='Live')) {
         job.turn.remove();
-        setStatus('Ask again when the workspace is live to verify the order.');
+        setStatus('Ask again when the workspace is live to verify the order.',retryReply);
         return;
       }
       thread.helpKey=result.helpKey;
@@ -477,14 +495,15 @@ export function createEzzuChat({api, context, act, accountChanged}) {
         thread.orders=thread.orders.filter(item=>item.turn!==options.replace);
       }
       thread.last=job;
-      setStatus(result.mode==='unavailable'?ezzuReplyStatus(result):'');
+      setStatus(result.mode==='unavailable'?ezzuReplyStatus(result):'',result.mode==='unavailable'?()=>void ask(question,{...options,orderId:selectedOrder,followupOrderId:previousOrder,history,image,replace:job.turn}):null);
       resultTurn(result,page,job.turn,job);
     } catch(error) {
       if(request!==job) return;
       job.turn.remove();
       if(error.status===409 || error.status===401) return void accountChanged();
-      setStatus(job.controller.signal.aborted?displayName()+' took too long. Try again.':error.message || displayName()+' couldn’t verify the answer.');
+      setStatus(job.controller.signal.aborted?displayName()+' took too long. Try again.':error.message || displayName()+' couldn’t verify the answer.',retryReply);
     } finally {
+      clearTimeout(revealTimer);
       clearTimeout(job.timeout);
       if(request===job) {
         request=null;
@@ -532,7 +551,7 @@ export function createEzzuChat({api, context, act, accountChanged}) {
       showHistory(open);
       if(open) history.querySelector('button')?.focus({preventScroll:true});
     }
-    if(command==='close') show(false);
+    if(command==='close' || command==='back') show(false);
     if(command==='new') newChat();
   });
   stop.onclick=()=>stopReply();
@@ -602,6 +621,10 @@ export function createEzzuChat({api, context, act, accountChanged}) {
     const viewport=window.visualViewport;
     if(!viewport) return;
     widget.style.setProperty('--ezzu-viewport',viewport.height+'px');
+    document.documentElement.style.setProperty('--app-viewport',viewport.height+'px');
+    const focused=document.activeElement;
+    if(focused?.matches('dialog input, dialog textarea, dialog select') && focused.getBoundingClientRect().bottom>viewport.height+viewport.offsetTop-12)
+      focused.scrollIntoView({block:'nearest'});
     widget.style.setProperty('--ezzu-top',viewport.offsetTop+'px');
   }
   window.visualViewport?.addEventListener('resize',fitViewport);

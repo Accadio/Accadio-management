@@ -1,7 +1,7 @@
 import { appHandbook, fieldGuide, pageGuide, workflowGuide } from './ezzu-help.js';
 import { officialAnswer, publicIntent, trackEzzuReply } from './ezzu-support.js';
 import { containsSecret, geminiAnswer, publicSearch } from './ezzu-gemini.js';
-import { ezzuBranches, ezzuLedgerSummary, ezzuOrder } from './orders.js';
+import { ezzuBranches, ezzuLedgerSummary, ezzuOrder, ezzuPendingVerification } from './orders.js';
 import { body, businessDate, ensure, limitedBytes, output, query, textField } from './shared.js';
 
 // Approved instructions use the app’s actual controls.
@@ -320,13 +320,31 @@ async function buildAnswer({data,image},env,user,runtime) {
     return output(genericAnswer('access',lang));
   const documents=/\b(?:view|open|download|print|show) (?:the |this |my |its )?(?:invoice|pdf)\b|ഇൻവോയ്സ്/.test(q);
   const payment=/balance (?:due|for this order)|(?:payment|customer|order|closing) balance|amount (?:due|to collect)|paid|pending payment|cash (?:held|to hand over)|(?:the|this|its) payment|ബാക്കി|പണം/.test(q);
-  const followup=/why.{0,30}(?:reach|arrived|submitted).{0,20}production|why.{0,38}\brider\b.{0,22}(?:see|receive|find)|\b(?:this|that|same) order\b|(?:where|when|who).{0,35}(?:handling|handles|stuck|order|go next)|(?:reached|reach|gone to) the rider|\b(?:next action|next step|status|acknowledg\w*|revision|dispatch\w*|cake message|maariyo|aaru|ippo)\b|അടുത്ത നടപടി|ആരാണ്|മാറി|സ്ഥിതി|ഈ ഓർഡർ/.test(q) || payment || documents;
+  const followup=/why.{0,30}(?:reach|arrived|submitted).{0,20}production|why.{0,38}\brider\b.{0,22}(?:see|receive|find)|\b(?:this|that|same) order\b|(?:where|when|who).{0,35}(?:handling|handles|stuck|order|go next)|(?:reached|reach|gone to) the rider|\b(?:next action|next step|status|acknowledg\w*|revision|dispatch\w*|eppol|eppo|cake message|maariyo|aaru|ippo)\b|അടുത്ത നടപടി|ആരാണ്|മാറി|സ്ഥിതി|ഈ ഓർഡർ/.test(q) || payment || documents;
   const thread=identifier(data.followupOrderId);
   const page=identifier(data.orderId);
   const id=followup && !/this order|ഈ ഓർഡർ/.test(q) ? thread || page : page || thread;
   const branch=typeof data.branch==='string' && /^[\w-]{1,80}$/.test(data.branch) ? data.branch : '';
   const reference=question.match(/\bAC-[A-Z0-9]{4,16}\b|#\d{4,12}|\border\s+\d{4,12}\b/i)?.[0]?.toUpperCase().replace(/^(#|ORDER\s+)/,'AC-');
   const brand=typeof data.brand==='string' && /^[\w-]{1,80}$/.test(data.brand) ? data.brand : '';
+  if(!reference && /\b(?:orders|deliveries)\b|ഓർഡറു/.test(q) && /deliver(?:ed|y)|complet(?:ed|e)|പൂർത്തി/.test(q) && /payment|പണം/.test(q) && /verif|സ്ഥിരീകര/.test(q)) {
+    if(!admin) return local(['Payment verification for completed orders is an Admin view.',
+      'Completed orders-inde payment verification Admin view aanu.',
+      'പൂർത്തിയായ ഓർഡറുകളുടെ പണമടവ് സ്ഥിരീകരണം Admin കാഴ്ചയിലാണ്.']);
+    const counter=typeof data.counter==='string' && /^[\w-]{1,80}$/.test(data.counter)?data.counter:'';
+    const rows=await ezzuPendingVerification(env.DB,user,{branch,brand,counter});
+    const links=[link('Receivables & Cash','nav:cash'),...rows.map(row=>link(row.number,'order:'+row.id,'Payments & settlement'))];
+    if(!rows.length) return local(['No completed or delivered orders have payments awaiting verification in this view.',
+      'Ee view-il completed allenkil delivered orders-inu verify cheyyenda payments illa.',
+      'ഈ കാഴ്ചയിൽ പൂർത്തിയായതോ ഡെലിവറി ചെയ്തതോ ആയ ഓർഡറുകൾക്ക് സ്ഥിരീകരിക്കാനുള്ള പണമടവുകളില്ല.'],links);
+    const listing=rows.map(row=>row.number+' · '+row.branch_name+' · '+row.pending).join('\n');
+    const count=rows[0].total_orders;
+    return local([
+      count+' completed or delivered orders have payments awaiting verification (order · branch · pending entries).',
+      count+' completed/delivered orders-inu payment verification baaki aanu (order · branch · pending entries).',
+      count+' പൂർത്തിയായതോ ഡെലിവറി ചെയ്തതോ ആയ ഓർഡറുകളിൽ പണമടവ് സ്ഥിരീകരിക്കാനുണ്ട് (ഓർഡർ · ബ്രാഞ്ച് · എൻട്രികൾ).'
+    ].map(message=>message+'\n'+listing),links,{topic:'adminCash'});
+  }
   const lookup=(next=false,money=false,foundId=id)=>ezzuOrder(env.DB,user,{id:reference?'':foundId,number:reference,
     branch:next || reference ? branch : '',brand:next || reference ? brand : '',next,money});
   const orderChoice=matches=>local(['I found more than one order with that number. Which branch’s order do you mean?',
@@ -400,11 +418,25 @@ async function buildAnswer({data,image},env,user,runtime) {
     return local(['Available cakes by branch','Branch-wise available cakes','ബ്രാഞ്ച് അടിസ്ഥാനത്തിൽ ലഭ്യമായ കേക്കുകൾ']
       .map(label=>label+'\n'+results.map(row=>row.branch+' · '+row.quantity).join('\n')),[link('Ready Stock','nav:stock')]);
   }
+  const dispatchTime=/when.{0,20}dispatch|dispatch.{0,15}(?:time|eppol|eppo)|എപ്പോൾ.{0,20}അയ/.test(q);
+  if(dispatchTime && !id && !reference) return local(['Which order? Open it or send its order number.',
+    'Ethu order aanu? Order thurakkuka allenkil number ayakkuka.',
+    'ഏത് ഓർഡർ? അത് തുറക്കുക അല്ലെങ്കിൽ ഓർഡർ നമ്പർ അയയ്ക്കുക.'],
+    user.role==='rider'?[link('My Deliveries','nav:delivery')]:[link(workspaceStart[user.role][0],workspaceStart[user.role][1])]);
   if((id && !howTo && !shiftQuestion && followup && !/daily clos|direct company upi/.test(q)) || reference || myNext) {
     const order=await lookup(myNext,myNext || payment && user.role!=='production');
     if(order?.matches) return orderChoice(order.matches);
     if(!order) return local(myNext ? ['No active delivery is assigned to you.','Ningalkku active delivery assign cheythittilla.','നിങ്ങൾക്ക് സജീവ ഡെലിവറി നിയോഗിച്ചിട്ടില്ല.'] : noRecord,[],{clearOrder:true});
     const answer=describeOrder(order,user,lang,/revision|message|maariyo|മാറി/.test(q));
+    if(dispatchTime && order.state.type==='delivery') {
+      const confirmed=timeIST(order.state.dispatch?.assignedAt);
+      return local((confirmed?[
+        'The current rider dispatch was confirmed at ', 'Ippozhathe rider dispatch confirm cheythathu ', 'നിലവിലെ റൈഡർ ഡിസ്‌പാച്ച് സ്ഥിരീകരിച്ചത് '
+      ]:[
+        'I couldn’t verify a rider dispatch time for ', 'Rider dispatch time verify cheyyan pattiyilla: ', 'റൈഡർ ഡിസ്‌പാച്ച് സമയം സ്ഥിരീകരിക്കാനായില്ല: '
+      ]).map(message=>message+(confirmed?confirmed+' · ':'')+order.number+'.'),answer.links,
+      {orderId:order.id,orderNumber:order.number});
+    }
     if(documents) {
       const allowed=user.role!=='production' && Boolean(order.issued_invoice);
       return local(allowed?['The issued invoice is available.','Issued invoice available aanu.','ഇൻവോയ്സ് ലഭ്യമാണ്.']:

@@ -25,6 +25,7 @@
       </symbol></svg>
     <section id="ezzu-chat" role="region" aria-labelledby="ezzu-title" inert>
       <header class="ezzu-head">
+        <button type="button" class="ezzu-back" data-ezzu-command="back">← Back</button>
         <span class="ezzu-avatar"><svg viewBox="0 0 32 32" aria-hidden="true"><use href="#ezzu-cake"/></svg></span>
         <div class="ezzu-identity"><h2 id="ezzu-title">Ezzu AI</h2><p class="ezzu-context"></p></div>
         <div class="ezzu-tools">
@@ -48,7 +49,7 @@
           </div>
           <button type="button" class="ezzu-jump" hidden>↓ Jump to latest</button>
           <form id="ezzu-form" class="ezzu-form">
-            <p id="ezzu-status" role="status" hidden></p>
+            <div class="ezzu-status-row"><p id="ezzu-status" role="status" hidden></p><button type="button" class="btn secondary ezzu-retry" hidden>Retry</button></div>
             <div class="ezzu-attachment" hidden><img alt="Screenshot preview"><span></span><button type="button" aria-label="Remove screenshot">×</button></div>
             <div class="ezzu-compose">
               <textarea name="question" aria-label="Ask a question" placeholder="Ask anything…" maxlength="600" rows="2"></textarea>

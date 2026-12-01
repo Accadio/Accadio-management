@@ -62,6 +62,19 @@ export async function ezzuOrder(db,user,{id,number,branch='',brand='',next=false
   delete row.payment_values;
   return row;
 }
+export async function ezzuPendingVerification(db,user,{branch,brand,counter}){
+  ensure(user.role==='admin','Admin access is required.',403);
+  const {results}=await query(db,`SELECT o.id,o.number,b.name AS branch_name,COUNT(*) AS pending,
+      COUNT(*) OVER() AS total_orders
+    FROM active_orders o JOIN branches b ON b.id=o.branch_id JOIN customer_ledger p ON p.order_id=o.id
+    WHERE ${scoped} AND o.status IN ('delivered','completed')
+      AND json_extract(o.state,'$.cancellation') IS NULL AND p.kind='receipt' AND p.verified_at IS NULL
+      AND (?='' OR o.branch_id=?) AND (?='' OR o.brand_id=?) AND (?='' OR o.booking_branch=?)
+    GROUP BY o.id ORDER BY o.due_at,o.number LIMIT 8`,
+    user.id,user.role,user.id,branch,branch,brand,brand,counter,counter).all();
+  return results;
+}
+
 export async function ezzuLedgerSummary(db,user,branch,brand) {
   ensure(user.role==='admin','Admin access is required.',403);
   const today=businessDate();

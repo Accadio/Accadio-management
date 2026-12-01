@@ -198,6 +198,12 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     assert.match(handoff.text,/Central Kitchen/);
     const dispatch=verify(await ask('packing','Why can’t the rider see it?',{followupOrderId:'demo-1046'}));
     assert.match(dispatch.text,/Dispatch confirmed/);
+    const when=verify(await ask('packing','When was it dispatched?',{followupOrderId:dispatch.orderId}));
+    assert.equal(when.orderId,dispatch.orderId);
+    assert.match(when.text,/dispatch was confirmed at .+ IST/);
+    const denied=verify(await ask('rider2','When was it dispatched?',{followupOrderId:dispatch.orderId}));
+    assert.equal(denied.orderId,undefined);
+
     const streamed=await runtime.dispatchFetch('http://localhost/api/ezzu',{
       method:'POST',headers:{cookie:cookies.rider1,'content-type':'application/json','accept':'application/x-ndjson'},
       body:JSON.stringify({question:'Who handles it next?',followupOrderId:'demo-1046'})
@@ -532,6 +538,14 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     assert.equal(order.money.cashHeld,0);
     order = await act('rider1',order,'receipt',{method:'cash',amount:40000});
     assert.equal(order.money.pending,100000);
+    const question='Which completed orders are still waiting for payment verification?';
+    const pending=verify(await request('/api/ezzu','admin',{question,branch:order.branch_id,counter:order.booking_branch}));
+    assert.ok(pending.links.some(link=>link.action==='order:'+order.id));
+    const excluded=verify(await request('/api/ezzu','admin',{question,counter:'wrong-counter'}));
+    assert.ok(!excluded.links.some(link=>link.action==='order:'+order.id));
+    const forbidden=verify(await request('/api/ezzu','rider2',{question}));
+    assert.doesNotMatch(forbidden.text,new RegExp(order.number));
+
     for(const account of ['admin','owner']) {
       const alerts=verify(await request('/api/workspace',account)).alerts.filter(a=>a.orderId===order.id);
       assert.ok(alerts.some(a=>a.type==='payment' && a.message.includes('verification')));

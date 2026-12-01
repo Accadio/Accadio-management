@@ -72,7 +72,7 @@ let inspection = null;
 const ezzu = createEzzuChat({api, context:()=>({
   assistantName:context?.assistantName, role:user?.role, accountId:user?.id, test:Boolean(demo?.enabled), key:current, screen:menu[user?.role]?.find(([key])=>key===current)?.[2],
   order:ezzuPageOrder(),
-  scopes:context?.scopes, images:context?.ezzuImages, selectedBranch, selectedBrand
+  scopes:context?.scopes, images:context?.ezzuImages, selectedBranch, selectedBrand, selectedCounter:filters.counter
 }),act:useEzzuAction,accountChanged:reloadWorkspaceAccount});
 function ezzuPageOrder() {
   if (!dialog.open) return null;
@@ -253,9 +253,9 @@ function render({ preserve = false, slide = false } = {}) {
   const brands = uniqueBy(context.scopes, 'brand_id');
   const branches = uniqueBy(context.scopes.filter(item => !selectedBrand || item.brand_id === selectedBrand), 'branch_id');
   app.innerHTML = `<div class="shell ${menuOpen ? 'menu-open' : ''}"><button class="backdrop" type="button" data-click="menu" aria-label="Close menu" ${menuOpen ? '' : 'hidden'}></button>
-    <aside class="sidebar">${brand()}
+    <aside class="sidebar">${brand()}<button class="btn mobile-nav-close" data-click="menu" type="button">Close workspace menu</button>
       <div><span class="sidebar-label">Workspace</span><div class="side-workspace">${icon(roleIcon[user.role])}<div><strong>${names[user.role]}</strong><span>${user.role==='admin' ? 'Admin access' : 'Staff access'}</span></div></div></div>
-      <nav aria-label="Workspace navigation">${items.map(([key, symbol, label]) => `<button type="button" class="nav ${current === key ? 'active' : ''}" ${current === key ? 'aria-current="page"' : ''} data-click="nav:${key}"><span class="nav-indicator" aria-hidden="true"></span>${icon(symbol)}${label}${key === 'alerts' && pending ? '<span class="count">' + pending + '</span>' : ''}</button>`).join('')}</nav>
+      <nav id="workspace-navigation" aria-label="Workspace navigation">${items.map(([key, symbol, label]) => `<button type="button" class="nav ${current === key ? 'active' : ''}" ${current === key ? 'aria-current="page"' : ''} data-click="nav:${key}"><span class="nav-indicator" aria-hidden="true"></span>${icon(symbol)}${label}${key === 'alerts' && pending ? '<span class="count">' + pending + '</span>' : ''}</button>`).join('')}</nav>
       <div class="side-foot"><div class="user-box"><span class="avatar">${esc(initials(user.name))}</span><div><strong>${esc(user.name)}</strong><small>${names[user.role]}</small></div></div>
         ${user.role==='admin'?button('Bug Reports','bug-reports','nav','alert'):''}
         ${button('Report a Problem','report-problem','nav','alert')}
@@ -263,7 +263,7 @@ function render({ preserve = false, slide = false } = {}) {
         ${button('My Account','my-account','nav','user')}
         <button class="nav" type="button" data-click="signout">${icon('exit')} Sign out</button></div>
     </aside>
-    <div><header class="mast"><button type="button" class="icon-btn menu-button" aria-label="Workspace menu" aria-expanded="${menuOpen}" data-click="menu">${icon('menu')}</button>
+    <div><header class="mast"><button type="button" class="btn menu-button" aria-label="Workspace menu" aria-controls="workspace-navigation" aria-expanded="${menuOpen}" data-click="menu">${icon('menu')}<span>Menu</span></button>
       <div class="crumb"><span>Bakery operations</span>${icon('chevron')}<strong>${active[2]}</strong></div>
       <div class="mast-actions">${user.role==='admin' && current==='home' ? `<form id="home-search"><input aria-label="Search orders" id="home-query" type="search" placeholder="Search orders" required><button type="submit" aria-label="Find orders" class="icon-btn">${icon('search')}</button></form>
           ${button('Alerts ('+pending+')','nav:alerts','secondary','bell')}${button('Open TV Mode','nav:tv','primary','tv')}<details class="account-menu"><summary>${esc(initials(user.name))}</summary><div><strong>${esc(user.name)}</strong>${button('Sign out','signout','ghost')}</div></details>` : ''}${demo?.enabled ? '<span class="demo-badge">Test workspace</span>' : ''}
@@ -402,12 +402,12 @@ function home() {
 function orderTable(orders, options = {}) {
   if (!orders.length) return empty(options.empty ?? 'No orders match this view.');
   const prod = options.production;
-  return `<div class="table-scroll"><table><thead><tr><th>Order</th><th>${prod ? 'Cake lines' : 'Customer / brand'}</th><th>Due</th><th>Status</th><th>${prod ? 'Maker' : 'Balance'}</th></tr></thead>
-    <tbody>${orders.map(order => `<tr data-order-row="${esc(order.id)}"><td>${orderLink(order)}${invoiceLink(order)}<span class="row-secondary">${types[order.state.type]}</span></td>
-    <td>${esc(prod ? order.state.lines.map(line => line.flavour + ' · ' + line.weight + ' × ' + line.quantity).join(', ') : order.state.customer ?? order.state.recipient)}
-    <span class="row-secondary">${esc(prod ? order.branch_name : order.brand_name)}</span></td><td>${fmtTime(order.due_at)}${order.due_at.startsWith(context.today) ? '' : '<span class="row-secondary">' + esc(order.due_at.slice(0,10)) + '</span>'}</td>
-    <td>${status(order)}<span class="row-secondary">${esc(nextAction(order))}</span>
-    ${options.readyActions ? button(order.state.type==='pickup'?'Verify for pickup':'Verify &amp; Dispatch','order:'+esc(order.id),'secondary') : ''}</td><td>${prod ? esc(order.state.lines.map(line => line.makerName || line.assigneeName).filter(Boolean).join(', ') || 'Unassigned') :
+  return `<div class="table-scroll mobile-records"><table><thead><tr><th>Order</th><th>${prod ? 'Cake lines' : 'Customer / brand'}</th><th>Due</th><th>Status</th><th>${prod ? 'Maker' : 'Balance'}</th></tr></thead>
+    <tbody>${orders.map(order => `<tr data-order-row="${esc(order.id)}"><td data-label="Order">${orderLink(order)}${invoiceLink(order)}<span class="row-secondary">${types[order.state.type]}</span></td>
+    <td data-label="${prod ? 'Cake lines' : 'Customer / brand'}">${esc(prod ? order.state.lines.map(line => line.flavour + ' · ' + line.weight + ' × ' + line.quantity).join(', ') : order.state.customer ?? order.state.recipient)}
+    <span class="row-secondary">${esc(prod ? order.branch_name : order.brand_name)}</span></td><td data-label="Due">${fmtTime(order.due_at)}${order.due_at.startsWith(context.today) ? '' : '<span class="row-secondary">' + esc(order.due_at.slice(0,10)) + '</span>'}</td>
+    <td data-label="Status">${status(order)}<span class="row-secondary">${esc(nextAction(order))}</span>
+    ${options.readyActions ? button(order.state.type==='pickup'?'Verify for pickup':'Verify &amp; Dispatch','order:'+esc(order.id),'secondary') : ''}</td><td data-label="${prod ? 'Maker' : 'Balance'}">${prod ? esc(order.state.lines.map(line => line.makerName || line.assigneeName).filter(Boolean).join(', ') || 'Unassigned') :
       order.status === 'cancelled' ? '—' : `<span class="${order.money.due ? 'due-amount' : ''}">${money(order.money.due)}</span>${['delivered','completed'].includes(order.status) ? '<span class="row-secondary">' + (order.money.due ? 'Pending Payment' : 'Paid') + '</span>' : ''}`}</td></tr>`).join('')}</tbody></table></div>`;
 }
 function nextAction(order) {
@@ -482,8 +482,9 @@ function analytics() {
   const day=86400000, end=Date.parse(filters.until || context.today);
   const start=filters.day?Date.parse(filters.day):end-((context.defaults?.reportDays ?? 7)-1)*day;
   const span=Math.round((end-start)/day)+1;
+  const savedReports=user.role==='admin'?button('Saved reports','saved-reports'):'';
   const controls=tableFilters(false,true);
-  if(!(span>0 && span<=366)) return controls+empty('Choose a period between 1 and 366 days.');
+  if(!(span>0 && span<=366)) return controls+savedReports+empty('Choose a period between 1 and 366 days.');
   const metrics=metricsFor(user.role);
   const period=(from)=>Array.from({length:span},(_,i)=>new Date(from+i*day).toISOString().slice(0,10));
   const dates=period(start),prior=period(start-span*day);
@@ -497,9 +498,9 @@ function analytics() {
         if(analyticsPending===key){analyticsPending=null;if(current==='reports'&&user)render({preserve:true});}
       });
     }
-    return controls+empty('Loading analytics…');
+    return controls+savedReports+empty('Loading analytics…');
   }
-  if(analyticsCache.error)return controls+empty('Analytics unavailable. Use Refresh to retry.');
+  if(analyticsCache.error)return controls+savedReports+empty('Analytics unavailable. Use Refresh to retry.');
   const criteria={brand:selectedBrand,branch:selectedBranch,counter:filters.counter||'',status:filters.state||'',q:filters.q||''};
   const rows=analyticsCache.data.filter(o=>matchesAnalytics(o,criteria));
   const params=new URLSearchParams({...criteria,from:dates[0],until:dates.at(-1)});
@@ -507,8 +508,9 @@ function analytics() {
   const groups=Object.groupBy(rows,o=>o.due_at.slice(0,10));
   const values=(days,measure)=>days.map(d=>(groups[d]||[]).reduce((n,o)=>n+Number(measure(o)),0));
   const points=(v,max)=> (v.length===1?[v[0],v[0]]:v).map((n,i,a)=> (3+294*i/(a.length-1))+','+(54-48*n/max)).join(' ');
-  const title=headings('Reports & Analytics','Current totals grouped by order due date · '+dates[0]+' to '+dates.at(-1))+exports+(user.role==='admin'?button('Save report file','save-report'):'');
-  if(![...dates,...prior].some(d=>groups[d]))return title+controls+empty('No matching orders in either period.');
+  const title=headings('Reports & Analytics','Current totals grouped by order due date · '+dates[0]+' to '+dates.at(-1));
+  const actions='<div class="line-actions report-actions">'+exports+(user.role==='admin'?button('Save report file','save-report'):'')+savedReports+'</div>';
+  if(![...dates,...prior].some(d=>groups[d]))return title+controls+actions+empty('No matching orders in either period.');
   const cards=metrics.map(([name,measure,currency])=>{
     const v=values(dates,measure),total=v.reduce((a,b)=>a+b,0);
     return '<section class="metric"><h2>'+name+'</h2><strong>'+(currency?money(total):total)+'</strong><svg class="spark" viewBox="0 0 300 60" aria-hidden="true"><polyline points="'+points(v,Math.max(1,...v))+'"/></svg></section>';
@@ -517,7 +519,7 @@ function analytics() {
   const selected=dates.flatMap(day=>groups[day]||[]);
   const breakdown=Object.entries(Object.groupBy(selected,o=>o.status)).map(([key,items])=>
     '<div class="status-line"><span class="status status-'+esc(key)+'">'+esc(statusNames[key])+'</span><strong>'+items.length+'</strong></div>').join('')||empty('No orders in the selected period.');
-  return title+controls+'<div class="metrics analytics">'+cards+'</div><div class="operations-charts"><section class="panel panel-body trend"><h2>'+metrics[0][0]+'</h2><p>Emerald · selected period &nbsp; Orange · '+prior[0]+' to '+prior.at(-1)+'</p><svg viewBox="0 0 300 60" role="img" aria-label="Daily counts: '+a.join(', ')+'; previous: '+b.join(', ')+'"><polyline class="comparison" points="'+points(b,max)+'"/><polyline points="'+points(a,max)+'"/></svg></section><section class="panel panel-body"><h2>Status breakdown</h2>'+breakdown+'</section></div>';
+  return title+controls+actions+'<div class="metrics analytics">'+cards+'</div><div class="operations-charts"><section class="panel panel-body trend"><h2>'+metrics[0][0]+'</h2><p>Emerald · selected period &nbsp; Orange · '+prior[0]+' to '+prior.at(-1)+'</p><svg viewBox="0 0 300 60" role="img" aria-label="Daily counts: '+a.join(', ')+'; previous: '+b.join(', ')+'"><polyline class="comparison" points="'+points(b,max)+'"/><polyline points="'+points(a,max)+'"/></svg></section><section class="panel panel-body"><h2>Status breakdown</h2>'+breakdown+'</section></div>';
 }
 function exceptionView(orders) {
   const now = Date.now();
@@ -584,7 +586,7 @@ function view() {
       ${metric('board','Pending receipts',money(cashOrders.reduce((sum,order) => sum + order.money.pending,0)),'Customer payments reported')}</div>` +
       (mine ? riderCards(cashOrders) : listPart('Orders with balances or settlement activity', cashOrders));
   }
-  if (current === 'reports') return analytics(orders)+(user.role==='admin'?button('Saved reports','saved-reports'):'');
+  if (current === 'reports') return analytics();
   if (current === 'alerts') return headings('Alerts','Open reminders and production handovers in this workspace.') +
     `<section class="panel"><div class="panel-head"><h2>Open alerts</h2>${canPack() ? button(sound ? 'Ready sound enabled' : 'Enable ready sound','sound','secondary','bell') : ''}</div><div class="panel-body">${alertsList(visibleAlerts(),true)}</div></section>`;
   if (current === 'tv' && user.role === 'admin') return tvSettings();
@@ -615,10 +617,14 @@ function businessSettings(){
   const scopeOptions=context.scopes.map(s=>[JSON.stringify([s.brand_id,s.branch_id]),s.brand+' · '+s.branch]);
   const missing=[!saved?.business_name && 'business name',!saved?.contact && 'contact details',!saved?.opening_hours && 'opening hours',!context.scopes.length && 'authorised location'].filter(Boolean);
   const suffix=saved?.printer_width==='76mm'?'?format=thermal':'';
-  return headings('Business Settings','')+(missing.length?'<p>Setup remaining · '+missing.join(', ')+'</p>':'')+
-    '<section class="panel panel-body"><h2>Users &amp; Roles</h2><div class="line-actions">'+
+  return headings('Business Settings','')+
+    '<nav class="line-actions settings-index" aria-label="Settings sections">'+
+    [['settings-profile','Business profile'],['settings-access','Users & Roles'],['settings-locations','Brands, branches & counters'],['settings-print','Printing'],['settings-delivery','Delivery'],['assistant-settings','AI Assistant']]
+      .map(([id,label])=>'<a class="btn secondary" href="#'+id+'">'+esc(label)+'</a>').join('')+'</nav>'+
+    (missing.length?'<p>Setup remaining · '+missing.join(', ')+'</p>':'')+
+    '<section id="settings-access" class="panel panel-body"><h2>Users &amp; Roles</h2><div class="line-actions">'+
     button('Admin Account','owner-account')+button('Staff &amp; Access','staff-access')+'</div></section>'+
-    '<form id="business-settings" class="panel form panel-body"><h2>Business Profile</h2>'+
+    '<form id="business-settings" class="panel form panel-body"><h2 id="settings-profile">Business Profile</h2>'+
     text('Business name','name','required maxlength="100" value="'+esc(saved?.business_name||'')+'"')+
     text('Business address','address','maxlength="220" value="'+esc(saved?.address)+'"')+
     text('Business contact','contact','maxlength="100" value="'+esc(saved?.contact)+'"')+
@@ -628,7 +634,7 @@ function businessSettings(){
     text('Default stock expiry in days','expiryDays','type="number" min="0" max="90" value="'+(saved?.expiry_days ?? 0)+'"')+
     '<h2>Reports &amp; Notifications</h2>'+
     select('Default analytics period','reportDays',[[7,'Last 7 days'],[14,'Last 14 days'],[30,'Last 30 days']],saved?.report_days ?? 7)+
-    '<h2>Payments, Invoices &amp; Printing</h2>'+
+    '<h2 id="settings-print">Payments, Invoices &amp; Printing</h2>'+
     text('Payment details for new invoices','paymentDetails','maxlength="220" value="'+esc(saved?.payment_details)+'"')+
     select('Printer width','width',[['A4','A4 · 210 mm'],['76mm','Thermal · 76 mm']],saved?.printer_width||'A4')+
     '<p class="feedback" hidden></p><button class="btn primary">Save settings</button></form>'+
@@ -636,7 +642,7 @@ function businessSettings(){
     brand()+text('PNG logo up to 256 KB','logo','type="file" accept="image/png" required')+
     '<p class="feedback" hidden></p><button class="btn primary">Save logo</button></form>'+
     ('<div class="line-actions">'+['invoice','packing'].map((type,i)=>'<a class="btn secondary" target="_blank" rel="noopener" href="/print/test-page/'+type+suffix+'">'+(i?'Packing slip':'Invoice')+' preview / test print</a>').join('')+'</div>')+
-    '<section class="panel panel-body"><h2>Brands, Branches &amp; Counters</h2><form class="form" id="create-location" data-request="'+crypto.randomUUID()+'">'+
+    '<section id="settings-locations" class="panel panel-body"><h2>Brands, Branches &amp; Counters</h2><form class="form" id="create-location" data-request="'+crypto.randomUUID()+'">'+
     select('Add','kind',[['brand','Brand'],['branch','Branch'],['counter','Booking counter']])+select('Existing brand and location','anchor',scopeOptions,'',true)+
     text('Name','name','required maxlength="100"')+settingsFeedback+'<button class="btn primary">Add to directory</button></form></section>'+
     '<form class="panel form panel-body" id="location-defaults"><h2>Booking &amp; alert defaults</h2>'+
@@ -644,7 +650,7 @@ function businessSettings(){
     select('Alert Production before an order is due','deadline',[15,30,60,120].map(n=>[String(n),n+' minutes']),String(saved?.deadline_minutes??60))+
     settingsFeedback+'<button class="btn primary">Save defaults</button></form>'+
     '<details class="panel panel-body"><summary>Edit brands, branches and counters</summary>'+['brand','branch'].map(k=>uniqueBy(context.scopes,k+'_id').map(v=>directoryForm(k,v)).join('')).join('')+'</details>'+
-    '<section class="panel panel-body"><h2>Delivery</h2>'+button('Rider Phones &amp; Vehicles','nav:shift')+'</section>'+
+    '<section id="settings-delivery" class="panel panel-body"><h2>Delivery</h2>'+button('Rider Phones &amp; Vehicles','nav:shift')+'</section>'+
     '<form id="assistant-settings" class="panel form panel-body"><h2>AI Assistant</h2>'+
     text('Display Name','displayName','required maxlength="40" value="'+esc(context.assistantName||'Ezzu AI')+'"')+
     '<div class="line-actions"><button class="btn primary">Save display name</button><button class="btn secondary" name="restore" formnovalidate>Restore default</button></div>'+settingsFeedback+'</form>'+
@@ -736,12 +742,15 @@ function staffForm(action,id) {
     '" data-id="'+esc(id)+'" data-version="'+esc(account?.account_version)+'">'+form+currentPasswordField()+settingsFeedback+
     '<div class="line-actions"><button type="submit" class="btn primary">'+label+'</button>'+button('Back to Staff &amp; Access','staff-access','ghost')+'</div></form>');
 }
-function openDialog(title, contents) {
+function openDialog(title, contents, layout = '') {
   const chatFocus = document.activeElement?.closest('#ezzu-widget') ? document.activeElement : null;
   if (dialog.contains(document.querySelector('#ezzu-widget'))) ezzu.mount(document.body,false);
-  dialog.classList.remove('invoice-drawer');delete dialog.dataset.returnOrder;
+  dialog.classList.remove('invoice-drawer');
+  dialog.classList.toggle('order-drawer',layout==='order');
+  delete dialog.dataset.returnOrder;
   dialog.innerHTML = `<header class="dialog-head"><h2 id="dialog-title">${title}</h2><div class="line-actions"><button class="icon-btn" type="button" aria-label="Close dialog" data-click="close">${icon('close')}</button></div></header><div class="dialog-content">${contents}</div>`;
   if (!dialog.open) dialog.showModal();
+  dialog.scrollTop=0;
   mountEzzu();
   ezzu.updateContext();
   chatFocus?.focus({preventScroll:true});
@@ -830,6 +839,7 @@ async function useEzzuAction(route,result,page) {
     if(action==='order') {
       await openOrder(value);
       if (!result.focus) return;
+      if(result.focus==='Payments & settlement') { dialog.querySelector('#order-payments')?.scrollIntoView(); return; }
       const control=Array.from(dialog.querySelectorAll('button[data-click]')).find(button=>button.textContent.trim()===result.focus);
       if (control) {
         const group=control.closest('details');
@@ -956,7 +966,7 @@ function funds(order) {
   if (m.due > m.pending && (canPack() || user.role === 'rider' && order.state.dispatch?.pickedUpAt) && order.status !== 'returned')
     buttons.push(actionButton('+ Record Payment','receipt'));
   if (user.role === 'rider' && m.cashHeld > m.pendingSettlement) buttons.push(actionButton('Report cash handover','handover'));
-  return `<section class="details-section"><h3>Payments & settlement</h3><div class="detail-grid">
+  return `<section id="order-payments" class="details-section"><h3>Payments & settlement</h3><div class="detail-grid">
     ${rowBox('Invoice total',money(m.total))}${user.role==='rider'?rowBox('Verified advance',money(m.advance)):''}${rowBox('Customer balance',money(m.due),money(m.verified) + ' verified · ' + money(m.pending) + ' pending')}
     ${rowBox('Rider cash held',money(m.cashHeld),money(m.handedOver) + ' verified handover · ' + money(m.pendingSettlement) + ' pending')}
     ${order.state.dispatch ? rowBox('Collectible at assignment',money(order.state.dispatch.collectible)) : ''}
@@ -984,6 +994,7 @@ function showOrder(order) {
   const held = order.status === 'hold';
   openDialog(esc(order.number) + ' · ' + types[state.type], `
     <div class="detail-top">${status(order)} ${order.money && order.status !== 'cancelled' ? payStatus(order) : ''} <span class="row-secondary">Revision ${order.revision}</span></div>
+    <div class="line-actions">${orderActions(order)}</div>
     ${state.cancellation ? '<p class="feedback">'+esc(state.cancellation.reason)+'</p>' : ''}
     ${rider && state.type === 'delivery' ? riderTimeline(order.status, previous) : ''}
     ${state.needsAck ? '<p class="feedback">Production must acknowledge the new revision before packing can continue.</p>' : ''}
@@ -1001,7 +1012,7 @@ function showOrder(order) {
       ${state.instructions ? rowBox('Instructions',state.instructions) : ''}
       ${state.delivery ? rowBox('Proof of handover',state.delivery.receiver,fmtStamp(state.delivery.at) + ' · ' + (state.delivery.method === 'photo' ? 'Photo' : 'Confirmation')) : ''}
     </div>
-    <div class="line-actions">${orderActions(order)}</div>
+
     ${order.status === 'ready' && state.check?.packerId === user.id ? '<p class="row-secondary">A different authorised employee must verify the packing checks.</p>' : ''}
     <section class="details-section"><h3>Cake lines</h3>${state.lines.map(line => `<div class="info-block">
       <strong>${esc(line.flavour)} · ${esc(line.weight)} × ${line.quantity}${line.shape ? ' · ' + esc(line.shape) : ''}</strong>
@@ -1021,7 +1032,7 @@ function showOrder(order) {
         '<li><strong>Ready to Pack · Automatic</strong><br><small>'+fmtStamp(event.at)+' IST</small></li>' : ''}
         <li><strong>${esc(eventLabels[event.action] || event.action.replaceAll('_',' '))}</strong><br>${esc(event.note)}<br>
         <small>${[esc(event.actor_name),names[event.actor_role],event.at && fmtStamp(event.at)+' IST','Revision '+event.revision].filter(Boolean).join(' · ')}</small></li>`).join('')}
-      </ul>` : empty('No history is available for your workspace.')}</details>`);
+      </ul>` : empty('No history is available for your workspace.')}</details>`,'order');
 }
 async function openOrder(id) {
   openDialog('Order', '<p>Loading order…</p>');
@@ -1216,11 +1227,11 @@ function actionForm(action, itemId) {
   openDialog(label,`<form id="action-form" class="form" data-action="${action}" data-item="${esc(itemId)}" data-version="${order.version}" data-request="${crypto.randomUUID()}">
     ${intro ? '<p>' + intro + '</p>' : ''}${fields}<p class="feedback" aria-live="polite" hidden></p>
     <div class="line-actions"><button type="submit" class="btn primary">${action==='assign'?'Confirm dispatch to rider':label}</button>${button('Back to order','back-order','ghost')}</div>
-    </form>`);
+    </form>`,'order');
 }
 function uploadForm() {
   openDialog('Attach design photo',`<form id="upload-form" class="form">${text('JPEG, PNG or WebP up to 4 MB','photo','type="file" required accept="image/jpeg,image/png,image/webp"')}
-    <p class="feedback" aria-live="polite" hidden></p><div class="line-actions"><button class="btn primary" type="submit">Upload private photo</button>${button('Back to order','back-order','ghost')}</div></form>`);
+    <p class="feedback" aria-live="polite" hidden></p><div class="line-actions"><button class="btn primary" type="submit">Upload private photo</button>${button('Back to order','back-order','ghost')}</div></form>`,'order');
 }
 function paise(value) {
   const amount = String(value ?? '');
@@ -1385,7 +1396,11 @@ async function refresh(quiet = false) {
           if (invoicePanel) await openInvoice(shown,null,invoicePanel);
           else {
             const fresh=await api('/api/orders/'+encodeURIComponent(shown));
-            if (dialog.open && displayed.isConnected) showOrder(fresh);
+            if (dialog.open && displayed.isConnected) {
+              const position=dialog.scrollTop;
+              showOrder(fresh);
+              dialog.scrollTop=position;
+            }
           }
         } catch(error) {
           if ([403,404].includes(error.status) && displayed.isConnected) {
@@ -1522,7 +1537,11 @@ document.addEventListener('click', async event => {
       case 'back-order': await openOrder(detailOrder.id); break;
       case 'action': actionForm(params[0],params[1]); break;
       case 'upload-design': uploadForm(); break;
-      case 'menu': menuOpen = !menuOpen; render(); break;
+      case 'menu':
+        menuOpen = !menuOpen;
+        render({preserve:true});
+        app.querySelector(menuOpen ? '.mobile-nav-close' : '.menu-button')?.focus({preventScroll:true});
+        break;
       case 'refresh': await refresh(); if (current === 'stock') await loadStock(); break;
       case 'signout':
         await api('/api/sign-out',{data:{}});
@@ -1833,7 +1852,7 @@ function invoiceView() {
   return headings('Invoice report','Issued documents and current verified balances.')+fields+(r?
     `<div class="metrics">${Object.entries({total:'Billed',paid:'Verified paid',pending:'Pending verification',due:'Due'}).map(([k,label])=>metric('money',label,money(r.totals[k]),'')).join('')}</div>
     <section class="panel"><div class="panel-head"><h2>${r.rows.length} invoice${r.rows.length===1?'':'s'}</h2><div class="line-actions">${['pdf','xlsx'].map(f=>'<a class="btn secondary" href="/api/invoice-report?'+esc(reportQuery())+'&amp;format='+f+'">'+(f==='pdf'?'Export PDF':'Export Excel (.xlsx)')+'</a>').join('')}</div></div>
-    ${r.rows.length?'<div class="table-scroll"><table><thead><tr><th>Invoice</th><th>Order</th><th>Issued</th><th>Paid</th><th>Due</th></tr></thead><tbody>'+r.rows.map(o=>'<tr><td>'+invoiceLink({id:o.order_id,invoice_number:o.number})+'</td><td>'+esc(o.reference)+'</td><td>'+fmtStamp(o.issued_at)+'</td><td>'+money(o.paid)+'</td><td>'+money(o.due)+'</td></tr>').join('')+'</tbody></table></div>':empty('No matching invoices.')}</section>`:empty('Loading invoices…'));
+    ${r.rows.length?'<div class="table-scroll mobile-records"><table><thead><tr><th>Invoice</th><th>Order</th><th>Issued</th><th>Paid</th><th>Due</th></tr></thead><tbody>'+r.rows.map(o=>'<tr><td data-label="Invoice">'+invoiceLink({id:o.order_id,invoice_number:o.number})+'</td><td data-label="Order">'+esc(o.reference)+'</td><td data-label="Issued">'+fmtStamp(o.issued_at)+'</td><td data-label="Paid">'+money(o.paid)+'</td><td data-label="Due">'+money(o.due)+'</td></tr>').join('')+'</tbody></table></div>':empty('No matching invoices.')}</section>`:empty('Loading invoices…'));
 }
 
 function lotChoices(lot) {
@@ -1883,16 +1902,16 @@ function stockView() {
   const lots = stock?.lots.filter(lot => (!selectedBrand || lot.brand_id === selectedBrand) && (!selectedBranch || lot.branch_id === selectedBranch));
   return scopes + `<section class="panel"><div class="panel-head"><h2>Finished cake lots</h2>${action}</div>
     ${!stock ? empty('Loading ready stock…') : stock.error ? empty('Ready stock could not be loaded. Use Refresh to try again.') : !lots.length ? empty('No finished cake lots in this view.') :
-      `<div class="table-scroll"><table><thead><tr><th>Batch / cake</th><th>Brand / branch</th><th>Expiry</th><th>Available</th><th>Reservations</th></tr></thead><tbody>
+      `<div class="table-scroll mobile-records"><table><thead><tr><th>Batch / cake</th><th>Brand / branch</th><th>Expiry</th><th>Available</th><th>Reservations</th></tr></thead><tbody>
       ${lots.map(lot => {
         const reservations = stock.reservations.filter(item => item.lot_id === lot.id);
         const expired = lot.expires_on < context.today;
-        return `<tr><td><strong>${esc(lot.batch_reference)}</strong><span class="row-secondary">${esc(lot.flavour)} · ${esc(lot.weight)} · ${esc(lot.maker)}</span></td>
-          <td>${esc(lot.brand)}<span class="row-secondary">${esc(lot.branch)}</span></td>
-          <td>${esc(lot.expires_on)}${expired ? '<span class="row-secondary">Expired</span>' : ''}</td>
-          <td><strong>${expired ? 0 : lot.available}</strong><span class="row-secondary">${lot.quantity} released</span>${canPack() && lotChoices(lot).length ? button('Reserve for Order','reserve-lot:'+lot.id,'primary') : ''}
+        return `<tr><td data-label="Batch / cake"><strong>${esc(lot.batch_reference)}</strong><span class="row-secondary">${esc(lot.flavour)} · ${esc(lot.weight)} · ${esc(lot.maker)}</span></td>
+          <td data-label="Brand / branch">${esc(lot.brand)}<span class="row-secondary">${esc(lot.branch)}</span></td>
+          <td data-label="Expiry">${esc(lot.expires_on)}${expired ? '<span class="row-secondary">Expired</span>' : ''}</td>
+          <td data-label="Available"><strong>${expired ? 0 : lot.available}</strong><span class="row-secondary">${lot.quantity} released</span>${canPack() && lotChoices(lot).length ? button('Reserve for Order','reserve-lot:'+lot.id,'primary') : ''}
           ${user.role==='production' && lot.editable ? button('Edit batch','stock-edit:'+esc(lot.id)) : ''}</td>
-          <td>${lot.reserved ? '<span class="status stock-reserved">Ordered/Reserved · ' + lot.reserved + '</span>' : '—'}${reservations.map(item =>
+          <td data-label="Reservations">${lot.reserved ? '<span class="status stock-reserved">Ordered/Reserved · ' + lot.reserved + '</span>' : '—'}${reservations.map(item =>
             `<div class="stock-allocation"><button class="order-link" type="button" data-order="${esc(item.order_id)}">${esc(item.reference)}</button><span class="row-secondary">${item.quantity} × ${esc((item.current_inscription ?? item.inscription) || 'No inscription')}</span></div>`).join('')}</td></tr>`;
       }).join('')}</tbody></table></div>`}</section>`;
 }
