@@ -154,8 +154,6 @@ function describeOrder(order, user, lang, revision) {
       l(lang,['Rider pickup acknowledgment pending.','Rider pickup acknowledge cheyyan baaki aanu.','റൈഡർ കൈപ്പറ്റിയത് സ്ഥിരീകരിക്കാനുണ്ട്.']) :
       l(lang,['The dispatch time could not be verified.','Dispatch time verify cheyyan pattiyilla.','ഡിസ്‌പാച്ച് സമയം സ്ഥിരീകരിക്കാനായില്ല.']));
   }
-  if(status==='ready' && state.check?.packerId===user.id) sentence.push(l(lang,
-    ['Another authorised employee must use Verify packing.','Vere authorised staff aanu Verify packing cheyyendathu.','മറ്റൊരു അംഗീകൃത ജീവനക്കാരൻ Verify packing ഉപയോഗിക്കണം.']));
   if(status==='verified' && state.type==='delivery') sentence.push(l(lang,
     ['Packing is verified. This order still needs a rider.','Packing verify cheythu. Rider assignment-um dispatch-um baaki aanu.','Packing പരിശോധന പൂർത്തിയായി. റൈഡറെ നിയോഗിക്കാനും അയയ്ക്കാനും ബാക്കിയുണ്ട്.']));
   if(revision && user.role!=='rider') sentence.push(l(lang,['Current revision','Ippozhathe revision','നിലവിലെ പതിപ്പ്'])+' '+order.revision+'. '+
@@ -166,7 +164,7 @@ function describeOrder(order, user, lang, revision) {
   const links=[link(user.role==='rider'?'Open Order':order.number,'order:'+order.id)];
   if(status==='verified' && state.type==='delivery' && ['admin','packing'].includes(user.role))
     links.push(link('Assign Rider','dispatch:'+order.id));
-  if (stage && stage[1]!=='Assign Rider' && !(stage[1]==='Verify packing' && state.check?.packerId===user.id)
+  if (stage && stage[1]!=='Assign Rider'
       && !(user.role==='admin' && stage[1]==='Record preparation') && (user.role==='admin' || {'Packing':'packing','Production':'production','Delivery Rider':'rider'}[stage[0]]===user.role)
       && (status!=='assigned' || timeIST(state.dispatch?.assignedAt))) links.push(link(stage[1],'order:'+order.id,stage[1]));
   return {text:sentence.join('\n'),links,orderId:order.id,orderNumber:order.number};
@@ -291,7 +289,7 @@ async function buildAnswer({data,image},env,user,runtime) {
     let steps=['1. Open Production Sheet and accept a submitted test order.\n2. Assign a maker.\n3. Use Record preparation for each cake line.',link('Production Sheet','nav:orders')];
     if(user.role==='rider') steps=['1. In My Shift, select the test phone and vehicle.\n2. Open an assigned test delivery in My Deliveries.\n3. Select Accept pickup. The next step appears on the order.',link('My Deliveries','nav:delivery')];
     if(packing) steps=/stock|reserv/.test(q)?['1. Open Ready Stock and choose a matching batch.\n2. Select Reserve for Order, choose a test order and line, then review the quantity.',link('Ready Stock','nav:stock')]:
-      /rider|handover|dispatch/.test(q)?['1. Verify packing with a different authorised account.\n2. Select Assign Rider and Send to Delivery.\n3. In the test Rider workspace, confirm the order is in My Deliveries.',link(admin?'Delivery':'Dispatch','nav:'+(admin?'delivery':'dispatch'))]:
+      /rider|handover|dispatch/.test(q)?['1. Record the packing checks, then select Verify packing.\n2. Select Assign Rider and Send to Delivery.\n3. In the test Rider workspace, confirm the order is in My Deliveries.',link(admin?'Delivery':'Dispatch','nav:'+(admin?'delivery':'dispatch'))]:
       ['1. Select New order and add at least one cake line.\n2. Review the booking and submit it to Production.\n3. Check that it appears in Production Sheet.',link('New order','new')];
     return output({text:'Test workspace practice ✨\n'+steps[0],links:[steps[1]],mode:'local',topic:'practice'});
   }

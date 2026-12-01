@@ -22,7 +22,7 @@ const pages = {
     admin:['Delivery','Open delivery orders to review verification, dispatch, pickup and delivery. An assigned rider must still use Accept pickup.'],
     rider:['My Deliveries','Only deliveries assigned to you appear here. Start a shift at the order’s branch before Accept pickup. Report failed delivery if the handoff fails.']
   },
-  dispatch:{packing:['Dispatch','Verify packing with a different authorised account. Use Assign Rider, confirm customer and vehicle details, then Send to Delivery.']},
+  dispatch:{packing:['Dispatch','Record the packing checks, then verify packing. Use Assign Rider, confirm customer and vehicle details, then Send to Delivery.']},
   branch:{
     packing:['Branch Orders','Use + New Branch Order. The sending branch prepares and dispatches the cakes. Record receipt and any shortages against the same order.'],
     production:['Branch Orders','Prepare lines assigned to the sending branch. Packing handles dispatch and receipt.']
@@ -243,7 +243,7 @@ const workflowHelp=[
   [/failed delivery|inspect return|received the goods/,bookingRoles,'orders',
     'Open the failed delivery and check whether the rider took custody. Use Receive and inspect return after the returned cake is checked. Reassign only when the order is eligible.'],
   [/why.*(?:verif|packing)|verify packing|packing checks/,bookingRoles,'orders',
-    'Open the order and use Record packing checks. Verify packing requires another authorised account. If the order is held or revised, resolve the correction before dispatch.'],
+    'Open the order and use Record packing checks. Select Verify packing after recording the checks. If the order is held or revised, resolve the correction before dispatch.'],
   [/why.*(?:shift|pickup)|start shift|phone.*vehicle/,['rider'],'shift',
     'Open My Shift. Choose the delivery’s branch and an available Company phone and Vehicle, then select Start shift. Accept pickup requires an active shift at the order’s branch.'],
   [/payment reference|reference.*upi|non.cash.*reference/,['admin','packing','rider'],'cash',
@@ -311,7 +311,7 @@ const handbook = {
   dispatch: {
     terms:['assign rider','reassign rider','dispatch order','confirm dispatch','packing verification','verify packing','packing handoff','dispatch queue','counter handover'],
     roles:{
-      packing:['Open a prepared order → Record packing checks → another authorised staff member uses Verify packing → Assign Rider → Send to Delivery.','Pickup uses Confirm counter handover. Rider assignment needs verified packing and a rider in scope.'],
+      packing:['Open a prepared order → Record packing checks → Verify packing → Assign Rider → Send to Delivery.','Pickup uses Confirm counter handover. Rider assignment needs verified packing and a rider in scope.'],
     }
   },
   delivery: {

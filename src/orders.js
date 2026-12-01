@@ -606,12 +606,11 @@ export async function changeOrder(db, user, id, data) {
     case 'verify':
       assertAction(packing, ['ready'], user, order);
       ensure(data.checked === true && state.check?.revision === order.revision, 'Packing must check the current revision first.');
-      ensure(state.check.packerId !== user.id, 'Another authorised employee must verify packing.', 403);
       Object.assign(state.check, { verifier: user.name, verifierId: user.id, at });
       order.status = 'verified';
       order.invoice_number ??= 'INV-' + order.number.slice(3);
       order.packing_number ??= 'PK-' + order.number.slice(3);
-      note = 'Independent packing verification recorded. Documents available.';
+      note = 'Packing verification recorded. Documents available.';
       break;
     case 'reset_packing':
       assertAction(packing, ['ready'], user, order);

@@ -963,6 +963,7 @@ body:has(#ezzu-widget:popover-open) #notice { right:135px; }
 }
 
 /* Workspace layouts share the same records and actions across screen sizes. */
+.sidebar-brand { display:flex; align-items:center; justify-content:space-between; gap:8px; }
 .mobile-nav-close,.ezzu-back { display:none; }
 .report-actions,.settings-index { margin:0 0 14px; }
 #app [id^="settings-"] { scroll-margin-top:16px; }
@@ -982,6 +983,13 @@ body:has(#ezzu-widget:popover-open) #notice { right:135px; }
 }
 @media (max-width: 860px) {
   .menu-button,.mobile-nav-close { display:inline-flex; }
+  .sidebar .mobile-nav-close {
+    flex:0 0 44px; align-items:center; justify-content:center; padding:0;
+    border:0; border-radius:10px; background:transparent; color:#edf8f0;
+  }
+  .sidebar .mobile-nav-close:hover { background:#ffffff1a; }
+  .sidebar .mobile-nav-close:focus-visible { outline:2px solid #a7e9c3; outline-offset:2px; }
+  .sidebar .mobile-nav-close .icon { width:20px; height:20px; }
   .menu-button,.mobile-nav-close,.sidebar .nav { min-height:44px; }
   .sidebar { width:min(320px,88vw); max-height:100dvh; padding-bottom:max(14px,env(safe-area-inset-bottom)); }
   .mast { flex-wrap:wrap; }

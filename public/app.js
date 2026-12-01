@@ -253,7 +253,7 @@ function render({ preserve = false, slide = false } = {}) {
   const brands = uniqueBy(context.scopes, 'brand_id');
   const branches = uniqueBy(context.scopes.filter(item => !selectedBrand || item.brand_id === selectedBrand), 'branch_id');
   app.innerHTML = `<div class="shell ${menuOpen ? 'menu-open' : ''}"><button class="backdrop" type="button" data-click="menu" aria-label="Close menu" ${menuOpen ? '' : 'hidden'}></button>
-    <aside class="sidebar">${brand()}<button class="btn mobile-nav-close" data-click="menu" type="button">Close workspace menu</button>
+    <aside class="sidebar"><div class="sidebar-brand">${brand()}<button class="mobile-nav-close" data-click="menu" type="button" aria-label="Close workspace menu">${icon('close')}</button></div>
       <div><span class="sidebar-label">Workspace</span><div class="side-workspace">${icon(roleIcon[user.role])}<div><strong>${names[user.role]}</strong><span>${user.role==='admin' ? 'Admin access' : 'Staff access'}</span></div></div></div>
       <nav id="workspace-navigation" aria-label="Workspace navigation">${items.map(([key, symbol, label]) => `<button type="button" class="nav ${current === key ? 'active' : ''}" ${current === key ? 'aria-current="page"' : ''} data-click="nav:${key}"><span class="nav-indicator" aria-hidden="true"></span>${icon(symbol)}${label}${key === 'alerts' && pending ? '<span class="count">' + pending + '</span>' : ''}</button>`).join('')}</nav>
       <div class="side-foot"><div class="user-box"><span class="avatar">${esc(initials(user.name))}</span><div><strong>${esc(user.name)}</strong><small>${names[user.role]}</small></div></div>
@@ -419,7 +419,7 @@ function nextAction(order) {
     preparing:['Production',state.needsAck?'Acknowledge revision':'Record preparation for remaining cake lines',state.acceptedAt],
     hold:['Production','Review packing correction'],
     ready:['Packing',state.packingAcknowledged?.revision!==order.revision?'Acknowledge handoff and verify packing':
-      state.check?.packerId?'Verify packing independently':'Record packing checks',packingTime],
+      state.check?.packerId?'Verify packing':'Record packing checks',packingTime],
     verified:['Packing',state.type==='delivery'?'Waiting for rider assignment':state.type==='pickup'?'Confirm counter pickup':'Dispatch branch transfer',state.check?.at],
     assigned:[order.rider_name || 'Delivery Rider','Accept pickup',state.dispatch?.assignedAt],
     picked_up:[order.rider_name || 'Delivery Rider','Start delivery',state.dispatch?.pickedUpAt],
@@ -918,7 +918,7 @@ function orderActions(order) {
     if (status === 'ready') {
       if (!state.needsAck && state.packingAcknowledged?.revision!==order.revision) add('Acknowledge Packing handoff','ack_packing');
       if (!state.check?.packerId) add('Record packing checks','pack','primary');
-      else if (state.check.packerId !== user.id) add('Verify packing','verify','primary');
+      else add('Verify packing','verify','primary');
       if (state.check?.packerId && (state.check.packerId === user.id || user.role === 'admin'))
         occasional.push(actionButton('Reset packing checks','reset_packing'));
       add('Hold for correction','hold','danger');
@@ -1016,7 +1016,6 @@ function showOrder(order) {
       ${state.delivery ? rowBox('Proof of handover',state.delivery.receiver,fmtStamp(state.delivery.at) + ' · ' + (state.delivery.method === 'photo' ? 'Photo' : 'Confirmation')) : ''}
     </div>
 
-    ${order.status === 'ready' && state.check?.packerId === user.id ? '<p class="row-secondary">A different authorised employee must verify the packing checks.</p>' : ''}
     <section class="details-section"><h3>Cake lines</h3>${state.lines.map(line => `<div class="info-block">
       <strong>${esc(line.flavour)} · ${esc(line.weight)} × ${line.quantity}${line.shape ? ' · ' + esc(line.shape) : ''}</strong>
       ${rider ? '' : `<span>${line.ready ? 'Quality released' : 'Not released'}${line.batch ? ' · Batch ' + esc(line.batch) : ''} ${line.makerName ? ' · Prepared by ' + esc(line.makerName) : ''}</span>
@@ -1141,7 +1140,7 @@ const actions = {
   wastage:['Record wastage',''],
   revise: ['Revise inscription','Any existing packing verification will need to be repeated.'],
   pack: ['Record packing checks',''],
-  verify: ['Verify packing','Your account will be recorded as the independent verifier.'],
+  verify: ['Verify packing','Confirm the recorded checks for this order.'],
   hold: ['Hold for correction','Production can reopen the held cake for corrections.'],
   assign: ['Assign Rider','Confirm the delivery details using the company phone before dispatch.'],
   reassign: ['Reassign rider','Confirm the new rider and reason for reassignment.'],

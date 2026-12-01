@@ -410,8 +410,9 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     assert.ok(order.events.some(event=>event.action==='correct_preparation' && event.note.includes('TEST-BATCH')));
     verify(await action('verify',order,'verify',{checked:true}),400);
     order = await act('packing',order,'pack',{checked:true});
-    verify(await action('packing',order,'verify',{checked:true}),403);
-    order = await act('verify',order,'verify',{checked:true});
+    verify(await action('production',order,'verify',{checked:true}),403);
+    order = await act('packing',order,'verify',{checked:true});
+    assert.equal(order.state.check.verifierId,order.state.check.packerId);
     const verifiedRevision = order;
     order = await act('packing',order,'revise',{lineId:order.state.lines[0].id,inscription:'Happy birthday!',reason:'Customer correction'});
     assert.equal(order.revision,2);
