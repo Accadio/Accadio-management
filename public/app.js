@@ -16,7 +16,7 @@ const eventLabels = {
   edit_booking:'Booking details revised', ack_revision:'Production revision acknowledged'
 };
 const statusNames = {
-  draft: 'Draft', submitted: 'Awaiting Production', preparing: 'In Preparation', ready: 'Prepared',
+  draft: 'Draft', submitted: 'Awaiting Production', preparing: 'In Preparation', ready: 'Ready to Pack',
   hold: 'On Hold', verified: 'Packing Verified', assigned: 'Awaiting Pickup', picked_up: 'Picked Up',
   out: 'Dispatched', arrived: 'Arrived', delivered: 'Delivered', completed: 'Completed', failed: 'Delivery Failed',
   return_pending: 'Return Pending', returned: 'Returned', cancelled: 'Cancelled'
@@ -410,7 +410,7 @@ function home() {
 function orderTable(orders, options = {}) {
   if (!orders.length) return empty(options.empty ?? 'No orders match this view.');
   const prod = options.production;
-  return `<div class="table-scroll mobile-records"><table><thead><tr><th>Order</th><th>${prod ? 'Cake lines' : 'Customer / brand'}</th><th>Due</th><th>Status</th><th>${prod ? 'Maker' : 'Balance'}</th></tr></thead>
+  return `<div class="table-scroll mobile-records order-records"><table><thead><tr><th>Order</th><th>${prod ? 'Cake lines' : 'Customer / brand'}</th><th>Due</th><th>Status</th><th>${prod ? 'Maker' : 'Balance'}</th></tr></thead>
     <tbody>${orders.map(order => `<tr data-order-row="${esc(order.id)}"><td data-label="Order">${orderLink(order)}${invoiceLink(order)}<span class="row-secondary">${types[order.state.type]}</span></td>
     <td data-label="${prod ? 'Cake lines' : 'Customer / brand'}">${esc(prod ? order.state.lines.map(line => line.flavour + ' · ' + line.weight + ' × ' + line.quantity).join(', ') : order.state.customer ?? order.state.recipient)}
     <span class="row-secondary">${esc(prod ? order.branch_name : order.brand_name)}</span></td><td data-label="Due">${fmtTime(order.due_at)}${order.due_at.startsWith(context.today) ? '' : '<span class="row-secondary">' + esc(order.due_at.slice(0,10)) + '</span>'}</td>
@@ -418,31 +418,32 @@ function orderTable(orders, options = {}) {
     ${options.readyActions ? button(order.state.type==='pickup'?'Verify for pickup':'Verify &amp; Dispatch','order:'+esc(order.id),'secondary') : ''}</td><td data-label="${prod ? 'Maker' : 'Balance'}">${prod ? esc(order.state.lines.map(line => line.makerName || line.assigneeName).filter(Boolean).join(', ') || 'Unassigned') :
       order.status === 'cancelled' ? '—' : `<span class="${order.money.due ? 'due-amount' : ''}">${money(order.money.due)}</span>${['delivered','completed'].includes(order.status) ? '<span class="row-secondary">' + (order.money.due ? 'Pending Payment' : 'Paid') + '</span>' : ''}`}</td></tr>`).join('')}</tbody></table></div>`;
 }
-function nextAction(order) {
+function orderHandoff(order) {
   const {state,status} = order;
   const packingTime=state.readyForPackingAt;
   const actions = {
     draft:['Packing','Submit to Production',order.created_at],
-    submitted:['Production','Accept order',state.submittedAt],
+    submitted:['Production','Accept for Production',state.submittedAt],
     preparing:['Production',state.needsAck?'Acknowledge revision':'Record preparation for remaining cake lines',state.acceptedAt],
     hold:['Production','Review packing correction'],
-    ready:['Packing',state.packingAcknowledged?.revision!==order.revision?'Acknowledge handoff and verify packing':
-      state.check?.packerId?'Verify packing':'Record packing checks',packingTime],
-    verified:['Packing',state.type==='delivery'?'Waiting for rider assignment':state.type==='pickup'?'Confirm counter pickup':'Dispatch branch transfer',state.check?.at],
+    ready:['Packing',state.check?.packerId?'Verify packing':'Record packing checks',packingTime],
+    verified:['Packing',state.type==='delivery'?'Assign Rider':state.type==='pickup'?'Confirm counter pickup':'Dispatch branch transfer',state.check?.at],
     assigned:[order.rider_name || 'Delivery Rider','Accept pickup',state.dispatch?.assignedAt],
     picked_up:[order.rider_name || 'Delivery Rider','Start delivery',state.dispatch?.pickedUpAt],
     out:[order.rider_name || 'Delivery Rider','Mark arrived'],
     arrived:[order.rider_name || 'Delivery Rider','Record delivery outcome'],
     failed:['Packing','Review delivery exception',state.deliveryFailure?.at],
     return_pending:['Packing','Inspect returned goods'],
-    delivered:['Packing','Close order',state.delivery?.at]
+    delivered:['Packing','Mark Completed',state.delivery?.at]
   };
-  const action=actions[status];
-  if (!action) return 'No pending handoff';
-  const [team,task,at]=action;
-  const minutes=at ? Math.max(0,Math.floor((Date.now()-Date.parse(at))/60000)) : null;
-  return [team,task,Number.isFinite(minutes)?minutes+' min':''].filter(Boolean).join(' · ');
+  return actions[status] || [];
 }
+function nextAction(order) {
+  const [team,task,at]=orderHandoff(order);
+  const minutes=at ? Math.max(0,Math.floor((Date.now()-Date.parse(at))/60000)) : null;
+  return [team,task,Number.isFinite(minutes)?minutes+' min':''].filter(Boolean).join(' · ') || 'No pending handoff';
+}
+
 function alertsList(alerts, controls) {
   if (!alerts.length) return '<p class="row-secondary">No open alerts in this view.</p>';
   return `<div class="alert-list">${alerts.map(item => `<div class="alert-row" data-type="${item.type}">${icon(alertIcon[item.type])}<div><p>${esc(item.message)}</p>
@@ -626,7 +627,7 @@ function businessSettings(){
   const suffix=saved?.printer_width==='76mm'?'?format=thermal':'';
   return headings('Business Settings','')+
     '<nav class="line-actions settings-index" aria-label="Settings sections">'+
-    [['settings-profile','Business profile'],['settings-access','Users & Roles'],['settings-locations','Brands, branches & counters'],['settings-print','Printing'],['settings-delivery','Delivery'],['assistant-settings','AI Assistant']]
+    [['settings-profile','Business profile'],['settings-access','Users & Roles'],['settings-locations','Brands, branches & counters'],['settings-print','Printing'],['location-defaults','Notifications'],['settings-delivery','Delivery'],['assistant-settings','AI Assistant']]
       .map(([id,label])=>'<a class="btn secondary" href="#'+id+'">'+esc(label)+'</a>').join('')+'</nav>'+
     (missing.length?'<p>Setup remaining · '+missing.join(', ')+'</p>':'')+
     '<section id="settings-access" class="panel panel-body"><h2>Users &amp; Roles</h2><div class="line-actions">'+
@@ -863,7 +864,7 @@ function getStaff(order, role) {
 function actionButton(label, action, id = '', style = 'secondary') {
   return button(label, 'action:' + action + ':' + esc(id), style);
 }
-function lineActions(order, line) {
+function lineActions(order, line, promotedLine) {
   const canMake = ['admin','production'].includes(user.role);
   const actions = [];
   const occasional = [];
@@ -875,7 +876,7 @@ function lineActions(order, line) {
   }
   if (canMake && order.status === 'preparing' && !order.state.needsAck && !line.ready) {
     actions.push(actionButton(line.assigneeId ? 'Change maker' : 'Assign maker','assign_maker', line.id));
-    if (line.assigneeId && user.role === 'production') actions.push(actionButton('Record preparation','line_ready',line.id,'primary'));
+    if (line.assigneeId && user.role === 'production' && line.id!==promotedLine) actions.push(actionButton('Record preparation','line_ready',line.id));
   }
   if (canMake && order.status === 'hold') actions.push(actionButton('Release for corrections','release_hold',line.id));
   if (canPack() && ['draft','submitted','preparing','ready','hold','verified'].includes(order.status))
@@ -887,14 +888,18 @@ function lineActions(order, line) {
   if (canMake && (user.role === 'admin' || line.makerId === user.id) && line.ready &&
       ['preparing','ready'].includes(order.status) && !order.state.check?.packerId)
     occasional.push(actionButton('Correct preparation details','correct_preparation',line.id));
-  if (occasional.length) actions.push('<details><summary>More</summary><div class="line-actions">'+occasional.join('')+'</div></details>');
+  if (occasional.length) actions.push('<div class="secondary-actions"><span>Cake line options</span><div class="line-actions">'+occasional.join('')+'</div></div>');
   return actions.join('');
 }
 function orderActions(order) {
   const state = order.state, status = order.status;
   const actions = [];
   const occasional=[];
-  const add = (label, action, style = 'secondary') => (style==='danger'?occasional:actions).push(actionButton(label,action,'',style));
+  let primary=null;
+  function add(label,action,style='secondary'){
+    if(style==='primary'&&!primary) primary={label,action};
+    else (style==='danger'?occasional:actions).push(actionButton(label,action,'',style==='primary'?'secondary':style));
+  }
   if (canPack()) {
     if (status === 'draft') add('Submit to Production','submit','primary');
     if (status === 'ready') {
@@ -939,10 +944,13 @@ function orderActions(order) {
     if(!state.archive && ['completed','delivered','returned','cancelled'].includes(status))
       occasional.push(actionButton('Archive order','archive_order','','danger'));
   }
-  if(occasional.length) actions.push('<details><summary>More</summary><div class="line-actions">'+occasional.join('')+'</div></details>');
-  return actions.join('');
+  return {primary,secondary:actions,exceptions:occasional};
 }
-function funds(order) {
+function canVerifyPayment(payment){
+  return !payment.verified_at && canPack() && (user.role==='admin' ||
+    payment.kind!=='refund' && (payment.kind!=='receipt'||payment.reporter_role!=='rider') && payment.reported_by!==user.id);
+}
+function funds(order,promotedPayment) {
   const m = order.money;
   if (!m || order.status === 'cancelled') return '';
   const paymentNames = { upi:'UPI', cash:'Cash', bank:'Bank', card:'Card', prepaid:'Prepaid' };
@@ -958,15 +966,16 @@ function funds(order) {
     </div><div class="line-actions">${buttons.join('')}</div>
     ${order.payments?.length ? `<div class="table-scroll"><table><thead><tr><th>Entry</th><th>Amount</th><th>Status</th><th>Staff</th></tr></thead><tbody>
       ${order.payments.map(payment => `<tr><td>${payment.kind === 'handover' ? 'Cash handover' : payment.kind==='refund'?'Company refund':paymentNames[payment.method] + ' receipt'}</td>
-      <td>${money(payment.amount)}</td><td>${payment.verified_at ? 'Verified' : 'Pending'} ${!payment.verified_at && canPack() && (payment.kind!=='refund'||user.role==='admin') && (payment.kind!=='receipt'||payment.reporter_role!=='rider'||user.role==='admin') && (user.role==='admin'||payment.reported_by !== user.id) ? actionButton('Verify Payment','verify_payment',payment.id) : ''}</td>
-      <td>${payment.kind==='receipt'&&payment.verified_at&&user.role==='admin'&&order.invoice_number?actionButton('Report refund','refund',payment.id):''}${payment.kind==='receipt'&&!payment.verified_at&&user.role==='rider'&&payment.reported_by===user.id?actionButton('Edit payment','edit_payment',payment.id):''}${invoiceLink(order)}${esc(payment.reporter_name)}${payment.verifier_name ? '<span class="row-secondary">Verified by ' + esc(payment.verifier_name) + '</span>' : ''}</td></tr>`).join('')}
+      <td>${money(payment.amount)}</td><td>${payment.verified_at ? 'Verified' : 'Pending'} ${payment.id!==promotedPayment && canVerifyPayment(payment) ? actionButton('Verify Payment','verify_payment',payment.id) : ''}</td>
+      <td>${payment.kind==='receipt'&&payment.verified_at&&user.role==='admin'&&order.invoice_number?actionButton('Report refund','refund',payment.id):''}${payment.kind==='receipt'&&!payment.verified_at&&user.role==='rider'&&payment.reported_by===user.id?actionButton('Edit payment','edit_payment',payment.id):''}${esc(payment.reporter_name)}${payment.verifier_name ? '<span class="row-secondary">Verified by ' + esc(payment.verifier_name) + '</span>' : ''}</td></tr>`).join('')}
       </tbody></table></div>` : ''}</section>`;
 }
 function documents(order) {
-  if (!(canPack() && order.state.check?.verifier && order.invoice_number)) return '';
+  const invoice=invoiceLink(order);
+  if(!invoice)return '';
   const base = '/print/' + encodeURIComponent(order.id) + '/';
   return `<section class="details-section"><h3>Documents</h3><div class="line-actions">
-    ${[['packing','Packing Slip']].map(([key,title]) =>
+    ${invoice}${(canPack() && order.state.check?.verifier?[['packing','Packing Slip']]:[]).map(([key,title]) =>
       `<a class="btn secondary" href="${base + key}?format=a4" target="_blank" rel="noopener">${icon('print')}${title} · A4</a><a class="btn secondary" href="${base + key}?format=thermal" target="_blank" rel="noopener">${title} · Thermal</a>`).join('')}
     </div></section>`;
 }
@@ -977,17 +986,36 @@ function showOrder(order) {
   const state = order.state;
   const rider = user.role === 'rider';
   const held = order.status === 'hold';
+  const {primary,secondary,exceptions}=orderActions(order);
+  const promotedLine=user.role==='production' && order.status==='preparing' && !state.needsAck ?
+    state.lines.find(line=>!line.ready && line.assigneeId) : null;
+  const promotedPayment=user.role==='admin' && ['delivered','completed'].includes(order.status) ?
+    order.payments?.find(canVerifyPayment) : null;
+  const step=promotedPayment ? {label:'Verify Payment',action:'verify_payment',id:promotedPayment.id,team:'Admin',task:'Review the pending payment'} :
+    promotedLine ? {label:'Record preparation',action:'line_ready',id:promotedLine.id,team:'Production',task:promotedLine.flavour+' · '+promotedLine.weight} :
+    primary;
+  if(promotedPayment && primary) secondary.unshift(actionButton(primary.label,primary.action));
+  const [team,task]=orderHandoff(order);
   openDialog(esc(order.number) + ' · ' + types[state.type], `
-    <div class="detail-top">${status(order)} ${order.money && order.status !== 'cancelled' ? payStatus(order) : ''} <span class="row-secondary">Revision ${order.revision}</span></div>
-    <p class="order-next">${esc(nextAction(order))}</p>
-    <div class="line-actions">${orderActions(order)}</div>
+    <section class="next-step" aria-labelledby="next-step-title">
+      <div class="detail-top">${status(order)} ${order.money && order.status !== 'cancelled' ? payStatus(order) : ''}</div>
+      <p class="next-step-due">${icon('clock')} Due ${esc(fmtStamp(order.due_at))} IST · ${esc(order.branch_name)}</p>
+      <div class="next-step-main">
+        <div><h3 id="next-step-title">Next step</h3>
+          <p><strong>${esc(step?.team || team || names[user.role])}</strong> · ${esc(step?.task || task || 'No pending handoff')}</p>
+        </div>
+        ${step ? actionButton(step.label,step.action,step.id,'primary') : ''}
+      </div>
+    </section>
+    ${secondary.length ? '<section class="secondary-actions"><h3>Order actions</h3><div class="line-actions">'+secondary.join('')+'</div></section>' : ''}
+    ${exceptions.length ? '<section class="secondary-actions"><h3>Corrections and exceptions</h3><div class="line-actions">'+exceptions.join('')+'</div></section>' : ''}
     ${state.cancellation ? '<p class="feedback">'+esc(state.cancellation.reason)+'</p>' : ''}
     ${rider && state.type === 'delivery' ? riderTimeline(order.status, previous) : ''}
     ${state.needsAck ? '<p class="feedback">Production must acknowledge the new revision before packing can continue.</p>' : ''}
     ${held ? '<p class="feedback">Packing is paused while Production corrects the held cake.</p>' : ''}
     <div class="detail-grid">
       ${user.role === 'production' ? rowBox('Brand',order.brand_name) : rowBox(rider ? 'Recipient' : 'Customer', rider ? state.recipient : state.customer, order.brand_name)}
-      ${rowBox('Due in IST',fmtStamp(order.due_at), order.branch_name)}
+      ${rowBox('Revision',String(order.revision))}
       ${!rider ? rowBox('Booked by',order.creator_name,order.booking_name) : ''}
       ${state.acceptedBy ? rowBox('Production accepted by',state.acceptedBy,state.acceptedAt ? fmtStamp(state.acceptedAt) : '') : ''}
       ${state.readyForPackingAt ? rowBox('Ready in Packing',fmtStamp(state.readyForPackingAt)+' IST') : ''}
@@ -1005,10 +1033,10 @@ function showOrder(order) {
       ${line.design || line.packaging || line.accessories ? '<span>' + [line.design,line.packaging,line.accessories].filter(Boolean).map(esc).join(' · ') + '</span>' : ''}
       ${line.assigneeName ? '<span>Assigned to ' + esc(line.assigneeName) + (line.originalAssignee && line.originalAssignee !== line.assigneeName ? ' · Originally ' + esc(line.originalAssignee) : '') + '</span>' : ''}
       ${line.ingredients ? '<span>Ingredient lots / actual use · ' + esc(line.ingredients) + '</span>' : ''}`}
-      ${(order.reservations||[]).filter(r=>r.line_id===line.id).map(r=>rowBox('Reserved · '+r.quantity, r.batch_reference,'Expiry '+r.expires_on+' · Available '+r.available)).join('')}<div class="line-actions">${lineActions(order,line)}</div></div>`).join('')}</section>
-    ${funds(order)}
+      ${(order.reservations||[]).filter(r=>r.line_id===line.id).map(r=>rowBox('Reserved · '+r.quantity, r.batch_reference,'Expiry '+r.expires_on+' · Available '+r.available)).join('')}<div class="line-actions">${lineActions(order,line,promotedLine?.id)}</div></div>`).join('')}</section>
+    ${funds(order,promotedPayment?.id)}
     ${button('Report a Problem','report-problem:'+esc(order.id),'ghost')}
-    ${invoiceLink(order)}${documents(order)}
+    ${documents(order)}
     ${order.evidence?.length ? `<section class="details-section"><h3>Private attachments</h3><div class="line-actions">
       ${order.evidence.map(item => `<a class="btn secondary" href="/api/orders/${esc(order.id)}/evidence/${esc(item.id)}" target="_blank" rel="noopener">${item.kind === 'delivery' ? 'Delivery proof' : 'Design photo'}</a>`).join('')}</div></section>` : ''}
     <details><summary>Order History</summary>${order.events?.length ? `<ul class="event-list">
@@ -1383,8 +1411,10 @@ async function refresh(quiet = false) {
             const fresh=await api('/api/orders/'+encodeURIComponent(shown));
             if (dialog.open && displayed.isConnected) {
               const position=dialog.scrollTop;
+              const action=dialog.contains(document.activeElement)?document.activeElement.dataset.click:null;
               showOrder(fresh);
               dialog.scrollTop=position;
+              if(action)dialog.querySelector('[data-click="'+CSS.escape(action)+'"]')?.focus({preventScroll:true});
             }
           }
         } catch(error) {
@@ -1826,9 +1856,10 @@ function invoiceView() {
     ${select('Booking counter','counter',[['','All booking locations'],...uniqueBy(context.scopes,'branch_id').map(s=>[s.branch_id,s.branch])],filters.counter)}
     <button class="btn primary" type="submit">Apply</button>${button('Clear','clear-filters','ghost')}</form>`;
   const r=reportKey===reportQuery()?reportData:null;
-  return headings('Invoice report','Issued documents and current verified balances.')+fields+(r?
+  const exports=r?'<div class="line-actions report-actions">'+['pdf','xlsx'].map(f=>'<a class="btn secondary" href="/api/invoice-report?'+esc(reportQuery())+'&amp;format='+f+'">'+(f==='pdf'?'Export PDF':'Export Excel (.xlsx)')+'</a>').join('')+'</div>':'';
+  return headings('Invoice report','Issued documents and current verified balances.')+fields+exports+(r?
     `<div class="metrics">${Object.entries({total:'Billed',paid:'Verified paid',pending:'Pending verification',due:'Due'}).map(([k,label])=>metric('money',label,money(r.totals[k]),'')).join('')}</div>
-    <section class="panel"><div class="panel-head"><h2>${r.rows.length} invoice${r.rows.length===1?'':'s'}</h2><div class="line-actions">${['pdf','xlsx'].map(f=>'<a class="btn secondary" href="/api/invoice-report?'+esc(reportQuery())+'&amp;format='+f+'">'+(f==='pdf'?'Export PDF':'Export Excel (.xlsx)')+'</a>').join('')}</div></div>
+    <section class="panel"><div class="panel-head"><h2>${r.rows.length} invoice${r.rows.length===1?'':'s'}</h2></div>
     ${r.rows.length?'<div class="table-scroll mobile-records"><table><thead><tr><th>Invoice</th><th>Order</th><th>Issued</th><th>Paid</th><th>Due</th></tr></thead><tbody>'+r.rows.map(o=>'<tr><td data-label="Invoice">'+invoiceLink({id:o.order_id,invoice_number:o.number})+'</td><td data-label="Order">'+esc(o.reference)+'</td><td data-label="Issued">'+fmtStamp(o.issued_at)+'</td><td data-label="Paid">'+money(o.paid)+'</td><td data-label="Due">'+money(o.due)+'</td></tr>').join('')+'</tbody></table></div>':empty('No matching invoices.')}</section>`:empty('Loading invoices…'));
 }
 

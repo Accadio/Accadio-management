@@ -8,6 +8,7 @@ import pwaWorker from '../public/pwa-worker.js';
 import smallIcon from '../public/icon-192.png';
 import largeIcon from '../public/icon-512.png';
 import inter from '../public/fonts/inter.woff2';
+import epilogue from '../public/fonts/epilogue.woff2';
 import manrope from '../public/fonts/manrope.woff2';
 import { changeFund } from './funds.js';
 import { drafts, saveDraft } from './drafts.js';
@@ -33,13 +34,14 @@ import { body, ensure, HttpError, limitedBytes, output, query, textField } from 
 import { PDFDocument } from 'pdf-lib';
 
 const assets = new Map([
-  ['/manifest.webmanifest',[JSON.stringify({id:'/',name:'ACCADIO Bakery Operations',short_name:'ACCADIO',start_url:'/',scope:'/',display:'standalone',theme_color:'#14392e',background_color:'#fafaf7',
+  ['/manifest.webmanifest',[JSON.stringify({id:'/',name:'ACCADIO Bakery Operations',short_name:'ACCADIO',start_url:'/',scope:'/',display:'standalone',theme_color:'#454e27',background_color:'#f7f2e8',
     icons:[192,512].map(size=>({src:'/icon-'+size+'.png',sizes:size+'x'+size,type:'image/png'}))}),'application/manifest+json']],
   ['/sw.js',[pwaWorker,'application/javascript']],
   ['/icon-192.png',[smallIcon,'image/png']],
   ['/icon-512.png',[largeIcon,'image/png']],
   ['/analytics-model.js',[analyticsModelSource,'application/javascript']],
   ['/accadio.png',[logo,'image/png']],
+  ['/epilogue.woff2',[epilogue,'font/woff2']],
   ['/inter.woff2',[inter,'font/woff2']],
   ['/manrope.woff2',[manrope,'font/woff2']],
   ['/', [page, 'text/html; charset=utf-8']],
