@@ -45,11 +45,10 @@ const pages = {
     production:['Production Reports','Use the date, brand and branch filters to review acceptance, prepared lines, pending work and wastage.'],
     rider:['Reports & Analytics','Review your own deliveries, returns and cash. Use the date, brand and branch filters to narrow the report.']
   },
-  alerts:{all:['Alerts','Review reminders for your workspace and open the source order. A cleared alert does not cancel the order.']},
+  alerts:{all:['Alerts','Use the bell icon on Home to review reminders for your workspace and open the source order. A cleared alert does not cancel the order.']},
   exceptions:{all:['Today’s Exceptions','Open an exception to review the responsible team and the next action. Earlier orders can stay here until resolved.']},
-  tv:{admin:['TV Mode','Choose the display scope in TV Mode settings. Return to the signed-in workspace before viewing private order details.']},
+  tv:{admin:['TV Mode','Use the TV icon on Overview to choose the display scope. Return to the signed-in workspace before viewing private order details.']},
   settings:{admin:['Business Settings','Manage business profile, branch hours, defaults, printing, staff access and Assistant Sources & Feedback. Changes take effect after Save.']},
-  inspect:{admin:['Switch Workspace','Choose a role, branch and staff member, then select View queue. This inspection is read-only.']}
 };
 
 const bookingRoles=['admin','packing'];
@@ -137,11 +136,6 @@ const forms = {
   'owner-profile-form': [['admin'],'Admin Account',{
     name:['Name','Required. The signed-in owner name shown in ACCADIO.'],contact:['Contact number or details','Optional owner contact.'],
     email:['Email','Optional email. Use a valid address.']
-  }],
-  'inspect-form': [['admin'],'Switch Workspace',{
-    role:['Workspace','Choose the operational workspace you need to inspect.'],
-    branch:['Branch','Filter the view to an authorised branch.'],
-    staff:['Staff member','Optionally show a specific staff member’s queue. Inspection is read-only.']
   }],
   'tv-settings': [['admin'],'TV Mode',{
     minutes:['Idle minutes','Required. Enter 1 to 120 minutes for the idle timer.']
@@ -358,10 +352,6 @@ const handbook = {
   settings: {
     terms:['business settings','printer width','brand names','opening hours','branch settings','business logo','change business profile','ezzu sources','model settings','default lead time'],
     tips:['Business Settings has business identity, branch details, stock and order defaults, printing, and Assistant Sources & Feedback. Review the correct branch and Save. Model credentials belong on the server.']
-  },
-  inspect: {
-    terms:['switch workspace','view a staff workspace','inspect staff queue','view as rider','read-only queue'],
-    tips:['Open Switch Workspace → select Workspace, Branch and Staff member → View queue. The inspected view is read-only and stays under your Admin sign-in.']
   },
   accounts: {
     title:'My Account', action:'my-account', terms:['my account','change password','lost password','password recovery','account settings'],

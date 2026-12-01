@@ -22,7 +22,7 @@ import printGuard from '../public/print-guard.js';
 import { currentUser, identity, signIn, signOut, unlockTv } from './auth.js';
 import { accountProfile, changePassword, changeStaff, redeemPasswordLink, staffDirectory } from './accounts.js';
 import { demoPassword, demoUsers } from './demo.js';
-import { changeOrder, createOrder, detail, findOrder, inspectWorkspace, reportOrders, workspace } from './orders.js';
+import { changeOrder, createOrder, detail, findOrder, reportOrders, workspace } from './orders.js';
 import { bugScreenshot, createBugReport, listBugReports, updateBugStatus } from './bug-reports.js';
 import { askEzzu } from './ezzu.js';
 import { ezzuSupport } from './ezzu-support.js';
@@ -98,7 +98,6 @@ async function handle(request, env) {
   if (path==='/api/ezzu' && method==='POST') return askEzzu(request,env,user,validImage);
   if (path==='/api/ezzu/support' && ['GET','POST'].includes(method) || path==='/api/ezzu/feedback' && method==='POST')
     return ezzuSupport(request,env,user,path);
-  if (path==='/api/workspace/inspect' && method==='GET') return output(await inspectWorkspace(env.DB,user,url.searchParams));
   if (path==='/api/bug-reports' && method==='GET') return listBugReports(env.DB,user,url.searchParams.get('mine')==='1');
   if (path==='/api/bug-reports' && method==='POST') return createBugReport(request,env.DB,user,validImage);
   const bug=/^\/api\/bug-reports\/([a-f0-9-]{36})\/(screenshot|status)$/.exec(path);

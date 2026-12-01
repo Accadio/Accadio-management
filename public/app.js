@@ -60,17 +60,20 @@ const status = order => '<span class="status status-' + order.status + '">' + st
 const payStatus = order => '<span class="status status-' + (order.money.due ? 'due">Pending Payment' : 'paid">Paid') + '</span>';
 const initials = str => str.split(' ').slice(0, 2).map(part => part[0]).join('');
 const menu = {
-  admin: [['home','home','Overview'],['orders','board','Orders'],['stock','box','Ready Stock'],['delivery','truck','Delivery'],['shift','clock','Rider shifts'],['invoices','board','Invoice report'],['cash','money','Receivables & Cash'],['reports','chart','Reports & Analytics'],['alerts','bell','Alerts'],['exceptions','clock','Today’s Exceptions'],['tv','tv','TV Mode'],['settings','gear','Business Settings'],['inspect','board','Switch Workspace']],
-  packing: [['home','home','Packing Home'],['orders','board','Order Queue'],['dispatch','dispatch','Dispatch'],['branch','box','Branch Orders'],['stock','box','Ready Stock'],['invoices','board','Invoice report'],['reports','chart','Packing Reports'],['alerts','bell','Alerts'],['exceptions','clock','Today’s Exceptions']],
-  production: [['home','home','Production Home'],['orders','calendar','Production Sheet'],['branch','box','Branch Orders'],['stock','box','Ready Stock'],['reports','chart','Production Reports'],['alerts','bell','Alerts'],['exceptions','clock','Today’s Exceptions']],
-  rider: [['home','home','Rider Home'],['delivery','truck','My Deliveries'],['shift','clock','My Shift'],['cash','money','Cash Settlements'],['reports','chart','Reports & Analytics'],['alerts','bell','Alerts'],['exceptions','clock','Today’s Exceptions']]
+  admin: [['home','home','Overview'],['orders','board','Orders'],['stock','box','Ready Stock'],['delivery','truck','Delivery'],['shift','clock','Rider shifts'],['invoices','board','Invoice report'],['cash','money','Receivables & Cash'],['reports','chart','Reports & Analytics'],['exceptions','clock','Today’s Exceptions'],['settings','gear','Business Settings']],
+  packing: [['home','home','Packing Home'],['orders','board','Order Queue'],['dispatch','dispatch','Dispatch'],['branch','box','Branch Orders'],['stock','box','Ready Stock'],['invoices','board','Invoice report'],['reports','chart','Packing Reports'],['exceptions','clock','Today’s Exceptions']],
+  production: [['home','home','Production Home'],['orders','calendar','Production Sheet'],['branch','box','Branch Orders'],['stock','box','Ready Stock'],['reports','chart','Production Reports'],['exceptions','clock','Today’s Exceptions']],
+  rider: [['home','home','Rider Home'],['delivery','truck','My Deliveries'],['shift','clock','My Shift'],['cash','money','Cash Settlements'],['reports','chart','Reports & Analytics'],['exceptions','clock','Today’s Exceptions']]
 };
 const roleIcon = { admin: 'chart', packing: 'box', production: 'cake', rider: 'truck' };
 const alertIcon = { ready: 'check', overdue: 'clock', design: 'calendar', revision: 'board', failed: 'alert', cash: 'money' };
-let inspectionSelection = {role:'production',branch:'',staff:''};
-let inspection = null;
+function destinationLabel(role,key){
+  if(key==='alerts') return 'Alerts';
+  if(key==='tv' && role==='admin') return 'TV Mode';
+  return menu[role]?.find(([route])=>route===key)?.[2];
+}
 const ezzu = createEzzuChat({api, context:()=>({
-  assistantName:context?.assistantName, role:user?.role, accountId:user?.id, test:Boolean(demo?.enabled), key:current, screen:menu[user?.role]?.find(([key])=>key===current)?.[2],
+  assistantName:context?.assistantName, role:user?.role, accountId:user?.id, test:Boolean(demo?.enabled), key:current, screen:destinationLabel(user?.role,current),
   order:ezzuPageOrder(),
   scopes:context?.scopes, images:context?.ezzuImages, selectedBranch, selectedBrand, selectedCounter:filters.counter
 }),act:useEzzuAction,accountChanged:reloadWorkspaceAccount});
@@ -98,7 +101,7 @@ let connectionStatus = navigator.onLine ? 'Live' : 'Offline';
 function showConnection(status) {
   connectionStatus = status;
   const indicator = document.querySelector('#connection-status');
-  if (indicator && indicator.textContent!==status) indicator.textContent = status;
+  if (indicator) indicator.textContent = status==='Live'?'':status;
   ezzu.connection(status);
 }
 const tvDraftStorage = 'accadio-tv-draft';
@@ -127,7 +130,10 @@ const check = (label, name, attrs = '') => `<label class="check wide"><input typ
 const select = (label, name, options, chosen = '', required = false) => `<label>${label}<select aria-label="${esc(label)}" name="${name}"${required ? ' required' : ''}>${options.map(([value, title]) => `<option value="${esc(value)}"${value === chosen ? ' selected' : ''}>${esc(title)}</option>`).join('')}</select></label>`;
 const empty = message => `<p class="empty">${message}</p>`;
 const listPart = (heading, rows, options = {}) => `<section class="panel"><div class="panel-head"><div><h2>${heading}</h2>${options.sub ? '<p>' + options.sub + '</p>' : ''}</div>${options.extra ?? ''}</div>${options.filters ?? ''}${orderTable(rows, options)}</section>`;
-const alertNav = () => button('View alerts', 'nav:alerts', 'ghost');
+function homeIcon(key,symbol,label,badge=false){
+  return '<button type="button" class="icon-btn home-shortcut" data-click="nav:'+key+'" aria-label="'+esc(label)+'" title="'+esc(label)+'">'+
+    icon(symbol)+(badge?'<span class="unread-dot" aria-hidden="true"></span>':'')+'</button>';
+}
 
 async function api(path, options = {}) {
   const { data, file, multipart, method, signal, onFrame } = options;
@@ -248,14 +254,14 @@ function render({ preserve = false, slide = false } = {}) {
   const counts=new Map(Array.from(app.querySelectorAll('.metric'),el=>[el.querySelector('h2').textContent,el.querySelector('strong').textContent]));
   const previousNav = slide ? app.querySelector('.nav.active')?.getBoundingClientRect().top : null;
   const items = menu[user.role];
-  const active = items.find(([key]) => key === current) ?? items[0];
+  const active = destinationLabel(user.role,current) || items[0][2];
   const pending = visibleAlerts().length;
   const brands = uniqueBy(context.scopes, 'brand_id');
   const branches = uniqueBy(context.scopes.filter(item => !selectedBrand || item.brand_id === selectedBrand), 'branch_id');
   app.innerHTML = `<div class="shell ${menuOpen ? 'menu-open' : ''}"><button class="backdrop" type="button" data-click="menu" aria-label="Close menu" ${menuOpen ? '' : 'hidden'}></button>
     <aside class="sidebar"><div class="sidebar-brand">${brand()}<button class="mobile-nav-close" data-click="menu" type="button" aria-label="Close workspace menu">${icon('close')}</button></div>
       <div><span class="sidebar-label">Workspace</span><div class="side-workspace">${icon(roleIcon[user.role])}<div><strong>${names[user.role]}</strong><span>${user.role==='admin' ? 'Admin access' : 'Staff access'}</span></div></div></div>
-      <nav id="workspace-navigation" aria-label="Workspace navigation">${items.map(([key, symbol, label]) => `<button type="button" class="nav ${current === key ? 'active' : ''}" ${current === key ? 'aria-current="page"' : ''} data-click="nav:${key}"><span class="nav-indicator" aria-hidden="true"></span>${icon(symbol)}${label}${key === 'alerts' && pending ? '<span class="count">' + pending + '</span>' : ''}</button>`).join('')}</nav>
+      <nav id="workspace-navigation" aria-label="Workspace navigation">${items.map(([key, symbol, label]) => `<button type="button" class="nav ${current === key ? 'active' : ''}" ${current === key ? 'aria-current="page"' : ''} data-click="nav:${key}"><span class="nav-indicator" aria-hidden="true"></span>${icon(symbol)}${label}</button>`).join('')}</nav>
       <div class="side-foot"><div class="user-box"><span class="avatar">${esc(initials(user.name))}</span><div><strong>${esc(user.name)}</strong><small>${names[user.role]}</small></div></div>
         ${user.role==='admin'?button('Bug Reports','bug-reports','nav','alert'):''}
         ${button('Report a Problem','report-problem','nav','alert')}
@@ -264,16 +270,18 @@ function render({ preserve = false, slide = false } = {}) {
         <button class="nav" type="button" data-click="signout">${icon('exit')} Sign out</button></div>
     </aside>
     <div><header class="mast"><button type="button" class="btn menu-button" aria-label="Workspace menu" aria-controls="workspace-navigation" aria-expanded="${menuOpen}" data-click="menu">${icon('menu')}<span>Menu</span></button>
-      <div class="crumb"><span>Bakery operations</span>${icon('chevron')}<strong>${active[2]}</strong></div>
+      <div class="crumb"><span>Bakery operations</span>${icon('chevron')}<strong>${active}</strong></div>
       <div class="mast-actions">${user.role==='admin' && current==='home' ? `<form id="home-search"><input aria-label="Search orders" id="home-query" type="search" placeholder="Search orders" required><button type="submit" aria-label="Find orders" class="icon-btn">${icon('search')}</button></form>
-          ${button('Alerts ('+pending+')','nav:alerts','secondary','bell')}${button('Open TV Mode','nav:tv','primary','tv')}<details class="account-menu"><summary>${esc(initials(user.name))}</summary><div><strong>${esc(user.name)}</strong>${button('Sign out','signout','ghost')}</div></details>` : ''}${demo?.enabled ? '<span class="demo-badge">Test workspace</span>' : ''}
-        <span id="connection-status" class="row-secondary" role="status">${connectionStatus}</span>
+        ` : ''}
+        ${current==='home' ? homeIcon('alerts','bell',pending?'Alerts ('+pending+' unread)':'Alerts',pending>0) : ''}
+        ${current==='home' && user.role==='admin' ? homeIcon('tv','tv','TV Mode') : ''}
+        <span id="connection-status" class="row-secondary" role="status">${connectionStatus==='Live'?'':connectionStatus}</span>
         <button type="button" class="icon-btn" aria-label="Refresh" title="Refresh" data-click="refresh">${icon('refresh')}</button>
-        ${current !== 'inspect' && canPack() && (current !== 'home' || user.role === 'admin') && context.scopes.length ? button('New order', 'new', 'primary', 'plus') : ''}</div>
+        ${canPack() && (current !== 'home' || user.role === 'admin') && context.scopes.length ? button('New order', 'new', 'primary', 'plus') : ''}</div>
     </header>
     <main id="content" class="main">
       <div class="context"><span class="context-date">${icon('calendar')}${fmtDate(context.today)} · IST</span>
-        ${current!=='inspect' && (user.role !== 'rider' || current==='reports') ? `<div class="context-tools">
+        ${(user.role !== 'rider' || current==='reports') ? `<div class="context-tools">
           <select id="brand-filter" aria-label="Filter by brand"><option value="">All brands</option>${brands.map(item => `<option value="${esc(item.brand_id)}"${selectedBrand === item.brand_id ? ' selected' : ''}>${esc(item.brand)}</option>`).join('')}</select>
           <select id="branch-filter" aria-label="Filter by fulfilment branch"><option value="">All branches</option>${branches.map(item => `<option value="${esc(item.branch_id)}"${selectedBranch === item.branch_id ? ' selected' : ''}>${esc(item.branch)}</option>`).join('')}</select>
         </div>` : ''}
@@ -318,7 +326,7 @@ function home() {
   const due = orders.filter(order => ['completed','delivered'].includes(order.status) && order.money?.due);
   const studio = `<section class="panel fin-mini"><h2>Customer receivables</h2><strong>${money(explicitTotals(due))}</strong><span>${due.length} delivered order${due.length === 1 ? '' : 's'} with a balance due</span></section>`;
   const count = (symbol, label, rows, note, target) => metric(symbol, label, rows.length, note, target);
-  const alertPanel = `<section class="panel"><div class="panel-head"><div><h2>Needs attention</h2><p>Open workflow alerts</p></div>${alertNav()}</div><div class="panel-body">${alertsList(visibleAlerts().slice(0, 4), false)}</div></section>`;
+  const alertPanel = `<section class="panel"><div class="panel-head"><div><h2>Needs attention</h2><p>Open workflow alerts</p></div></div><div class="panel-body">${alertsList(visibleAlerts().slice(0, 4), false)}</div></section>`;
   if (user.role === 'rider') {
     const todo = orders.filter(order => ['assigned','picked_up','out','arrived','failed','return_pending'].includes(order.status));
     return shiftView() + `
@@ -561,7 +569,6 @@ function view() {
   const prod = user.role === 'production';
   if (current === 'stock') return stockView();
   if (current === 'home') return home();
-  if (current === 'inspect' && user.role==='admin') return inspectionView();
   if (current === 'exceptions') return exceptionView(orders);
   if (current === 'orders' || current === 'branch' || current === 'dispatch') {
     const rows = current === 'branch' ? orders.filter(order => order.state.type === 'branch') :
@@ -758,31 +765,6 @@ function openDialog(title, contents, layout = '') {
   ezzu.updateContext();
   chatFocus?.focus({preventScroll:true});
 }
-function inspectionView() {
-  const branches=uniqueBy(context.scopes,'branch_id').map(scope=>[scope.branch_id,scope.branch]);
-  const {role,branch,staff}=inspectionSelection;
-  const banner=inspection?.selected ? 'Viewing '+inspection.selected+'’s '+(role==='rider'?'rider queue':'workspace')+' as Admin' :
-    'Viewing '+names[role]+' as Admin';
-  return headings('Switch Workspace','')+
-    '<section class="panel"><div class="panel-head inspection-banner"><div><h2>'+esc(banner)+'</h2><p>Read-only queue</p></div>'+
-    button('Back to Admin','nav:home','primary')+'</div>'+
-    '<form id="inspect-form" class="filters">'+select('Workspace','role',[['admin','Admin'],['production','Production'],['packing','Packing'],['rider','Delivery Rider']],role)+
-    select('Branch','branch',[['','All authorised branches'],...branches],branch)+
-    select('Staff member','staff',[['','Everyone'],...(inspection?.staff||[]).map(item=>[item.id,item.name])],staff)+
-    '<button class="btn secondary" type="submit">View queue</button>'+settingsFeedback+'</form>'+
-    (inspection?.orders.length ? '<div class="table-scroll"><table><thead><tr><th>Order</th><th>Brand and branch</th><th>Due in IST</th><th>Status</th><th>Next Action</th></tr></thead><tbody>'+
-      inspection.orders.map(order=>'<tr><td>'+esc(order.number)+'</td><td>'+esc(order.brand_name+' · '+order.branch_name)+'</td><td>'+
-      fmtStamp(order.due_at)+'</td><td>'+status(order)+'</td><td>'+esc(nextAction(order))+'</td></tr>').join('')+'</tbody></table></div>' :
-      empty(inspection?'No orders in this queue.':'Loading queue…'))+'</section>';
-}
-async function refreshInspection(selection=inspectionSelection, submitted=false) {
-  const next=await api('/api/workspace/inspect?'+new URLSearchParams(selection),{signal:AbortSignal.timeout(10000)});
-  if (!submitted && app.querySelector('#inspect-form[data-editing]')) return;
-  if (current!=='inspect' || selection!==inspectionSelection || JSON.stringify(next)===JSON.stringify(inspection)) return;
-  inspection=next;
-  if (!dialog.open) render({preserve:true});
-  else renderQueued=true;
-}
 function problemForm(orderId='', description='', orderNumber='', sourceScreen=current, fromEzzu=false) {
   const orders=context.orders.map(order=>[order.id,order.number]);
   const linkedNumber=detailOrder?.id===orderId ? detailOrder.number : orderNumber;
@@ -864,7 +846,7 @@ async function showBugReports(manage=false,ticket='') {
   const rows=ticket?reports.filter(row=>row.id===ticket):reports;
   openDialog(manage?'Bug Reports':'My reports',button('Report a Problem','report-problem','primary')+
     (rows.length ? rows.map(row=>`<section class="details-section"><h3>Ticket ${esc(row.id.slice(0,8).toUpperCase())} · ${esc(row.status)}</h3>
-      <p>${esc(row.description)}</p><small>${esc(row.reporter_name)} · ${names[row.workspace]} · ${esc(menu[row.workspace]?.find(([key])=>key===row.screen)?.[2] || row.screen)} · ${fmtStamp(row.created_at)} IST</small>
+      <p>${esc(row.description)}</p><small>${esc(row.reporter_name)} · ${names[row.workspace]} · ${esc(destinationLabel(row.workspace,row.screen) || row.screen)} · ${fmtStamp(row.created_at)} IST</small>
       <div class="line-actions">${row.order_number ? (manage ? orderLink({id:row.order_id,number:row.order_number}) : '<span>'+esc(row.order_number)+'</span>') : ''}
       ${row.attachment ? '<a class="btn secondary" href="/api/bug-reports/'+encodeURIComponent(row.id)+'/screenshot">Download screenshot</a>' : ''}</div>
       ${manage ? '<form class="bug-status-form line-actions" data-id="'+esc(row.id)+'">'+select('Status','status',['New','In Progress','Resolved'].map(s=>[s,s]),row.status)+
@@ -1346,7 +1328,6 @@ async function refresh(quiet = false) {
   if (refreshRunning || !user || tvPending || tv.isActive()) return;
   refreshRunning = true;
   try {
-    if(current==='inspect' && !app.querySelector('#inspect-form[data-editing]')) await refreshInspection();
     const next = await api('/api/workspace',{signal:AbortSignal.timeout(10000)});
     if(next.accountId!==user.id || next.workspaceRole!==user.role || next.workspaceDemo!==context.workspaceDemo)
       return await reloadWorkspaceAccount();
@@ -1364,7 +1345,6 @@ async function refresh(quiet = false) {
       return;
     }
     if(quiet && current==='settings' && app.querySelector('form[data-editing]')) return;
-    if(current==='inspect' && app.querySelector('#inspect-form[data-editing]')) return;
     const previousVersions=new Map(context.orders.map(o=>[o.id,o.version]));
     changedRows.push(...next.orders.filter(order=>previousVersions.get(order.id)!==order.version).map(order=>order.id));
     if(current==='reports') analyticsCache=null;
@@ -1435,7 +1415,7 @@ function animateChangedRows() {
   }
 }
 function nav(target) {
-  if (menu[user.role].some(([key]) => key === target)) {
+  if (destinationLabel(user.role,target)) {
     analyticsCache=null;analyticsPending=null;
     current = target;
     filters = {};
@@ -1444,7 +1424,6 @@ function nav(target) {
     revealWorkspace();
     if(target==='invoices')void loadInvoices();
     if (target === 'stock') void loadStock();
-    if (target === 'inspect') void refresh();
     document.querySelector('#content h1')?.setAttribute('tabindex','-1');
     document.querySelector('#content h1')?.focus();
   }
@@ -1584,10 +1563,6 @@ document.addEventListener('click', async event => {
 });
 document.addEventListener('change', event => {
   const field = event.target;
-  if (field.form?.id==='inspect-form') {
-    field.form.dataset.editing='true';
-    if (['role','branch'].includes(field.name)) field.form.elements.staff.value='';
-  }
   if(field.name==='branchId' && field.form?.id==='shift-form')shiftOptions(field.form);
   if (field.id === 'brand-filter') { selectedBrand = field.value; selectedBranch = ''; render(); }
   if (field.id === 'branch-filter') { selectedBranch = field.value; render(); }
@@ -1615,14 +1590,6 @@ document.addEventListener('submit', event => {
   if(form.id==='shift-form'){event.preventDefault();return runForm(form,()=>submitShift(form));}
   if (form.id === 'login-form') return logInForm(event);
   event.preventDefault();
-  if(form.id==='inspect-form') return runForm(form,async()=>{
-    const selection=Object.fromEntries(new FormData(form));
-    if(selection.role==='admin') return nav('home');
-    const previous=inspectionSelection;
-    inspectionSelection=selection;
-    try { await refreshInspection(selection,true); delete form.dataset.editing; }
-    catch(error) { if(inspectionSelection===selection) inspectionSelection=previous; throw error; }
-  });
   if(form.id==='ezzu-provider-test')return runForm(form,async()=>{
     const result=await api('/api/ezzu/support',{data:{action:'test-provider'}});
     form.querySelector('#ezzu-provider-result').textContent=result.state==='connected'?'Connection verified.':
@@ -2035,12 +2002,10 @@ function saveView() {
     active?.dataset.order && app.contains(active) ? ['data-order',active.dataset.order] :
     active?.dataset.click && app.contains(active) ? ['data-click',active.dataset.click] : null;
   const selection=typeof active?.selectionStart==='number' ? [active.selectionStart,active.selectionEnd,active.selectionDirection] : null;
-  return { focus, selection, accountOpen:app.querySelector('.account-menu')?.open, homeQuery:document.querySelector('#home-query')?.value, y:window.scrollY, fields:controls(document.querySelector('#filter-form')),
+  return { focus, selection, homeQuery:document.querySelector('#home-query')?.value, y:window.scrollY, fields:controls(document.querySelector('#filter-form')),
     tables:Array.from(app.querySelectorAll('.table-scroll'), wrapper => wrapper.scrollLeft) };
 }
 function restoreView(saved, { focus = true } = {}) {
-  const account=app.querySelector('.account-menu');
-  if(account && saved.accountOpen)account.open=true;
   const search=document.querySelector('#home-query');
   if(search && saved.homeQuery!==undefined) search.value=saved.homeQuery;
   const filter = document.querySelector('#filter-form');
@@ -2101,7 +2066,7 @@ async function restoreDraft() {
     const { draft, photo } = await api('/api/tv/draft/restore',{data:{draftId}});
     sessionStorage.removeItem(tvDraftStorage);
     if (!draft) return;
-    if (menu.admin.some(([key]) => key === draft.current)) current = draft.current;
+    if (destinationLabel('admin',draft.current)) current = draft.current;
     if (current === 'stock') void loadStock();
     selectedBrand = draft.selectedBrand;
     selectedBranch = draft.selectedBranch;
@@ -2160,8 +2125,6 @@ function privacyShield(visible) {
 }
 function clearWorkspace() {
   ezzu.clear();
-  inspection=null;
-  inspectionSelection={role:'production',branch:'',staff:''};
   reportData=null;reportKey='';reportRequest++;
   user = null;
   context = null;

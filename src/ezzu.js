@@ -78,12 +78,6 @@ const guide = {
       'Aalude role-um branch access-um Staff & Access-il nokkuka. Maatangal avide save cheyyuka.',
       'ജീവനക്കാരന്റെ റോളും ബ്രാഞ്ച് അനുമതികളും Staff & Access-ൽ പരിശോധിച്ച് മാറ്റങ്ങൾ അവിടെ സൂക്ഷിക്കുക.'],
     [['Staff & Access','staff-access']]
-  ],
-  inspect: [
-    ['Choose the workspace, branch and staff member to inspect their read-only queue as Admin.',
-      'Workspace, branch, staff member select cheythu Admin aayi read-only queue kaanuka.',
-      'വർക്ക്‌സ്‌പേസ്, ബ്രാഞ്ച്, ജീവനക്കാരൻ എന്നിവ തിരഞ്ഞെടുത്ത് Admin ആയി ക്യൂ കാണുക.'],
-    [['Switch Workspace','nav:inspect'],['View queue','']]
   ]
 };
 
@@ -295,11 +289,11 @@ async function buildAnswer({data,image},env,user,runtime) {
   }
   if(/password|reset token|api key|session secret|പാസ്‌?വേഡ്|പാസ്‌?വേർഡ്|password hash|bearer\s/i.test(q))
     return output(genericAnswer(admin&&/staff|reset|employee|rider|password of|password for/.test(q)?'reset':'account',lang));
-  if(/switch workspace|inspect .*queue|view .*workspace/.test(q)) {
-    if(admin) return output(genericAnswer('inspect',lang));
-    return local(['Switch Workspace is available to Admin/Owner.','Switch Workspace Admin/Owner-inu aanu.',
-      'Switch Workspace Admin/Owner-ന് ലഭ്യമാണ്.'],[],{topic:'inspect'});
-  }
+  if(/switch workspace|inspect .*queue|view .*workspace/.test(q))
+    return local(['Open the work area from your menu to see the records available to your own account.',
+      'Ningalude account-il kaanaan pattunna records menu-il ninnum thurakkuka.',
+      'നിങ്ങളുടെ അക്കൗണ്ടിന് ലഭ്യമായ രേഖകൾ മെനുവിൽ നിന്ന് തുറക്കുക.'],
+      [link(...workspaceStart[user.role])]);
   if(!admin && /direct company upi|daily clos|staff access|closing balance/.test(q))
     return local(['That workspace information is available to Admin/Owner.','Aa workspace information Admin/Owner-inu aanu.',
       'ആ വർക്ക്‌സ്‌പേസ് വിവരം Admin/Owner-ന് ലഭ്യമാണ്.'],[],{topic:'admin'});

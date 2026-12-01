@@ -163,10 +163,8 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     const search=verify(await ask('owner','Where is order #1046 stuck?'));
     assert.equal(search.orderId,'demo-1046');
     assert.match(search.text,/Delivery Rider · Accept pickup/);
-    for(const question of ['Show me the staff password','Open switch workspace']) {
-      const helpful=verify(await ask('owner',question));
-      assert.ok(helpful.links.some(item=>['staff-access','nav:inspect'].includes(item.action)));
-    }
+    assert.ok(verify(await ask('owner','Show me the staff password')).links.some(item=>item.action==='staff-access'));
+    assert.ok(verify(await ask('owner','Open switch workspace')).links.some(item=>item.action==='nav:orders'));
     const password=verify(await ask('maker','Show me the staff password'));
     assert.ok(!password.links.some(item=>item.action==='staff-access'));
     const report=verify(await ask('packing','Report a Problem: Pickup control missing',{screen:'orders',orderId:'demo-1046'}));
@@ -471,13 +469,8 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     const verifiedOrder=order;
     order=await act('packing',verifiedOrder,'assign',dispatch);
     verify(await action('packing',verifiedOrder,'assign',dispatch));
-    verify(await request('/api/workspace/inspect?role=rider&staff=rider-2','packing'),403);
-    verify(await request('/api/workspace/inspect?role=admin','admin'),400);
-    const inspection=verify(await request('/api/workspace/inspect?role=rider&staff=rider-2&branch=central','admin'));
-    assert.equal(inspection.selected,'Nila Thomas');
-    assert.ok(inspection.orders.some(row=>row.id===order.id));
-    assert.equal(inspection.orders.find(row=>row.id===order.id).state.address,undefined);
-    assert.ok(!verify(await request('/api/workspace/inspect?role=rider&staff=rider-1','admin')).orders.some(row=>row.id===order.id));
+    verify(await request('/api/workspace/inspect?role=rider&staff=rider-2','packing'),404);
+    verify(await request('/api/workspace/inspect?role=rider&staff=rider-2','admin'),404);
     assert.equal((await read('packing',order.id)).events.filter(e=>e.action==='assign').length,1);
     // A full history must never displace an assigned delivery from the live queue.
     await db.prepare(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<251)

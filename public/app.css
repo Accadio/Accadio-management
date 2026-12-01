@@ -88,7 +88,6 @@ small { font-size: .82rem; }
 .crumb .icon { width: 16px; color: var(--muted); }
 .crumb span { color: var(--muted); }
 .mast-actions { display: flex; gap: 9px; align-items: center; margin-left: auto; }
-.demo-badge { padding: 4px 9px; border-radius: 99px; background: #e8efe2; color: #3a563b; font-weight: 650; font-size: .75rem; white-space: nowrap; }
 .menu-button { display: none; }
 .main { padding: 25px clamp(18px,3.15vw,44px) 39px; max-width: 1540px; margin: 0 auto; }
 .context { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 17px; }
@@ -483,7 +482,7 @@ tbody, input,select,textarea{background:white}
   .panel > .panel-head:first-child { border-radius: inherit; }
   .operations-charts .panel-body { padding-top: 15px; }
   .side-workspace, .secondary, .light, .order-link { color: #267853; }
-  .demo-badge, .nav .count, .booking-summary { background: #effdf7; color: #31805c; }
+  .nav .count, .booking-summary { background: #effdf7; color: #31805c; }
   .context-date, .row-secondary, .metric h2 { color: var(--muted); }
   .shell td, .dialog-content td { background: #fff; border-color: #e3efe9; }
   .dialog-head { background: linear-gradient(120deg, #fbfffdf5, #e4fcf1ed); }
@@ -593,10 +592,6 @@ tbody, input,select,textarea{background:white}
   .mast-actions {align-items:center}
   #home-search {display:flex;align-items:center;gap:3px}
   #home-query {width:clamp(115px,17vw,250px)}
-  .account-menu {position:relative}
-  .account-menu summary {list-style:none;cursor:pointer;border-radius:50%;padding:8px;background:#deeee2;font-weight:700}
-  .account-menu[open]>div {position:absolute;z-index:4;right:0;top:100%;background:white;border:1px solid #d6e3d8;border-radius:12px;padding:12px;width:max-content}
-  .account-menu strong {display:block}
   .metric {min-height:106px}
   dialog.invoice-drawer[open],dialog[open] {animation-duration:680ms}
   .tv-metrics {animation-duration:900ms}
@@ -611,10 +606,6 @@ tbody, input,select,textarea{background:white}
   details[open]> :not(summary){animation:accadio-expand 640ms var(--ease-out)}
   @keyframes accadio-expand {from{opacity:.6;translate:0 -3px}to{opacity:1;translate:0 0}}
 }
-.account-menu{position:relative;z-index:3}
-.account-menu summary{display:grid;place-items:center;list-style:none;width:36px;height:36px;border:1px solid #c8dacf;background:#e7f2e9;border-radius:50%;font-weight:650;cursor:pointer}
-.account-menu summary::-webkit-details-marker{display:none}
-.account-menu>div{position:absolute;right:0;top:calc(100% + 6px);min-width:160px;background:#fff;padding:12px;border:1px solid var(--line);border-radius:12px;box-shadow:var(--clear-edge);display:grid}
 
 .sidebar { scrollbar-width:none; }
 .sidebar::-webkit-scrollbar { display:none; }
@@ -1043,3 +1034,11 @@ body:has(#ezzu-widget:popover-open) #notice { right:135px; }
 }
 .ezzu-form .ezzu-starters button::after { display:none; }
 #ezzu-provider-test p { margin:0; }
+
+/* Home shortcuts retain their names for assistive technology. */
+.home-shortcut { position:relative; }
+.home-shortcut .unread-dot {
+  position:absolute; inset:7px 7px auto auto; width:7px; height:7px;
+  border-radius:50%; background:#207855; box-shadow:0 0 0 2px #fff;
+}
+#connection-status:empty { display:none; }

@@ -10,7 +10,7 @@ const feedbackTopics={
   order:'Order entry', packing:'Packing and dispatch', production:'Production and preparation',
   orderStatus:'Order status and handoff', stock:'Ready Stock',addStock:'Adding Ready Stock', shift:'Rider shift',
   cash:'Rider payments and handover',adminCash:'Receivables and settlements',admin:'Exceptions and settings',
-  account:'My Account',reset:'Account recovery',access:'Staff access',inspect:'Switch Workspace',
+  account:'My Account',reset:'Account recovery',access:'Staff access',inspect:'Workspace help',
   hours:'Changing branch hours',problem:'Problem reporting',general:'General questions',grounded:'Public web searches',
   forms:'Screen and form help',handbook:'ACCADIO app guide',intro:'About the ACCADIO app',sources:'Official ACCADIO sources',codex:'Codex requests',practice:'Practice walkthroughs',
   documents:'Invoices and documents',reports:'Reports and analytics',other:'Other ACCADIO help'
