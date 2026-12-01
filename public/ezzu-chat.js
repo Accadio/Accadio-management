@@ -6,30 +6,34 @@ const suggestions = {
 };
 
 const replyStatus = {
-  gemini:'Google Gemini', grounded:'Google Search · Sources below', official:'Approved ACCADIO public sources',
+  live:'Live reply', gemini:'Google Gemini', grounded:'Google Search · Sources below', official:'Approved ACCADIO public sources',
   'built-in':'Built-in ACCADIO help'
 };
 const providerDiagnostics = {
-  'key-missing':'Gemini key not loaded',
-  'model-invalid':'Invalid Gemini model name',
-  'http-400':'Gemini rejected the request (HTTP 400)',
-  'http-401':'Gemini rejected the credentials (HTTP 401)',
-  'http-403':'Gemini access denied (HTTP 403)',
-  'http-404':'Gemini model unavailable (HTTP 404)',
-  'http-429':'Gemini quota or rate limit (HTTP 429)',
-  'invalid-response':'Unreadable Gemini response',
-  'output-limit':'Gemini hit its output limit',
-  'empty-reply':'Gemini returned no usable text',
-  timeout:'Gemini request timed out',
-  network:'The ACCADIO server could not reach Gemini',
-  'search-disabled':'Google Search is disabled',
-  unverified:'Google Search returned no verifiable sources',
-  busy:'Assistant is busy. Try again in a minute.'
+  'provider-invalid':'Set EZZU_PROVIDER to gemini, openai, or groq.',
+  'key-missing':'API key is missing from the deployed server.',
+  'key-invalid':'The provider rejected the API key.',
+  'model-invalid':'The configured model name is invalid.',
+  'http-400':'The provider rejected the request (HTTP 400). Check model compatibility.',
+  'http-401':'The provider rejected the credentials (HTTP 401).',
+  'http-403':'The provider denied access (HTTP 403). Check key permissions.',
+  'http-404':'The model is unavailable (HTTP 404). Check the configured model.',
+  'http-429':'Quota or rate limit reached (HTTP 429). Check provider usage and billing.',
+  'invalid-response':'The provider response could not be read.',
+  'output-limit':'The model hit its output limit.',
+  'empty-reply':'The provider returned no usable text.',
+  timeout:'The provider timed out. Try again.',
+  network:'The server could not reach the provider. Try again.',
+  'image-disabled':'Screenshot help is unavailable with this configuration.',
+  'search-disabled':'Public search is unavailable with this configuration.',
+  unverified:'Public search returned no verifiable sources.',
+  busy:'The assistant is busy. Try again in a minute.'
 };
 export function ezzuReplyStatus(result) {
   if(result.mode!=='unavailable') return replyStatus[result.mode] || 'ACCADIO workspace answer';
   const code=result.providerDiagnostic || result.providerStatus;
-  return providerDiagnostics[code] || (/^http-\d{3}$/.test(code)?'Gemini request failed (HTTP '+code.slice(5)+')':'Gemini unavailable');
+  return providerDiagnostics[code] || (/^http-5\d{2}$/.test(code)?'Temporary provider failure ('+code.toUpperCase()+'). Try again.':
+    /^http-\d{3}$/.test(code)?'Provider request failed ('+code.toUpperCase()+').':'Live chat unavailable');
 }
 
 export function createEzzuChat({api, context, act, accountChanged}) {
@@ -214,12 +218,12 @@ export function createEzzuChat({api, context, act, accountChanged}) {
       drawAttachment();
     }
     const field=scopedField?.screen===page.key && scopedField?.element.isConnected?scopedField.value:null;
-    const key=JSON.stringify([page.role,page.order?.id,page.screen,page.selectedBranch,field]);
+    const key=JSON.stringify([page.role,page.order?.id,page.screen,page.selectedBranch,field,thread.orderId]);
     if(key===contextKey) return;
     contextKey=key;
     panel.querySelector('.ezzu-context').textContent=page.order?.number || page.screen || '';
     const prompts=field?['What does this field mean?','How do I use this page?']:
-      page.order?['Where is this order?','What should I do next?']:
+      page.order||thread.orderId?['Where is this order?',page.role==='production'?'Cake message maariyo?':'What should I do next?']:
       ['How do I use this page?',...(suggestions[page.role]||[]).filter(x=>!x.includes('#1042')).slice(0,2)];
     starters.replaceChildren(...[...prompts,'Report a Problem'].slice(0,4).map(question=>nodeButton(question,()=>void ask(question))));
   }
@@ -304,9 +308,9 @@ export function createEzzuChat({api, context, act, accountChanged}) {
       }
       turn.append(sources);
     }
+    const feedback=document.createElement('div');
+    feedback.className='ezzu-feedback';
     if(result.feedbackId) {
-      const feedback=document.createElement('div');
-      feedback.className='ezzu-feedback';
       const mark=document.createElement('span');
       mark.setAttribute('role','status');
       const options=[['Helpful','helpful'],['Still Need Help','unresolved']].map(([label,vote])=>{
@@ -340,7 +344,6 @@ export function createEzzuChat({api, context, act, accountChanged}) {
         return control;
       });
       feedback.append(...options,mark);
-      turn.append(feedback);
     }
     if (result.codex) {
       const label = document.createElement('label');
@@ -361,18 +364,16 @@ export function createEzzuChat({api, context, act, accountChanged}) {
       };
       turn.append(label,copy);
     }
-    const tools=document.createElement('div');
-    tools.className='ezzu-feedback';
     const copy=nodeButton('Copy',async()=>{
       try { await navigator.clipboard.writeText(result.text); copy.textContent='Copied'; }
       catch { setStatus('Select the reply text to copy it.'); }
     });
-    tools.append(copy);
-    if(job && !job.image) tools.append(nodeButton('Regenerate',()=>{
-      if(thread.last?.turn===turn && !request) void ask(job.question,{replace:turn,history:job.history,helpKey:job.helpKey});
-      else setStatus('Regenerate is available for the latest reply.');
-    }));
-    turn.append(tools);
+    feedback.prepend(copy);
+    if(job && !job.image && ['gemini','live'].includes(result.mode)) {
+      job.regenerate=nodeButton('Regenerate',job.regen);
+      feedback.append(job.regenerate);
+    }
+    turn.append(feedback);
     if(stick) scrollLatest();
   }
 
@@ -386,6 +387,7 @@ export function createEzzuChat({api, context, act, accountChanged}) {
   }
 
   function busy(value) {
+    if(thread?.last?.regenerate) thread.last.regenerate.disabled=value;
     stop.hidden=!value;
     send.hidden=value;
     send.disabled=value;
@@ -407,7 +409,7 @@ export function createEzzuChat({api, context, act, accountChanged}) {
     const image=options.image || (options.replace || options.keepDraft?null:thread.attachment);
     const question=raw.trim() || (image?'How do I fix what’s shown in this screenshot?':'');
     if(!question || request) return;
-    if(/(?:password|api[ _-]?key|reset[ _-]?token|session[ _-]?secret|password[ _-]?hash)\s*(?::|=|\bis\b)\s*\S|\bBearer\s+\S|\bsk-[\w-]{12,}|\bAIza[\w-]{30,}|\beyJ[\w-]{8,}\.[\w-]{8,}|#password=/i.test(question)) {
+    if(/(?:password|api[ _-]?key|reset[ _-]?token|session[ _-]?secret|password[ _-]?hash)\s*(?::|=|\bis\b)\s*\S|\bBearer\s+\S|\b(?:sk-|gsk_)[\w-]{12,}|\bAIza[\w-]{30,}|\beyJ[\w-]{8,}\.[\w-]{8,}|#password=/i.test(question)) {
       input.value='';
       setStatus('Keep credentials private. Ask about the recovery steps instead.');
       return;
@@ -494,7 +496,10 @@ export function createEzzuChat({api, context, act, accountChanged}) {
         options.replace.remove();
         thread.orders=thread.orders.filter(item=>item.turn!==options.replace);
       }
+      thread.last?.regenerate?.remove();
+      job.regen=()=>void ask(question,{...options,orderId:selectedOrder,followupOrderId:previousOrder,history,replace:job.turn});
       thread.last=job;
+      updateContext();
       setStatus(result.mode==='unavailable'?ezzuReplyStatus(result):'',result.mode==='unavailable'?()=>void ask(question,{...options,orderId:selectedOrder,followupOrderId:previousOrder,history,image,replace:job.turn}):null);
       resultTurn(result,page,job.turn,job);
     } catch(error) {

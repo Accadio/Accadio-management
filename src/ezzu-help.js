@@ -22,7 +22,7 @@ const pages = {
     admin:['Delivery','Open delivery orders to review verification, dispatch, pickup and delivery. An assigned rider must still use Accept pickup.'],
     rider:['My Deliveries','Only deliveries assigned to you appear here. Start a shift at the order’s branch before Accept pickup. Report failed delivery if the handoff fails.']
   },
-  dispatch:{packing:['Dispatch','Verify packing with a different authorised account. Use Assign rider, confirm customer and vehicle details, then Confirm dispatch to rider.']},
+  dispatch:{packing:['Dispatch','Verify packing with a different authorised account. Use Assign Rider, confirm customer and vehicle details, then Send to Delivery.']},
   branch:{
     packing:['Branch Orders','Use + New Branch Order. The sending branch prepares and dispatches the cakes. Record receipt and any shortages against the same order.'],
     production:['Branch Orders','Prepare lines assigned to the sending branch. Packing handles dispatch and receipt.']
@@ -311,7 +311,7 @@ const handbook = {
   dispatch: {
     terms:['assign rider','reassign rider','dispatch order','confirm dispatch','packing verification','verify packing','packing handoff','dispatch queue','counter handover'],
     roles:{
-      packing:['Open a prepared order → Record packing checks → another authorised staff member uses Verify packing → Assign rider → Confirm dispatch to rider.','Pickup uses Confirm counter handover. Rider assignment needs verified packing and a rider in scope.'],
+      packing:['Open a prepared order → Record packing checks → another authorised staff member uses Verify packing → Assign Rider → Send to Delivery.','Pickup uses Confirm counter handover. Rider assignment needs verified packing and a rider in scope.'],
     }
   },
   delivery: {

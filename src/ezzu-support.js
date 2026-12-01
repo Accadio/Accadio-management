@@ -1,5 +1,6 @@
+import { askProvider, providerConfig } from './ezzu-provider.js';
 import { body, businessDate, ensure, output, query, textField } from './shared.js';
-import { containsSecret, defaultGeminiModel, safeSource } from './ezzu-gemini.js';
+import { containsSecret, safeSource } from './ezzu-gemini.js';
 
 const sourceTopics={
   about:'About ACCADIO',hours:'Public opening hours',contact:'Public contact details',
@@ -88,12 +89,15 @@ export async function ezzuSupport(request,env,user,path) {
         FROM ezzu_reply_feedback WHERE demo=? AND created_at>=? GROUP BY topic,role ORDER BY total DESC,topic,role LIMIT 60`,user.demo,recent())
     ]);
     return output({official:await config(db,user),sources:sources.results,topics:sourceTopics,
-      provider:{configured:Boolean(env.GEMINI_API_KEY),model:env.EZZU_GEMINI_MODEL || defaultGeminiModel,
-        search:env.EZZU_GOOGLE_SEARCH==='1',images:env.EZZU_GEMINI_IMAGES==='1'},
+      provider:providerConfig(env),
       recurring:counts.results.map(row=>({...row,label:feedbackTopics[row.topic] || feedbackTopics.other}))});
   }
 
   const data=await body(request);
+  if(data.action==='test-provider') {
+    const result=await askProvider(env,user,{question:'Reply with OK only.',clientSignal:request.signal});
+    return output({state:result.state,diagnostic:result.diagnostic});
+  }
   if(data.action==='configure') {
     const website=data.website ? sourceUrl(data.website) : null;
     const instagram=data.instagram ? sourceUrl(data.instagram) : null;

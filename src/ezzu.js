@@ -1,6 +1,7 @@
 import { appHandbook, fieldGuide, pageGuide, workflowGuide } from './ezzu-help.js';
 import { officialAnswer, publicIntent, trackEzzuReply } from './ezzu-support.js';
-import { containsSecret, geminiAnswer, publicSearch } from './ezzu-gemini.js';
+import { containsSecret, publicSearch } from './ezzu-gemini.js';
+import { askProvider, providerConfig } from './ezzu-provider.js';
 import { ezzuBranches, ezzuLedgerSummary, ezzuOrder, ezzuPendingVerification } from './orders.js';
 import { body, businessDate, ensure, limitedBytes, output, query, textField } from './shared.js';
 
@@ -16,7 +17,7 @@ const guide = {
     ['Record the checks and ask a different authorised staff member to verify them. For delivery, choose a rider and confirm dispatch. Pickup stays at the counter.',
       'Checks record cheythittu vere authorised staff-ne kondu verify cheyyikkuka. Delivery aanenkil rider-ne choose cheythu dispatch confirm cheyyuka. Pickup counter-il aanu.',
       'പരിശോധന രേഖപ്പെടുത്തി മറ്റൊരു അംഗീകൃത ജീവനക്കാരനെ കൊണ്ട് ഉറപ്പാക്കുക. ഡെലിവറിക്ക് റൈഡറെ തിരഞ്ഞെടുത്ത് അയയ്ക്കുക. പിക്കപ്പ് കൗണ്ടറിലാണ്.'],
-    [['Ready to Pack','nav:home'],['Record packing checks',''],['Verify packing',''],['Assign rider',''],['Confirm dispatch to rider','']]
+    [['Ready to Pack','nav:home'],['Record packing checks',''],['Verify packing',''],['Assign Rider',''],['Send to Delivery','']]
   ],
   production: [
     ['Accept the submitted order and assign a maker to each line. Record each line’s preparation. The order becomes Ready to Pack when all lines are ready.',
@@ -129,7 +130,7 @@ function describeOrder(order, user, lang, revision) {
     preparing:['Production',state.needsAck?'Acknowledge revision':state.lines.some(line=>!line.ready&&!line.assigneeId)?'Assign maker':'Record preparation'],
     ready:['Packing',state.packingAcknowledged?.revision!==order.revision?'Acknowledge Packing handoff':
       !state.check?.packerId?'Record packing checks':'Verify packing'],
-    verified:['Packing',state.type==='delivery'?'Assign rider':state.type==='pickup'?'Confirm counter handover':'Dispatch cakes'],
+    verified:['Packing',state.type==='delivery'?'Assign Rider':state.type==='pickup'?'Confirm counter handover':'Dispatch cakes'],
     assigned:['Delivery Rider','Accept pickup'],picked_up:['Delivery Rider','Start delivery'],
     out:['Delivery Rider','Mark arrived'],arrived:['Delivery Rider','Record proof & deliver'],
     return_pending:['Packing','Receive and inspect return'],delivered:['Packing','Mark Completed']
@@ -156,7 +157,7 @@ function describeOrder(order, user, lang, revision) {
   if(status==='ready' && state.check?.packerId===user.id) sentence.push(l(lang,
     ['Another authorised employee must use Verify packing.','Vere authorised staff aanu Verify packing cheyyendathu.','മറ്റൊരു അംഗീകൃത ജീവനക്കാരൻ Verify packing ഉപയോഗിക്കണം.']));
   if(status==='verified' && state.type==='delivery') sentence.push(l(lang,
-    ['Packing verification is complete. Rider assignment and dispatch are pending.','Packing verify cheythu. Rider assignment-um dispatch-um baaki aanu.','Packing പരിശോധന പൂർത്തിയായി. റൈഡറെ നിയോഗിക്കാനും അയയ്ക്കാനും ബാക്കിയുണ്ട്.']));
+    ['Packing is verified. This order still needs a rider.','Packing verify cheythu. Rider assignment-um dispatch-um baaki aanu.','Packing പരിശോധന പൂർത്തിയായി. റൈഡറെ നിയോഗിക്കാനും അയയ്ക്കാനും ബാക്കിയുണ്ട്.']));
   if(revision && user.role!=='rider') sentence.push(l(lang,['Current revision','Ippozhathe revision','നിലവിലെ പതിപ്പ്'])+' '+order.revision+'. '+
     (state.needsAck?l(lang,['Production acknowledgment pending.','Production acknowledgment baaki aanu.','Production സ്ഥിരീകരണം ബാക്കിയുണ്ട്.']):'')+
     (order.cake_revision?' '+order.cake_revision:''));
@@ -164,8 +165,8 @@ function describeOrder(order, user, lang, revision) {
     sentence.push(l(lang,['Next action','Adutha step','അടുത്ത നടപടി'])+' · '+stage.join(' · '));
   const links=[link(user.role==='rider'?'Open Order':order.number,'order:'+order.id)];
   if(status==='verified' && state.type==='delivery' && ['admin','packing'].includes(user.role))
-    links.push(link('Assign rider','dispatch:'+order.id));
-  if (stage && stage[1]!=='Assign rider' && !(stage[1]==='Verify packing' && state.check?.packerId===user.id)
+    links.push(link('Assign Rider','dispatch:'+order.id));
+  if (stage && stage[1]!=='Assign Rider' && !(stage[1]==='Verify packing' && state.check?.packerId===user.id)
       && !(user.role==='admin' && stage[1]==='Record preparation') && (user.role==='admin' || {'Packing':'packing','Production':'production','Delivery Rider':'rider'}[stage[0]]===user.role)
       && (status!=='assigned' || timeIST(state.dispatch?.assignedAt))) links.push(link(stage[1],'order:'+order.id,stage[1]));
   return {text:sentence.join('\n'),links,orderId:order.id,orderNumber:order.number};
@@ -190,22 +191,10 @@ function genericAnswer(topic,lang) {
   return {text:l(lang,examples),links:buttons.map(([label,action])=>link(label,action)),mode:'built-in',topic};
 }
 
-async function askGemini(env,user,request) {
-  if(env.GEMINI_API_KEY) {
-    const minute=Math.floor(Date.now()/60000);
-    const allowed=await query(env.DB,`INSERT INTO ezzu_usage(staff_id,minute,requests) VALUES(?,?,1)
-      ON CONFLICT(staff_id) DO UPDATE SET minute=excluded.minute,
-        requests=CASE WHEN ezzu_usage.minute=excluded.minute THEN ezzu_usage.requests+1 ELSE 1 END
-      WHERE ezzu_usage.minute<>excluded.minute OR ezzu_usage.requests<8 RETURNING requests`,user.id,minute).first();
-    if(!allowed) return {state:'busy'};
-  }
-  return geminiAnswer(env,request);
-}
-
 async function readEzzuInput(request,env,validImage) {
   const type=request.headers.get('content-type') || '';
   if(!type.startsWith('multipart/form-data')) return {data:await body(request)};
-  ensure(env.GEMINI_API_KEY && env.EZZU_GEMINI_IMAGES==='1','Screenshot help is unavailable.',415);
+  ensure(providerConfig(env).configured && providerConfig(env).images,'Screenshot help is unavailable.',415);
   const raw=await limitedBytes(request,1048576+49000);
   const form=await new Response(raw,{headers:{'Content-Type':type}}).formData().catch(()=>null);
   ensure(form,'Invalid screenshot request.');
@@ -227,7 +216,7 @@ export async function askEzzu(request,env,user,validImage) {
   const finish=async runtime=>{
     const answer=await (await buildAnswer(input,env,user,runtime)).json();
     const topic=answer.topic || (answer.orderId?'orderStatus':answer.settings?'hours':answer.mode==='grounded'?'grounded':
-      ['gemini','unavailable'].includes(answer.mode)?'general':'other');
+      ['gemini','live','unavailable'].includes(answer.mode)?'general':'other');
     return answer.noFeedback?answer:{...answer,feedbackId:await trackEzzuReply(env.DB,user,topic)};
   };
   if(!request.headers.get('accept')?.includes('application/x-ndjson')) return output(await finish({clientSignal:request.signal}));
@@ -261,9 +250,9 @@ async function buildAnswer({data,image},env,user,runtime) {
   const q=question.toLowerCase();
   const admin=user.role==='admin';
   if(image) {
-    const answer=await askGemini(env,user,{question,image,lang,clientSignal:runtime.clientSignal});
+    const answer=await askProvider(env,user,{question,image,lang,clientSignal:runtime.clientSignal});
     return local(answer.state==='connected'?[answer.text]:['Screenshot help is unavailable. You can attach the image to a problem report.'],
-      [link('Report a Problem','ask-report')],{mode:answer.state==='connected'?'gemini':'unavailable',providerStatus:answer.state,providerDiagnostic:answer.diagnostic,topic:'problem'});
+      [link('Report a Problem','ask-report')],{mode:answer.state==='connected'?'gemini':'unavailable',...(user.role==='admin'?{providerStatus:answer.state,providerDiagnostic:answer.diagnostic}:{}),topic:'problem'});
   }
   const handbookReply=entry=>local([entry.text],entry.links,{topic:'handbook',helpKey:entry.key});
   const guideIndex=appHandbook(user.role,{question:q,key:data.helpKey,browseOnly:true});
@@ -302,7 +291,7 @@ async function buildAnswer({data,image},env,user,runtime) {
     let steps=['1. Open Production Sheet and accept a submitted test order.\n2. Assign a maker.\n3. Use Record preparation for each cake line.',link('Production Sheet','nav:orders')];
     if(user.role==='rider') steps=['1. In My Shift, select the test phone and vehicle.\n2. Open an assigned test delivery in My Deliveries.\n3. Select Accept pickup. The next step appears on the order.',link('My Deliveries','nav:delivery')];
     if(packing) steps=/stock|reserv/.test(q)?['1. Open Ready Stock and choose a matching batch.\n2. Select Reserve for Order, choose a test order and line, then review the quantity.',link('Ready Stock','nav:stock')]:
-      /rider|handover|dispatch/.test(q)?['1. Verify packing with a different authorised account.\n2. Select Assign rider and Confirm dispatch to rider.\n3. In the test Rider workspace, confirm the order is in My Deliveries.',link(admin?'Delivery':'Dispatch','nav:'+(admin?'delivery':'dispatch'))]:
+      /rider|handover|dispatch/.test(q)?['1. Verify packing with a different authorised account.\n2. Select Assign Rider and Send to Delivery.\n3. In the test Rider workspace, confirm the order is in My Deliveries.',link(admin?'Delivery':'Dispatch','nav:'+(admin?'delivery':'dispatch'))]:
       ['1. Select New order and add at least one cake line.\n2. Review the booking and submit it to Production.\n3. Check that it appears in Production Sheet.',link('New order','new')];
     return output({text:'Test workspace practice ✨\n'+steps[0],links:[steps[1]],mode:'local',topic:'practice'});
   }
@@ -389,7 +378,7 @@ async function buildAnswer({data,image},env,user,runtime) {
   }
   if(/codex|redesign|new feature/.test(q)) {
     const drafted=reference || /\b(?:customer|staff|rider) (?:names?|details|phone|address)/i.test(question) ? null :
-      await askGemini(env,user,{question,history:data.history,task:true,clientSignal:runtime.clientSignal});
+      await askProvider(env,user,{question,history:data.history,task:true,clientSignal:runtime.clientSignal});
     return local(['Copy this task into Codex and add any examples or acceptance criteria.',
     'Ee task Codex-il copy cheythu example-um checks-um add cheyyuka.','ടാസ്ക് Codex-ലേക്ക് പകർത്തി ഉദാഹരണങ്ങളും പരിശോധനകളും ചേർക്കുക.'],[],
     {codex:drafted?.text || 'Update the existing ACCADIO app on its working branch.\nRequest: '+question+
@@ -511,9 +500,9 @@ async function buildAnswer({data,image},env,user,runtime) {
   if((admin || user.role==='packing') && /branch transfer|branch order|design photo|icing message|inscription|advance payment/.test(q)) {
     const transfer=/branch/.test(q);
     const answer=transfer?['Open Branch Orders to book a transfer and review dispatch and receipt.','Transfer book cheyyan Branch Orders thurakkuka.',
-      'ട്രാൻസ്ഫർ ബുക്ക് ചെയ്യാൻ Branch Orders തുറക്കുക.']:['Use Inscription and Advance payment while booking. After saving the draft, use More → Attach design photo.',
-      'Booking-il Inscription-um Advance payment-um use cheyyuka. Draft save cheythittu More → Attach design photo.',
-      'ബുക്കിങ്ങിൽ Inscription, Advance payment ഉപയോഗിക്കൂ. കരട് സൂക്ഷിച്ച ശേഷം More → Attach design photo തിരഞ്ഞെടുക്കൂ.'];
+      'ട്രാൻസ്ഫർ ബുക്ക് ചെയ്യാൻ Branch Orders തുറക്കുക.']:['Use Inscription and Advance payment while booking. After saving the draft, use Attach design photo.',
+      'Booking-il Inscription-um Advance payment-um use cheyyuka. Draft save cheythittu Attach design photo.',
+      'ബുക്കിങ്ങിൽ Inscription, Advance payment ഉപയോഗിക്കൂ. കരട് സൂക്ഷിച്ച ശേഷം Attach design photo തിരഞ്ഞെടുക്കൂ.'];
     return local(answer,transfer?[link(admin?'Orders':'Branch Orders','nav:'+(admin?'orders':'branch'))]:[link('New order','new')],{topic:'order'});
   }
   const workflow=workflowGuide(q,user.role);
@@ -534,13 +523,13 @@ async function buildAnswer({data,image},env,user,runtime) {
         'Google Search ലഭ്യമാകുമ്പോൾ കാലാവസ്ഥയും വാർത്തകളും പരിശോധിക്കാം. “Weather in Kochi” എന്ന് ചോദിക്കൂ.']);
     if(!search && /\b(?:customer|staff|rider) (?:names?|details|phone|address)|\binvoice (?:number|details)|\b(?:AC|demo)-[a-z0-9-]+/i.test(question))
       return local(noRecord);
-    const answer=await askGemini(env,user,{question,history:data.history,search,lang,...runtime});
+    const answer=await askProvider(env,user,{question,history:data.history,search,lang,...runtime});
     if(answer.state==='connected') return output({text:answer.text,sources:answer.sources,links:[],
-      mode:search?'grounded':'gemini',remember:!search});
-    const unavailable=answer.state==='busy'?'The assistant is busy. Try again in a minute.':search?'I couldn’t verify this with Google Search.':'Gemini is unavailable right now. Built-in ACCADIO help still works.';
-    return output({text:l(lang,[unavailable,'Gemini allenkil Google Search ippo available alla. ACCADIO help use cheyyam.',
-      'Gemini അല്ലെങ്കിൽ Google Search ഇപ്പോൾ ലഭ്യമല്ല. ACCADIO സഹായം ഇപ്പോഴും ലഭ്യമാണ്.']),
-      links:[link('How do I use this page?','ask-page')],mode:'unavailable',providerStatus:answer.state,providerDiagnostic:answer.diagnostic});
+      mode:search?'grounded':providerConfig(env).id==='gemini'?'gemini':'live',remember:!search});
+    const unavailable=answer.state==='busy'?'The assistant is busy. Try again in a minute.':search?'I couldn’t verify this with Google Search.':'Live chat is unavailable. You can still search ACCADIO help.';
+    return output({text:l(lang,[unavailable,'Live chat ippo available alla. ACCADIO help use cheyyam.',
+      'തത്സമയ ചാറ്റ് ഇപ്പോൾ ലഭ്യമല്ല. ACCADIO സഹായം ഉപയോഗിക്കാം.']),
+      links:[link('How do I use this page?','ask-page')],mode:'unavailable',...(user.role==='admin'?{providerStatus:answer.state,providerDiagnostic:answer.diagnostic}:{})});
   }
   const topic = (stock || pageHelp && data.screen==='stock') && user.role!=='rider' ? (user.role==='production'?'addStock':'stock') :
     /my account|account settings/.test(q)?'account':

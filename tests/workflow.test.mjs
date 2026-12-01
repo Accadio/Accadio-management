@@ -120,8 +120,9 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     assert.match(verify(await ask('maker','അക്കാഡിയോ എന്താണ്?')).text,/ആപ്പാണ്/);
     const general=verify(await ask('maker','What is 12 plus 5?',{orderId:'demo-1046'}));
     assert.equal(general.mode,'unavailable');
-    assert.equal(general.providerStatus,'unconfigured');
-    assert.match(general.text,/Built-in ACCADIO help still works/);
+    assert.equal(general.providerStatus,undefined);
+    assert.equal(verify(await ask('owner','What is 12 plus 5?')).providerDiagnostic,'key-missing');
+    assert.match(general.text,/You can still search ACCADIO help/);
     const manglish=verify(await ask('rider1','Aaru aanu ippo handle cheyyunnathu?',{followupOrderId:'demo-1046'}));
     assert.equal(manglish.orderId,'demo-1046');
     assert.match(manglish.text,/Adutha step/);
@@ -265,12 +266,16 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     assert.equal(forbidden.links[0].action,'ask-guide');
     const general=await ask('packing','Write a birthday message',{previousHelp:help.helpKey});
     assert.equal(general.helpKey,undefined);
-    assert.equal(general.providerDiagnostic,'key-missing');
+    assert.equal(general.providerDiagnostic,undefined);
     const live=await ask('rider2','Where is order #1046?',{previousHelp:'delivery'});
     assert.equal(live.orderId,undefined);
   });
   await t.test('Ezzu curated sources apply publication, expiry, profile and role rules',async()=>{
     const manage=(who,data)=>request('/api/ezzu/support',who,data);
+    verify(await manage('packing',{action:'test-provider'}),403);
+    const probe=verify(await manage('admin',{action:'test-provider'}));
+    assert.deepEqual(probe,{state:'unconfigured',diagnostic:'key-missing'});
+    assert.equal(verify(await manage('admin')).provider.keyName,'GEMINI_API_KEY');
     const ask=(who,question)=>request('/api/ezzu',who,{question});
     const today=businessDate();
     const official={action:'configure',website:'https://bakery.example/kitchen',instagram:'https://www.instagram.com/example_accadio/'};

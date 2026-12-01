@@ -1,3 +1,4 @@
+import { providerConfig } from './ezzu-provider.js';
 import analyticsModelSource from './analytics-model.js' with {type:'text'};
 import { createLocation, saveDefaults } from './locations.js';
 import { listReports, manageableDrafts, removeRecord, savedReport, saveReport } from './records.js';
@@ -235,7 +236,8 @@ async function handle(request, env) {
     result.accountId=user.id;
     result.workspaceRole=user.role;
     result.workspaceDemo=Boolean(user.demo);
-    result.ezzuImages=Boolean(env.GEMINI_API_KEY && env.EZZU_GEMINI_IMAGES==='1');
+    const assistant=providerConfig(env);
+    result.ezzuImages=assistant.configured && assistant.images;
     const settings=await query(env.DB,'SELECT * FROM business_settings WHERE demo=?',user.demo).first();
     if(user.role==='admin'){result.settings=settings;result.manageableDrafts=await manageableDrafts(env.DB,user);}
     result.branding=settings && {name:settings.business_name,logoId:settings.logo_id,openingHours:settings.opening_hours};

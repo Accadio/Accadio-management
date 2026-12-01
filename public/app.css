@@ -1025,3 +1025,13 @@ body:has(#ezzu-widget:popover-open) #notice { right:135px; }
 @media(prefers-reduced-motion:reduce) {
   dialog.order-drawer[open] { animation:none; }
 }
+
+.order-next { margin:0; color:var(--muted); }
+.ezzu-form .ezzu-starters {
+  display:flex; gap:6px; overflow-x:auto; padding:0 0 4px; overscroll-behavior-inline:contain;
+}
+.ezzu-form .ezzu-starters button {
+  min-height:38px; flex:0 0 auto; max-width:min(236px,75vw); padding:5px 9px;
+}
+.ezzu-form .ezzu-starters button::after { display:none; }
+#ezzu-provider-test p { margin:0; }

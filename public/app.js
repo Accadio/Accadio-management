@@ -1,5 +1,5 @@
 import { metricsFor, matchesOrderSearch, matchesAnalytics } from '/analytics-model.js';
-import { createEzzuChat } from '/ezzu-chat.js';
+import { createEzzuChat, ezzuReplyStatus } from '/ezzu-chat.js';
 import { createTv, tvPreferences, saveTvPreferences } from '/tv.js';
 
 const app = document.querySelector('#app');
@@ -338,7 +338,7 @@ function home() {
     const awaitingRider = handovers.filter(order => order.status === 'verified' && order.state.type === 'delivery');
     const dispatchPanel = '<section class="panel"><div class="panel-head"><h2>Awaiting rider dispatch</h2>'+icon('dispatch')+'</div><div class="panel-body">'+
       (awaitingRider.map(order => `<div class="dispatch-row"><div>${orderLink(order)}<small class="row-secondary">${esc(order.branch_name)} · ${esc(fmtStamp(order.due_at))}</small></div>
-        ${button('Assign rider','dispatch-order:'+esc(order.id),'secondary','truck')}</div>`).join('') || empty('All verified deliveries have a rider.'))+'</div></section>';
+        ${button('Assign Rider','dispatch-order:'+esc(order.id),'secondary','truck')}</div>`).join('') || empty('All verified deliveries have a rider.'))+'</div></section>';
     const readyPanel = listPart('Ready to Pack', ready, { empty: 'No cake orders are ready to pack.', readyActions:true });
     return hero('Packing', 'Packing desk', 'Book orders, check prepared cakes and coordinate dispatch.', button('New order','new','light','plus')) +
       `<div class="metrics">${count('board','Today’s orders',today,'All due orders','nav:orders')}
@@ -680,10 +680,13 @@ async function showEzzuSupport() {
     '<button type="submit" class="btn secondary">Remove source</button>'+settingsFeedback+'</form>').join('');
   const rows=data.recurring.map(row=>'<tr><td>'+esc(row.label)+'</td><td>'+esc(names[row.role])+'</td><td>'+esc(row.total)+'</td><td>'+
     esc(row.helpful||0)+'</td><td>'+esc(row.unresolved||0)+'</td></tr>').join('');
-  const provider='<section class="details-section"><h3>Gemini configuration</h3><p>'+
-    (data.provider.configured?'API key configured on the server':'Built-in help · Gemini key missing')+'</p><p>'+
-    esc(data.provider.model)+' · Google Search '+(data.provider.search?'enabled':'off')+' · Screenshot help '+
-    (data.provider.images?'enabled':'off')+'</p></section>';
+  const setupHint=data.provider.keyName?
+    'In Sites → Environment variables, set <code>EZZU_PROVIDER</code> to <code>'+esc(data.provider.id)+'</code> and add <code>'+esc(data.provider.keyName)+'</code> as a secret. Use <code>'+esc(data.provider.modelKey)+'</code> to select a model. Deploy after saving.' :
+    'Set <code>EZZU_PROVIDER</code> to <code>gemini</code>, <code>openai</code>, or <code>groq</code> and deploy.';
+  const provider='<section class="details-section"><h3>Live chat provider</h3><p>'+
+    esc(data.provider.name)+' · '+esc(data.provider.model||'')+'</p><p>'+
+    (data.provider.configured?'Credentials configured. Test the connection to verify access.':esc(ezzuReplyStatus({mode:'unavailable',providerDiagnostic:data.provider.diagnostic})))+'</p>'+
+    '<p>'+setupHint+'</p><form id="ezzu-provider-test" class="form"><button class="btn secondary" type="submit">Test connection</button><p role="status" id="ezzu-provider-result"></p>'+settingsFeedback+'</form></section>';
   openDialog('Assistant Sources & Feedback',provider+setup+add+'<section><h3>Approved sources</h3>'+
     (articles||empty('No sources approved.'))+'</section><section><h3>Recurring questions · Last 30 days</h3>'+
     '<p>Counts use question categories. Staff messages and private record details are excluded.</p>'+
@@ -920,7 +923,7 @@ function orderActions(order) {
         occasional.push(actionButton('Reset packing checks','reset_packing'));
       add('Hold for correction','hold','danger');
     }
-    if (status === 'verified' && state.type!=='branch') add(state.type === 'delivery' ? 'Assign rider' : 'Confirm counter handover',state.type === 'delivery' ? 'assign' : 'counter','primary');
+    if (status === 'verified' && state.type!=='branch') add(state.type === 'delivery' ? 'Assign Rider' : 'Confirm counter handover',state.type === 'delivery' ? 'assign' : 'counter','primary');
     if (status === 'assigned' || status === 'failed' && !state.dispatch?.pickedUpAt) add('Reassign rider','reassign');
     if (status === 'delivered') add('Mark Completed','complete','primary');
     if (status === 'return_pending') add('Receive and inspect return','return','primary');
@@ -940,7 +943,7 @@ function orderActions(order) {
     if (state.address && !state.address.startsWith('Fictional')) actions.push(`<a class="btn secondary" href="https://www.google.com/maps/dir/?api=1&amp;destination=${encodeURIComponent(state.address + ' ' + state.landmark)}" target="_blank" rel="noopener">Open navigation</a>`);
   }
   if (canPack() && ['draft','submitted'].includes(status)) {
-    occasional.push(button('Attach design photo','upload-design','secondary'));
+    actions.push(button('Attach design photo','upload-design','secondary'));
 
   }
   if (canPack() && (['draft','submitted'].includes(status) ||
@@ -973,7 +976,7 @@ function funds(order) {
     </div><div class="line-actions">${buttons.join('')}</div>
     ${order.payments?.length ? `<div class="table-scroll"><table><thead><tr><th>Entry</th><th>Amount</th><th>Status</th><th>Staff</th></tr></thead><tbody>
       ${order.payments.map(payment => `<tr><td>${payment.kind === 'handover' ? 'Cash handover' : payment.kind==='refund'?'Company refund':paymentNames[payment.method] + ' receipt'}</td>
-      <td>${money(payment.amount)}</td><td>${payment.verified_at ? 'Verified' : 'Pending'} ${!payment.verified_at && canPack() && (payment.kind!=='refund'||user.role==='admin') && (payment.kind!=='receipt'||payment.reporter_role!=='rider'||user.role==='admin') && (user.role==='admin'||payment.reported_by !== user.id) ? actionButton('Verify','verify_payment',payment.id) : ''}</td>
+      <td>${money(payment.amount)}</td><td>${payment.verified_at ? 'Verified' : 'Pending'} ${!payment.verified_at && canPack() && (payment.kind!=='refund'||user.role==='admin') && (payment.kind!=='receipt'||payment.reporter_role!=='rider'||user.role==='admin') && (user.role==='admin'||payment.reported_by !== user.id) ? actionButton('Verify Payment','verify_payment',payment.id) : ''}</td>
       <td>${payment.kind==='receipt'&&payment.verified_at&&user.role==='admin'&&order.invoice_number?actionButton('Report refund','refund',payment.id):''}${payment.kind==='receipt'&&!payment.verified_at&&user.role==='rider'&&payment.reported_by===user.id?actionButton('Edit payment','edit_payment',payment.id):''}${invoiceLink(order)}${esc(payment.reporter_name)}${payment.verifier_name ? '<span class="row-secondary">Verified by ' + esc(payment.verifier_name) + '</span>' : ''}</td></tr>`).join('')}
       </tbody></table></div>` : ''}</section>`;
 }
@@ -994,13 +997,13 @@ function showOrder(order) {
   const held = order.status === 'hold';
   openDialog(esc(order.number) + ' · ' + types[state.type], `
     <div class="detail-top">${status(order)} ${order.money && order.status !== 'cancelled' ? payStatus(order) : ''} <span class="row-secondary">Revision ${order.revision}</span></div>
+    <p class="order-next">${esc(nextAction(order))}</p>
     <div class="line-actions">${orderActions(order)}</div>
     ${state.cancellation ? '<p class="feedback">'+esc(state.cancellation.reason)+'</p>' : ''}
     ${rider && state.type === 'delivery' ? riderTimeline(order.status, previous) : ''}
     ${state.needsAck ? '<p class="feedback">Production must acknowledge the new revision before packing can continue.</p>' : ''}
     ${held ? '<p class="feedback">Packing is paused while Production corrects the held cake.</p>' : ''}
     <div class="detail-grid">
-      ${rowBox('Next Action',nextAction(order))}
       ${user.role === 'production' ? rowBox('Brand',order.brand_name) : rowBox(rider ? 'Recipient' : 'Customer', rider ? state.recipient : state.customer, order.brand_name)}
       ${rowBox('Due in IST',fmtStamp(order.due_at), order.branch_name)}
       ${!rider ? rowBox('Booked by',order.creator_name,order.booking_name) : ''}
@@ -1140,7 +1143,7 @@ const actions = {
   pack: ['Record packing checks',''],
   verify: ['Verify packing','Your account will be recorded as the independent verifier.'],
   hold: ['Hold for correction','Production can reopen the held cake for corrections.'],
-  assign: ['Assign rider','Confirm the delivery details using the company phone before dispatch.'],
+  assign: ['Assign Rider','Confirm the delivery details using the company phone before dispatch.'],
   reassign: ['Reassign rider','Confirm the new rider and reason for reassignment.'],
   accept_pickup: ['Accept pickup','Confirm you received the cake and correct accessories from Packing.'],
   out: ['Start delivery','Mark this order as dispatched.'],
@@ -1153,7 +1156,7 @@ const actions = {
   return: ['Receive and inspect return','Record the inspection before the returned goods are accepted.'],
   receipt: ['Record Payment','This entry stays pending until verification.'],
   handover: ['Report cash handover','Record the actual amount handed over for verification.'],
-  verify_payment: ['Verify payment entry','Confirm you checked the receipt or cash handover evidence.']
+  verify_payment: ['Verify Payment','Confirm you checked the receipt or cash handover evidence.']
 };
 function actionForm(action, itemId) {
   const order = detailOrder;
@@ -1226,7 +1229,7 @@ function actionForm(action, itemId) {
     text(action === 'receipt' ? 'Payment reference (required for non-cash)' : 'Handover reference (optional)','reference','maxlength="120"');
   openDialog(label,`<form id="action-form" class="form" data-action="${action}" data-item="${esc(itemId)}" data-version="${order.version}" data-request="${crypto.randomUUID()}">
     ${intro ? '<p>' + intro + '</p>' : ''}${fields}<p class="feedback" aria-live="polite" hidden></p>
-    <div class="line-actions"><button type="submit" class="btn primary">${action==='assign'?'Confirm dispatch to rider':label}</button>${button('Back to order','back-order','ghost')}</div>
+    <div class="line-actions"><button type="submit" class="btn primary">${action==='assign'?'Send to Delivery':action==='verify'&&order.state.type==='delivery'?'Verify and choose rider':label}</button>${action==='verify'&&order.state.type==='delivery'?'<button class="btn secondary" type="submit" name="verifyOnly">Verify only</button>':''}${button('Back to order','back-order','ghost')}</div>
     </form>`,'order');
 }
 function uploadForm() {
@@ -1315,7 +1318,7 @@ async function upload(file, kind) {
   if (file.size > 4_194_304) throw new Error('The file exceeds 4 MB.');
   return api('/api/orders/' + detailOrder.id + '/evidence?kind=' + kind,{file});
 }
-async function submitAction(form) {
+async function submitAction(form, submitter) {
   const { action, item, request, version } = form.dataset;
   const data = Object.fromEntries(new FormData(form));
   for (const key of ['checked','confirmed','checks','qc']) data[key] = data[key] === 'on';
@@ -1332,7 +1335,10 @@ async function submitAction(form) {
   if (action === 'assign' || action === 'reassign') toast('Sent to '+order.rider_name+' · My Deliveries');
   else if (action === 'submit') toast(order.number+' · Sent to Production.');
   else if (action === 'line_ready' && order.status==='ready') toast(order.number+' · Ready in Packing.');
-  else if (action === 'verify' && order.state.type === 'delivery') toast('Packing verified. Assign a rider to dispatch.');
+  else if (action === 'verify' && order.state.type === 'delivery') {
+    if(submitter?.name!=='verifyOnly') actionForm('assign','');
+    toast('Packing verified. Choose a rider, then select Send to Delivery.');
+  }
   else if (action === 'edit_booking' && order.status==='ready') toast('Revision saved. Record and verify packing before dispatch.');
   else if (action === 'edit_payment') toast('Payment corrected. Awaiting Admin verification.');
   else toast('Order updated.');
@@ -1618,6 +1624,11 @@ document.addEventListener('submit', event => {
     try { await refreshInspection(selection,true); delete form.dataset.editing; }
     catch(error) { if(inspectionSelection===selection) inspectionSelection=previous; throw error; }
   });
+  if(form.id==='ezzu-provider-test')return runForm(form,async()=>{
+    const result=await api('/api/ezzu/support',{data:{action:'test-provider'}});
+    form.querySelector('#ezzu-provider-result').textContent=result.state==='connected'?'Connection verified.':
+      ezzuReplyStatus({mode:'unavailable',providerStatus:result.state,providerDiagnostic:result.diagnostic});
+  });
   if(form.matches('.ezzu-source-form')) return runForm(form,async()=>{
     const data={...Object.fromEntries(new FormData(form)),action:form.dataset.action,id:form.dataset.id,
       verified:Boolean(form.elements.verified?.checked)};
@@ -1721,7 +1732,7 @@ document.addEventListener('submit', event => {
   if (form.id === 'tv-settings') return enterTv(true).catch(error => toast(error.message));
   if (form.id === 'filter-form') { filters = Object.fromEntries(new FormData(form)); render(); if(current==='invoices')void loadInvoices(); }
   if (form.id === 'new-form') runForm(form, () => submitOrder(form));
-  if (form.id === 'action-form') runForm(form, () => submitAction(form));
+  if (form.id === 'action-form') runForm(form, () => submitAction(form,event.submitter));
   if (form.id === 'upload-form') runForm(form, async () => {
     await upload(form.elements.photo.files[0],'design');
     await openOrder(detailOrder.id);

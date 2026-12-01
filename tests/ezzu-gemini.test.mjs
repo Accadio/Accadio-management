@@ -47,6 +47,7 @@ test('Gemini diagnostics distinguish configuration, upstream replies and connect
   assert.equal((await geminiAnswer({...configured,EZZU_GEMINI_MODEL:'other'},prompt,noFetch)).diagnostic,'model-invalid');
   assert.deepEqual(await geminiAnswer(configured,prompt,async()=>new Response('secret upstream body',{status:403})),
     {state:'unavailable',diagnostic:'http-403'});
+  assert.equal((await geminiAnswer(configured,prompt,async()=>Response.json({error:{details:[{reason:'API_KEY_INVALID'}]}},{status:400}))).diagnostic,'key-invalid');
   assert.equal((await geminiAnswer(configured,prompt,async()=>Response.json({candidates:[{finishReason:'MAX_TOKENS'}]}))).diagnostic,'output-limit');
   assert.equal((await geminiAnswer(configured,prompt,async()=>{throw new Error('private networking error');})).diagnostic,'network');
   assert.equal((await geminiAnswer(configured,prompt,async()=>Response.redirect('https://example.com',307))).diagnostic,'http-307');
@@ -56,7 +57,7 @@ test('Chat identifies successful Gemini replies, built-in help and actionable fa
   const {ezzuReplyStatus}=await import('../public/ezzu-chat.js');
   assert.equal(ezzuReplyStatus({mode:'gemini'}),'Google Gemini');
   assert.equal(ezzuReplyStatus({mode:'built-in'}),'Built-in ACCADIO help');
-  assert.equal(ezzuReplyStatus({mode:'unavailable',providerDiagnostic:'key-missing'}),'Gemini key not loaded');
+  assert.equal(ezzuReplyStatus({mode:'unavailable',providerDiagnostic:'key-missing'}),'API key is missing from the deployed server.');
   assert.match(ezzuReplyStatus({mode:'unavailable',providerDiagnostic:'http-429'}),/429/);
 });
 
@@ -116,4 +117,28 @@ test('Gemini SSE streams visible text only and image requests exclude history an
     return Response.json({candidates:[{content:{parts:[{text:'Form fields visible'}]}}]});
   });
   assert.equal(withImage.text,'Form fields visible');
+});
+
+test('OpenAI and Groq stream via the selected server provider without forwarding credential-bearing turns',async()=>{
+  const {providerAnswer,providerConfig}=await import('../src/ezzu-provider.js');
+  for(const [id,key,host] of [['openai','OPENAI_API_KEY','api.openai.com'],['groq','GROQ_API_KEY','api.groq.com']]){
+    const env={EZZU_PROVIDER:id,[key]:'test-only-server-value'};
+    const chunks=[];
+    const result=await providerAnswer(env,{
+      question:'What is 12 plus 5?',history:[{question:'Previous topic',reply:'A simple calculation'},{question:'api key: secret-value',reply:'skip'}],
+      onText:text=>chunks.push(text)
+    },async(url,params)=>{
+      assert.equal(new URL(url).hostname,host);
+      assert.equal(params.redirect,'manual');
+      const payload=JSON.parse(params.body);
+      assert.ok(payload.stream);
+      assert.equal(payload.messages[2].role,'assistant');
+      assert.ok(!params.body.includes('secret-value'));
+      return new Response('data: {"choices":[{"delta":{"content":"Seventeen"} }]}\n\ndata: [DONE]\n\n');
+    });
+    assert.equal(result.text,'Seventeen');
+    assert.deepEqual(chunks,['Seventeen']);
+    assert.equal(providerConfig(env).keyName,key);
+    assert.equal((await providerAnswer(env,{question:'Hello'},async()=>new Response('',{status:503}))).diagnostic,'http-503');
+  }
 });

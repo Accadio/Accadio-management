@@ -3,10 +3,10 @@ export const defaultGeminiModel='gemini-3.5-flash-lite';
 const cities = ['Kochi','Ernakulam','Kozhikode','Calicut','Thrissur','Thiruvananthapuram','Kannur','Kottayam','Alappuzha','Palakkad','Bengaluru','Chennai','Mumbai','Delhi','London'];
 const publicTopics = ['India','Kerala','science','technology','cricket','football','world'];
 const clock = new Intl.DateTimeFormat('en-CA',{dateStyle:'long',timeZone:'Asia/Kolkata'});
-const persona = 'You are the friendly ACCADIO assistant. For general questions, answer directly and accurately. Match the latest user’s mix of English, Malayalam or Manglish, and use a friendly emoji when natural. Keep replies short unless asked for detail. For time-sensitive questions without search, say you cannot verify the latest information. Never claim access to ACCADIO, fabricate business facts, give app button paths, disclose secrets, or say you performed an action. Your answer is shown as plain text, so avoid Markdown formatting.';
+export const persona = 'You are the friendly ACCADIO assistant. For general questions, answer directly and accurately. Match the latest user’s mix of English, Malayalam or Manglish, and use a friendly emoji when natural. Keep replies short unless asked for detail. For time-sensitive questions without search, say you cannot verify the latest information. Never claim access to ACCADIO, fabricate business facts, give app button paths, disclose secrets, or say you performed an action. Your answer is shown as plain text, so avoid Markdown formatting.';
 
 export const containsSecret = value =>
-  /(?:password|api[ _-]?key|reset[ _-]?token|session[ _-]?secret|password[ _-]?hash)\s*(?::|=|\bis\b)\s*\S|\bBearer\s+\S|\bsk-[\w-]{12,}|\bAIza[\w-]{30,}|\beyJ[\w-]{8,}\.[\w-]{8,}|#password=/i.test(value);
+  /(?:password|api[ _-]?key|reset[ _-]?token|session[ _-]?secret|password[ _-]?hash)\s*(?::|=|\bis\b)\s*\S|\bBearer\s+\S|\b(?:sk-|gsk_)[\w-]{12,}|\bAIza[\w-]{30,}|\beyJ[\w-]{8,}\.[\w-]{8,}|#password=/i.test(value);
 
 export function publicSearch(question) {
   const normalized=question.trim().replace(/[?.!]+$/,'').replace(/^(?:please )?(?:search(?: the web)?(?: for)?[: ]+|look up )/i,'');
@@ -27,7 +27,7 @@ export function safeSource(uri) {
   return null;
 }
 
-function historyParts(history) {
+export function historyParts(history) {
   if(!Array.isArray(history)) return [];
   return history.slice(-4).flatMap(item => {
     if(!item || typeof item.question!=='string' || typeof item.reply!=='string') return [];
@@ -40,7 +40,7 @@ function historyParts(history) {
 
 const candidateText=candidate=>candidate?.content?.parts?.filter(part=>!part.thought).map(part=>part.text||'').join('') || '';
 
-async function streamCandidate(body,onText) {
+export async function streamCandidate(body,onText,readCandidate=event=>event.candidates?.[0]) {
   const reader=body.pipeThrough(new TextDecoderStream()).getReader();
   let buffer='', candidate, text='';
   try {
@@ -51,10 +51,12 @@ async function streamCandidate(body,onText) {
       const lines=buffer.split('\n');
       buffer=lines.pop();
       for(const line of lines) {
-        if(!line.startsWith('data: ')) continue;
-        const event=JSON.parse(line.slice(6));
+        if(!line.startsWith('data:')) continue;
+        const raw=line.slice(5).trim();
+        if(!raw || raw==='[DONE]') continue;
+        const event=JSON.parse(raw);
         if(event.error) throw new Error('Gemini stream failed');
-        const part=event.candidates?.[0];
+        const part=readCandidate(event);
         if(!part) continue;
         candidate=part;
         const delta=candidateText(part).slice(0,4800-text.length);
@@ -94,7 +96,11 @@ export async function geminiAnswer(env,{question,history=[],search='',task=false
         generationConfig:{maxOutputTokens:2048},...(search?{tools:[{google_search:{}}]}:{})}),
       signal
     });
-    if(!response.ok) return {state:'unavailable',diagnostic:'http-'+response.status};
+    if(!response.ok) {
+      const error=response.status===400?(await response.json().catch(()=>null))?.error:null;
+      const invalidKey=error?.details?.some?.(detail=>detail.reason==='API_KEY_INVALID') || /api key not valid|invalid api key/i.test(error?.message||'');
+      return {state:'unavailable',diagnostic:invalidKey?'key-invalid':'http-'+response.status};
+    }
     let candidate,text;
     if(streaming) ({candidate,text}=await streamCandidate(response.body,onText));
     else {
