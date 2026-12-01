@@ -1043,71 +1043,18 @@ body:has(#ezzu-widget:popover-open) #notice { right:135px; }
 }
 #connection-status:empty { display:none; }
 
-/* Organic workspace palette. Solid surfaces keep records and forms readable. */
+/* Keep the order handoff layout within the original ACCADIO palette. */
 @font-face {
   font-family:Epilogue; src:url('/epilogue.woff2') format('woff2'); font-weight:400 800; font-display:swap;
-}
-:root {
-  --moss:#606c38;
-  --organic-sage:#8b9d83;
-  --sand:#e8dcc7;
-  --paper:#fffdf8;
-  --warm:#f7f2e8;
-  --moss-dark:#454e27;
-  --ink:#25291c;
-  --muted:#505743;
-  --green:#414c29;
-  --pine:var(--moss-dark);
-  --forest:var(--moss);
-  --emerald:#526547;
-  --ivory:var(--warm);
-  --accent:#cfd9c5;
-  --card:var(--paper);
-  --line:#d8d0bc;
-  --canvas-gradient:var(--warm);
-  --reading-gradient:var(--paper);
-  --dark-gradient:linear-gradient(145deg,var(--moss-dark),var(--moss));
-  --control-gradient:var(--organic-sage);
-  --panel-motion:260ms;
 }
 @media screen {
   :root { font-family:Epilogue,Inter,system-ui,sans-serif; }
   :is(h1,h2,h3,.page-title h1,.login-card h2,.metric strong,.hero h1,.login-brand h1,.tv-clock time,.tv-metric strong) {
     font-family:Epilogue,Inter,system-ui,sans-serif;
   }
-  .mast,.panel,.metric,.login-card,dialog,dialog.invoice-drawer,.dialog-head,.invoice-drawer .dialog-head {
-    background:var(--paper); backdrop-filter:none; border-color:var(--line);
-  }
-  .mast,.panel-head,.filters,.empty,.table-scroll th,.info-block { background:var(--warm); color:var(--ink); }
-  .shell td,.dialog-content td,input,select,textarea { background:var(--paper); color:var(--ink); }
-  .sidebar,.ezzu-head { background:var(--dark-gradient); color:var(--paper); backdrop-filter:none; }
-  .sidebar :is(.nav,.sidebar-label,.user-box small,.side-workspace span,.side-workspace strong) { color:var(--paper); }
-  .sidebar .side-workspace { background:#25291c38; border-color:#fffdf844; }
-  .sidebar .nav:hover,.sidebar .nav.active { color:var(--ink); background:linear-gradient(120deg,var(--sand),var(--organic-sage)); }
-  .nav-indicator { background:#34411f; }
-  .primary,.analytics .metric:first-child,.admin-title+.metrics .metric:first-child,
-  #ezzu-launcher,.ezzu-welcome-mark { background:var(--moss-dark); color:var(--paper); }
-  .light,.home-shortcut .unread-dot { background:var(--organic-sage); color:var(--ink); }
-  .hero,.login,.login-brand { background:var(--sand); color:var(--ink); }
-  .hero :is(h1,p,.hero-kicker,.hero-kicker .icon),.login-brand :is(h1,p) { color:var(--ink); }
-  .hero::before,.hero::after,.login-brand::after,.ezzu-head::after { display:none; }
-  .login-brand .wordmark,.wordmark { background:var(--moss-dark); }
-  .sidebar .wordmark { background:transparent; }
-  .trend svg,.operations-charts .trend svg { color:var(--green); }
-  .ezzu-head p,.ezzu-identity h2 { color:var(--paper); }
-  #ezzu-chat,.ezzu-form,.ezzu-user { background:var(--paper); color:var(--ink); }
-  #ezzu-history,.ezzu-turn:not(.ezzu-user),.ezzu-attachment { background:var(--warm); border-color:var(--line); color:var(--ink); }
-  .ezzu-starters button,.ezzu-feedback button { background:var(--paper); border-color:var(--line); color:var(--green); }
-  .ezzu-turn :is(strong,.ezzu-answer-source) { color:var(--muted); }
-  .ezzu-feedback button[aria-pressed=true],.ezzu-history-list button[aria-current=true] { background:var(--sand); color:var(--ink); }
-  .ezzu-welcome h3,.ezzu-sources a { color:var(--green); }
-  .tv,.tv-metric { background:var(--moss-dark); }
-  .tv::before { background:none; }
-  .tv::after { background:none; }
-
   .next-step {
     display:grid; gap:10px; padding:clamp(14px,2.3vw,22px); border:1px solid var(--line);
-    border-inline-start:5px solid var(--moss); border-radius:12px; background:var(--sand); color:var(--ink);
+    border-inline-start:5px solid var(--green); border-radius:12px; background:#edf3e6; color:var(--ink);
   }
   .next-step-due { display:flex; align-items:center; gap:7px; color:var(--muted); font-size:.85rem; }
   .next-step-due .icon { width:16px; height:16px; }
@@ -1117,8 +1064,6 @@ body:has(#ezzu-widget:popover-open) #notice { right:135px; }
   .secondary-actions { display:grid; gap:8px; padding-block:8px; }
   .secondary-actions h3,.secondary-actions > span { font-size:.82rem; font-weight:700; color:var(--muted); }
   .secondary-actions .btn { white-space:normal; text-align:center; }
-  :is(button,a,input,select,textarea,summary):focus-visible { outline-color:#536538; }
-  .sidebar :is(button,a):focus-visible { outline-color:#ffebbf; }
   .settings-index + p { margin-bottom:14px; }
 }
 @media screen and (max-width:650px) {
