@@ -24,6 +24,8 @@ Apply migrations `0009_account_settings` and `0010_business_profile_print` befor
 
 Apply migration `0012_ezzu_branch_hours_audit` to retain the actor and before/after values when branch hours are saved. **Ask Ezzu** is the green bottom-right launcher on signed-in screens, including open orders. The chat opens in a full-height desktop sidebar or full-screen on a phone. Close preserves the active conversation and composer draft in the current tab. History lets you switch between conversations in that tab. Conversations clear when the page reloads, the account or workspace changes, or access scopes change. There is no server-side transcript store. Workspace filters supply branch context. When an all-branches result has multiple matches, Ezzu only offers authorised records with their branch labels. Order follow-ups reuse the last verified reference and check current access again on the server. Built-in help and permission-scoped record answers work without a provider.
 
+Ezzu’s curated business glossary is in `src/ezzu-knowledge.js`, based on the 2 December 2026 ACCADIO reference. Update stable background and terminology there. Keep current offers in approved sources, app instructions in the help index, and balances, availability and account grants in their existing authorised data paths.
+
 For live chat, apply migration `0013_ezzu_usage`. Set `EZZU_PROVIDER` to `gemini` (default), `openai` or `groq`. Add the matching server-side secret and, optionally, specify a model enabled for your account.
 
 | Provider | Server secret | Model override |

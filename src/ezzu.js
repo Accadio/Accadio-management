@@ -1,3 +1,4 @@
+import { businessKnowledge } from './ezzu-knowledge.js';
 import { appHandbook, fieldGuide, pageGuide, workflowGuide } from './ezzu-help.js';
 import { officialAnswer, publicIntent, trackEzzuReply } from './ezzu-support.js';
 import { containsSecret, publicSearch } from './ezzu-gemini.js';
@@ -257,6 +258,8 @@ async function buildAnswer({data,image},env,user,runtime) {
   const field=fieldGuide(q,data,user.role);
   if(field) return local([field.text],field.links,{topic:'forms'});
   if(asksAboutAccadio(q)) return local(workspaceIntro,[link(...workspaceStart[user.role])],{topic:'intro'});
+  const referenceNote=businessKnowledge(q);
+  if(referenceNote) return local(referenceNote,[],{topic:'handbook'});
   const intent=publicIntent(q);
   if(intent && !/\b(?:order|invoice|customer|staff)\s*(?:#|number|id|details|phone|address)/i.test(q)) {
     const {rows,site,profile}=await officialAnswer(env.DB,user,intent);

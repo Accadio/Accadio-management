@@ -135,6 +135,18 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
   await t.test('Ezzu uses the signed-in workspace, provides fallback help and prepares changes for review',async()=>{
     const ask=(account,question,extra={})=>request('/api/ezzu',account,{question,...extra});
     verify(await ask('','Where is order #1046?'),401);
+    for(const [account,question,match] of [
+      ['maker','Difference between Cake and Bake Production',/sponge cake, bread, buns and cookies/],
+      ['packing','Cloud Cake variants',/Signature Milk and Signature Cocoa/],
+      ['packing','Cloud Cake variants enthanu?',/variants Signature Milk, Signature Cocoa aanu/],
+      ['packing','Cloud Cake വകഭേദങ്ങൾ എന്താണ്?',/ബിസിനസ് റഫറൻസിൽ/],
+      ['rider1','Recorded vs verified payments',/Rider cash handover is a separate step/]
+    ]) {
+      const answer=verify(await ask(account,question));
+      assert.equal(answer.mode,'local');
+      assert.match(answer.text,match);
+    }
+
     for(const [account,label] of [['owner','Orders'],['packing','Order Queue'],['maker','Production Sheet'],['rider1','My Deliveries']]) {
       const introduction=verify(await ask(account,'Do u Know Accadio'));
       assert.match(introduction.text,/bakery operations app/);
