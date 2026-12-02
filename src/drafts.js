@@ -8,7 +8,7 @@ export async function drafts(db,user,id) {
     ensure(row,'Draft unavailable.',404);
     return {...row,body:JSON.parse(row.body)};
   }
-  return (await query(db,`SELECT id,version,updated_at,json_extract(body,'$.customer') AS customer FROM booking_drafts WHERE ${where} ORDER BY updated_at DESC`,user.id).all()).results;
+  return (await query(db,`SELECT id,version,updated_at,json_extract(body,'$.customer') AS customer,json_extract(body,'$.kind') AS kind FROM booking_drafts WHERE ${where} ORDER BY updated_at DESC`,user.id).all()).results;
 }
 export async function saveDraft(db,user,data) {
   ensure(['admin','packing'].includes(user.role),'Packing access is required.',403);

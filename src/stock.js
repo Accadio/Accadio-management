@@ -3,6 +3,8 @@ import { body, businessDate, ensure, integer, output, query, textField } from '.
 
 const validId = value => typeof value === 'string' && /^[a-z0-9_-]{8,80}$/i.test(value);
 const key = value => value.normalize('NFC').trim().replace(/\s+/g,' ').toLowerCase();
+const canReserveCakeLine = line => !line.product || (/^(?:custom |design )?cake$/i.test(line.product) &&
+  /^(?:cake|cakes|piece|pieces|pcs?)$/i.test(line.unit) && Boolean(line.weight));
 const reservable = new Set(['submitted','preparing','ready','verified']);
 const usableThrough = order => [businessDate(),order.due_at.slice(0,10)].sort()[1];
 const lotVersion = 'json_array(flavour,weight,batch_reference,quantity,expires_on)';
@@ -90,7 +92,7 @@ export async function availableForLine(db,user,id,lineId) {
   const line = orderLine(order,lineId);
   const active = await query(db, `SELECT r.id,r.quantity,l.flavour,l.weight,l.batch_reference
     FROM cake_reservations r JOIN finished_cake_lots l ON l.id=r.lot_id WHERE r.order_id=? AND r.line_id=? AND r.released_at IS NULL`,id,line.id).first();
-  if (active || !reservable.has(order.status) || order.state.needsAck) return output({ active, lots:[] });
+  if (active || !canReserveCakeLine(line) || !reservable.has(order.status) || order.state.needsAck) return output({ active, lots:[] });
   const lots = await query(db, `SELECT id,flavour,weight,batch_reference,expires_on,quantity-reserved-consumed AS available
     FROM finished_cake_lots WHERE brand_id=? AND branch_id=? AND flavour_key=? AND weight_key=?
     AND expires_on>=? AND quantity-reserved-consumed>=? ORDER BY expires_on,released_at,id LIMIT 1`,
@@ -112,6 +114,7 @@ export async function reserveCake(request, db, user, id) {
   }
   const line = orderLine(order,data.lineId);
   ensure(!line.transfer?.sent,'This line has already begun dispatch.',409);
+  ensure(canReserveCakeLine(line),'Ready Stock is available for matching cake lines.',409);
   ensure(reservable.has(order.status) && !order.state.needsAck && order.version === data.version,'Reopen the current order before reserving stock.',409);
   const quantity = integer(data.quantity ?? line.quantity,1,line.quantity,'reservation quantity');
   const at = new Date().toISOString();

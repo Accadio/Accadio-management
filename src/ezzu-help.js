@@ -24,7 +24,7 @@ const pages = {
   },
   dispatch:{packing:['Dispatch','Record the packing checks, then verify packing. Use Assign Rider, confirm customer and vehicle details, then Send to Delivery.']},
   branch:{
-    packing:['Branch Orders','Use + New Branch Order. The sending branch prepares and dispatches the cakes. Record receipt and any shortages against the same order.'],
+    packing:['Branch Orders','Use + New Branch Order. Choose the supplying and receiving branches, add items and select the Production account for each item. Record dispatch, receipt and shortages against the same order.'],
     production:['Branch Orders','Prepare lines assigned to the sending branch. Packing handles dispatch and receipt.']
   },
   shift:{
@@ -298,7 +298,7 @@ const handbook = {
   branch: {
     terms:['branch order','branch transfer','receiving branch','sending branch','receive cakes','short quantity','branch shortage'],
     roles:{
-      packing:['Branch Orders → + New Branch Order. The Fulfilment branch becomes Sending branch and the Booking branch becomes Receiving branch. Record dispatch and receipt against the same order.','Use Receive cakes for what arrived and Short quantity with Shortage reason for missing cakes.'],
+      packing:['Branch Orders → + New Branch Order. Select Supplying branch and Receiving branch, then choose the Production account for each item. Use Save Draft or Submit to Production.','Use Record receipt for what arrived. Enter Short quantity and Shortage reason for missing items. Use Resolve shortage when items arrive or the discrepancy is closed.'],
       production:['Open Branch Orders or Production Sheet. Prepare the cake lines for the sending branch. Packing records dispatch, receiving and shortages.']
     }
   },

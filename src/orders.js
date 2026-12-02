@@ -12,7 +12,10 @@ const selectOrders = `SELECT o.*, brands.name AS brand_name, branches.name AS br
   FROM active_orders o JOIN brands ON o.brand_id=brands.id JOIN branches ON o.branch_id=branches.id
   JOIN branches booking ON o.booking_branch=booking.id JOIN staff creator ON o.created_by=creator.id
   LEFT JOIN staff rider ON o.rider_id=rider.id`;
-const scoped = `(EXISTS (SELECT 1 FROM staff_scopes s WHERE s.staff_id=? AND s.brand_id=o.brand_id AND s.branch_id=o.branch_id)
+const scoped = `(EXISTS (SELECT 1 FROM staff_scopes s WHERE s.staff_id=? AND s.brand_id=o.brand_id AND s.branch_id=o.branch_id
+    AND (json_extract(o.state,'$.type')<>'branch' OR NOT EXISTS(SELECT 1 FROM staff WHERE id=s.staff_id AND role='production')
+      OR EXISTS(SELECT 1 FROM json_each(o.state,'$.lines') item
+        WHERE coalesce(json_extract(item.value,'$.productionStaffId'),s.staff_id)=s.staff_id)))
   AND (?='production' OR EXISTS (SELECT 1 FROM staff_scopes s WHERE s.staff_id=? AND s.brand_id=o.brand_id AND s.branch_id=o.booking_branch)))`;
 
 function staffScope(db, id, brand, branch) {
@@ -56,6 +59,10 @@ export async function ezzuOrder(db,user,{id,number,branch='',brand='',next=false
   if(results.length>1) return {matches:results.map(({id,number,branch_name})=>({id,number,branch_name}))};
   const [row]=results;
   row.state=JSON.parse(row.state);
+  if(user.role==='production' && row.state.type==='branch' && row.state.lines.some(line=>line.productionStaffId)) {
+    row.state.lines=row.state.lines.filter(line=>line.productionStaffId===user.id);
+    row.cake_revision=null;
+  }
   if (row.state.cancellation) row.status='cancelled';
   row.last_event=JSON.parse(row.last_event);
   if (money) row.money=ledger(JSON.parse(row.payment_values),orderTotal(row.state),user.role==='rider'?user.id:null);
@@ -116,11 +123,16 @@ function presentOrder(order, user, payments, events = [], readyEvidence = []) {
   const result = { ...record, state, money: ledger(payments, orderTotal(state)), payments, events, evidence: readyEvidence };
   if (user.role === 'production') {
     const { contact, recipient, address, landmark, instructions, dispatch, delivery, discount, deliveryCharge, ...productionState } = state;
-    const lines = state.lines.map(({ price, ...line }) => line);
+    const targeted = state.type==='branch' && state.lines.some(line=>line.productionStaffId);
+    const lines = state.lines.filter(line=>!targeted || !line.productionStaffId || line.productionStaffId===user.id)
+      .map(({ price, ...line }) => line);
     const { invoice_number, packing_number, ...productionRecord } = record;
     const { customer, ...workState } = productionState;
     return { ...productionRecord, state: { ...workState, lines, instructions }, payments: [], evidence: readyEvidence.filter(item => item.kind === 'design'),
-      events: events.filter(event => !['receipt','handover','verify_payment','refund','allocate'].includes(event.action)) };
+      events: events.filter(event => targeted
+        ? ['create','submit','cancel_booking','verify'].includes(event.action) || event.actor_id===user.id
+        : !['receipt','handover','verify_payment','refund','allocate'].includes(event.action))
+        .map(({actor_id,...event})=>event) };
   }
   return result;
 }
@@ -209,12 +221,13 @@ export async function detail(db, user, id) {
   const [payments, events, evidence, reservations] = await db.batch([
     query(db, `SELECT p.*, EXISTS(SELECT 1 FROM audit_events a WHERE a.id=p.id AND (a.note='Advance reported. Verification pending.' OR a.action='allocate')) AS is_advance, reporter.role AS reporter_role, reporter.name AS reporter_name, verifier.name AS verifier_name FROM customer_ledger p
       JOIN staff reporter ON reporter.id=p.reported_by LEFT JOIN staff verifier ON verifier.id=p.verified_by WHERE p.order_id=? ORDER BY reported_at`, id),
-    query(db, `SELECT a.id,a.actor_name,a.action,a.revision,a.note,a.at,r.actor_role
+    query(db, `SELECT a.id,a.actor_id,a.actor_name,a.action,a.revision,a.note,a.at,r.actor_role
       FROM audit_events a LEFT JOIN order_event_roles r ON r.event_id=a.id WHERE a.order_id=? ORDER BY a.at DESC,a.rowid DESC`, id),
     query(db, 'SELECT id,kind,mime,created_at FROM evidence WHERE order_id=? ORDER BY created_at', id),
     query(db,'SELECT r.line_id,r.quantity,l.batch_reference,l.expires_on,l.quantity-l.reserved-l.consumed AS available FROM cake_reservations r JOIN finished_cake_lots l ON l.id=r.lot_id WHERE r.order_id=? AND r.released_at IS NULL AND ?<>\'rider\'',id,user.role)
   ]);
-  return {...presentOrder(order, user, payments.results, events.results, evidence.results),reservations:reservations.results};
+  const presented=presentOrder(order, user, payments.results, events.results, evidence.results);
+  return {...presented,reservations:reservations.results.filter(r=>presented.state.lines.some(line=>line.id===r.line_id))};
 }
 function orderDueAt(data) {
   const dueDate = textField(data.dueDate, 10, true);
@@ -229,13 +242,18 @@ function orderInput(data) {
   ensure(['delivery', 'pickup', 'branch'].includes(data.type), 'Choose an order type.');
   const dueAt = orderDueAt(data);
   ensure(Array.isArray(data.lines) && data.lines.length >= 1 && data.lines.length <= 12, 'Add between 1 and 12 cake lines.');
+  const transfer = data.type==='branch' && data.lines.some(line=>line.product || line.productionStaffId || line.unit);
   const lines = data.lines.map(line => ({
-    id: crypto.randomUUID(), flavour: textField(line.flavour, 80, true), weight: textField(line.weight, 35, true),
+    id: crypto.randomUUID(),
+    ...(transfer ? { product:textField(line.product,80,true), unit:textField(line.unit,35,true),
+      productionStaffId:textField(line.productionStaffId,80,true) } : {}),
+    flavour: textField(transfer ? line.flavour || line.product : line.flavour, 80, true),
+    weight: textField(line.weight, 35, !transfer),
     quantity: integer(line.quantity, 1, 500, 'quantity'), shape: textField(line.shape, 80), design: textField(line.design, 300),
     inscription: textField(line.inscription, 250), accessories: textField(line.accessories, 180), packaging: textField(line.packaging, 180),
-    price: integer(line.price, 0, 100_000_000, 'unit price'), ready: false
+    price: integer(transfer ? 0 : line.price, 0, 100_000_000, 'unit price'), ready: false
   }));
-  const customer = textField(data.customer, 120, true);
+  const customer = textField(data.customer, 120, !transfer);
   const state = {
     type: data.type, customer, recipient: textField(data.recipient, 120) || customer, contact: textField(data.contact, 40),
     address: textField(data.address, 350, data.type === 'delivery'), landmark: textField(data.landmark, 250), instructions: textField(data.instructions, 350),
@@ -265,14 +283,27 @@ export async function createOrder(db, user, data) {
   const branch = textField(data.branch, 30, true);
   const booking = textField(data.bookingBranch, 30, true);
   ensure(await staffScope(db, user.id, brand, branch) && await staffScope(db, user.id, brand, booking), 'This branch or brand is outside your scope.', 403);
-  if(state.type==='branch')ensure(branch!==booking,'Select different sending and receiving branches.');
-  const duplicate = await query(db, `SELECT number FROM active_orders WHERE brand_id=? AND booking_branch=?
+  if(state.type==='branch')ensure(branch!==booking,'Select different supplying and receiving branches.');
+  const targeted=state.lines.some(line=>line.productionStaffId);
+  if(targeted) {
+    const receiving=await query(db,'SELECT name FROM branches WHERE id=?',booking).first();
+    state.customer=receiving.name;
+    state.recipient=receiving.name;
+    const assignments=new Map();
+    for(const staffId of new Set(state.lines.map(line=>line.productionStaffId)))
+      assignments.set(staffId,await staffMember(db,staffId,'production',{brand_id:brand,branch_id:branch,booking_branch:booking}));
+    for(const line of state.lines) {
+      line.assigneeId=line.productionStaffId;
+      line.assigneeName=assignments.get(line.productionStaffId).name;
+    }
+  }
+  const duplicate = state.type==='branch' ? null : await query(db, `SELECT number FROM active_orders WHERE brand_id=? AND booking_branch=?
     AND json_extract(state,'$.cancellation') IS NULL
     AND substr(due_at,1,10)=? AND lower(json_extract(state,'$.customer'))=lower(?) LIMIT 1`,
   brand, booking, dueAt.slice(0, 10), state.customer).first();
   ensure(!duplicate || data.confirmDuplicate === true, 'Possible duplicate ' + (duplicate?.number ?? '') + '. Review it or confirm the duplicate warning.', 409);
   const at = new Date().toISOString();
-  const submitted = data.sendToProduction===true || state.type==='branch';
+  const submitted = data.sendToProduction===true || state.type==='branch' && !targeted;
   if (submitted) state.submittedAt = at;
   const id = crypto.randomUUID();
   const number = 'AC-' + crypto.randomUUID().slice(0, 8).toUpperCase();
@@ -384,6 +415,11 @@ export async function changeOrder(db, user, id, data) {
   const at = new Date().toISOString();
   const { state } = order;
   const action = data.action;
+  const routedBranch = state.type==='branch' && state.lines.some(line=>line.productionStaffId);
+  if(routedBranch && user.role==='production' && data.lineId) {
+    const line=prepareLine(state,data.lineId);
+    ensure(!line.productionStaffId || line.productionStaffId===user.id,'This line belongs to a different Production account.',403);
+  }
   const previousStatus = order.status;
   let note = '', shift=null;
   const extras = [];
@@ -450,6 +486,17 @@ export async function changeOrder(db, user, id, data) {
       note = 'Available in the Production queue.';
       break;
     case 'accept':
+      if(routedBranch){
+        assertAction(rolesIn('production'), ['submitted','preparing'], user, order);
+        const line=prepareLine(state,data.lineId);
+        ensure(!line.preparationStartedAt && !line.ready,'This line is already being prepared.',409);
+        line.preparationStartedAt=at;
+        order.status='preparing';
+        state.acceptedAt ||= at;
+        state.acceptedBy ||= user.name;
+        note='Started preparation for '+line.product+'.';
+        break;
+      }
       assertAction(production, ['submitted'], user, order);
       order.status = 'preparing';
       state.acceptedBy = user.name;
@@ -461,6 +508,7 @@ export async function changeOrder(db, user, id, data) {
       ensure(!state.needsAck, 'Acknowledge the current revision first.', 409);
       const line = prepareLine(state, data.lineId);
       ensure(!line.ready, 'This line is already ready.', 409);
+      ensure(!routedBranch,'This branch line is already routed to its Production account.',409);
       const maker = await staffMember(db, textField(data.staffId, 80, true), 'production', order);
       if (line.assigneeId) {
         const reason = textField(data.reason, 200, true);
@@ -488,6 +536,7 @@ export async function changeOrder(db, user, id, data) {
       const line = prepareLine(state, data.lineId);
       ensure(!line.ready, 'This line is already ready.', 409);
       ensure(line.assigneeId, 'Assign a Production employee before recording preparation.');
+      if(routedBranch)ensure(line.preparationStartedAt,'Start preparing this line first.',409);
       if (line.assigneeId !== user.id) note = ' Prepared by a different employee. ' + textField(data.reason, 200);
       ensure(data.qc === true, 'Confirm the line’s quality check.');
       line.batch = textField(data.batch ?? line.batch, 90);
@@ -636,24 +685,36 @@ export async function changeOrder(db, user, id, data) {
       note = 'Rider arrived at the delivery address.';
       break;
     case 'branch_send':
-    case 'branch_receive': {
+    case 'branch_receive':
+    case 'branch_resolve': {
       assertAction(packing,['verified'],user,order);
       ensure(state.type==='branch','Choose a branch order.');
       const line=prepareLine(state,data.lineId);
       const movement=line.transfer ??= {sent:0,received:0,short:0};
       if(action==='branch_send'){
         const qty=integer(data.quantity,1,line.quantity-movement.sent,'dispatch quantity');
-        movement.sent+=qty;note='Dispatched '+qty+' × '+line.flavour+' to '+order.booking_name;
+        movement.sent+=qty;note='Dispatched '+qty+' × '+(line.product || line.flavour)+' to '+order.booking_name;
+      }else if(action==='branch_resolve'){
+        const reason=textField(data.reason,250,true);
+        const qty=integer(data.quantity,1,movement.short,'shortage resolution quantity');
+        movement.short-=qty;
+        if(data.resolution==='received') movement.received+=qty;
+        else {
+          ensure(data.resolution==='closed','Choose how the shortage was resolved.');
+          movement.closed=(movement.closed||0)+qty;
+        }
+        note='Resolved shortage of '+qty+' × '+(line.product || line.flavour)+'. '+reason;
       }else{
-        const pending=movement.sent-movement.received-movement.short;
+        const pending=movement.sent-movement.received-movement.short-(movement.closed||0);
         const qty=integer(data.quantity,0,pending,'received quantity');
         const short=integer(data.short??0,0,pending-qty,'shortage');
         ensure(qty+short>0,'Enter the received quantity or shortage.');
         const reason=textField(data.reason,250,short>0);
         movement.received+=qty;movement.short+=short;
         note='Received '+qty+' × '+line.flavour+'; shortage '+short+'. '+reason;
-        if(state.lines.every(l=>l.transfer && l.transfer.received+l.transfer.short===l.quantity))order.status='completed';
       }
+      if(state.lines.every(l=>l.transfer && l.transfer.received+(l.transfer.closed||0)===l.quantity))
+        order.status='completed';
       break;
     }
     case 'deliver':

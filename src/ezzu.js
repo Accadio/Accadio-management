@@ -48,7 +48,7 @@ const guide = {
     ['Open a matching batch. Packing or Admin can reserve an eligible quantity for an order. Open the order to release unused reserved stock.',
       'Matching batch thurakkuka. Packing allenkil Admin eligible quantity reserve cheyyam. Use cheyyatha stock release cheyyan order thurakkuka.',
       'ഒത്ത ബാച്ച് തുറക്കുക. Packing അല്ലെങ്കിൽ Admin-ന് ഓർഡറിനായി സ്റ്റോക്ക് മാറ്റിവയ്ക്കാം. ഉപയോഗിക്കാത്തത് വിടാൻ ഓർഡർ തുറക്കുക.'],
-    [['Ready Stock','nav:stock'],['Reserve for Order','stock-reserve'],['Release reservation','']]
+    [['Ready Stock','nav:stock'],['Reserve for Order','stock-reserve'],['Release Reservation','']]
   ],
   addStock: [
     ['Enter the batch, flavour, weight, quantity and expiry. Confirm the quality check before saving.',

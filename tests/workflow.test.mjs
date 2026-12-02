@@ -910,7 +910,42 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     o=await act('verify',o,'branch_receive',{lineId,quantity:2});
     verify(await action('verify',o,'branch_receive',{lineId,quantity:3}),400);
     o=await act('verify',o,'branch_receive',{lineId,quantity:1,short:1,reason:'One cake missing'});
-    assert.deepEqual(o.state.lines[0].transfer,{sent:4,received:3,short:1});assert.equal(o.status,'completed');
+    assert.deepEqual(o.state.lines[0].transfer,{sent:4,received:3,short:1});assert.equal(o.status,'verified');
+    o=await act('verify',o,'branch_resolve',{lineId,quantity:1,resolution:'received',reason:'The final cake arrived'});
+    assert.equal(o.status,'completed');
+  });
+  await t.test('Mixed branch items stay under one ID with scoped Production and open shortages',async()=>{
+    const requestId=makeId();
+    const booking=draft('',{requestId,type:'branch',lines:[
+      {product:'Burger buns',unit:'pieces',quantity:20,productionStaffId:'maker',accessories:'Sesame'},
+      {product:'Cake',unit:'cakes',flavour:'Chocolate',weight:'1 kg',quantity:2,productionStaffId:'producer'}
+    ]});
+    const saved=verify(await request('/api/drafts','packing',{id:requestId,version:0,body:{
+      kind:'branch',customer:'Receiving branch',brand:booking.brand,branch:booking.branch,bookingBranch:booking.bookingBranch,fields:[],lines:2
+    }}));
+    const queue=async(account,id)=>(verify(await request('/api/workspace',account)).orders.find(o=>o.id===id));
+    assert.equal(await queue('maker',requestId),undefined);
+    let o=verify(await request('/api/orders','packing',{...booking,draftVersion:saved.version,sendToProduction:true}),201);
+    const id=o.id, [buns,cake]=o.state.lines;
+    assert.deepEqual((await queue('maker',id)).state.lines.map(l=>l.product),['Burger buns']);
+    assert.deepEqual((await read('production',id)).state.lines.map(l=>l.product),['Cake']);
+    assert.equal((await queue('owner',id)).number,o.number);
+    verify(await action('production',o,'accept',{lineId:buns.id}),403);
+    o=await act('maker',o,'accept',{lineId:buns.id});
+    o=await act('maker',o,'line_ready',{lineId:buns.id,qc:true});
+    o=await act('production',o,'accept',{lineId:cake.id});
+    await act('production',o,'line_ready',{lineId:cake.id,qc:true});
+    o=await read('packing',id);
+    assert.equal(o.status,'ready');
+    o=await act('packing',o,'pack',{checked:true});
+    o=await act('packing',o,'verify',{checked:true});
+    o=await act('packing',o,'branch_send',{lineId:buns.id,quantity:20});
+    o=await act('packing',o,'branch_receive',{lineId:buns.id,quantity:18,short:2,reason:'Two buns missing'});
+    assert.equal(o.status,'verified');
+    assert.deepEqual(o.state.lines[0].transfer,{sent:20,received:18,short:2});
+    assert.deepEqual((await queue('owner',id)).state.lines[0].transfer,o.state.lines[0].transfer);
+    o=await act('owner',o,'branch_resolve',{lineId:buns.id,quantity:2,resolution:'closed',reason:'Receiving branch accepted shortage'});
+    assert.deepEqual(o.state.lines[0].transfer,{sent:20,received:18,short:0,closed:2});
   });
   await t.test('H: TV branch scope, display allowlist, concurrent sessions and authenticated return', async () => {
     const draftId = makeId();
