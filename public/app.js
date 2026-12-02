@@ -2210,11 +2210,23 @@ function lotChoices(lot) {
   }
   return choices;
 }
+function reservationBlock(lot) {
+  if(lot.expires_on<context.today)return 'Expired';
+  if(lot.available<=0)return 'Out of Stock';
+  return '';
+}
 function reserveLot(id) {
-  const lot=stock.lots.find(l=>l.id===id), choices=lot?lotChoices(lot):[];
-  if(!choices.length) return toast('No eligible lines for this batch.');
-  openDialog('Reserve for Order','<form id="reserve-row" class="form">'+
-    rowBox(esc(lot.batch_reference),lot.flavour+' · '+lot.weight,'Expiry '+lot.expires_on+' · Available '+(lot.available))+
+  if(!canPack())return;
+  const lot=stock?.lots.find(item=>item.id===id);
+  if(!lot)return toast('This batch is no longer available. Refresh Ready Stock.');
+  const details=rowBox(esc(lot.batch_reference),lot.flavour+' · '+lot.weight,'Expiry '+lot.expires_on+' · Available '+lot.available);
+  const reason=reservationBlock(lot);
+  const choices=reason?[]:lotChoices(lot);
+  if(!choices.length){
+    openDialog('Reserve for Order',details+empty(reason||'No matching orders available.'));
+    return;
+  }
+  openDialog('Reserve for Order','<form id="reserve-row" class="form">'+details+
     select('Order line','choice',choices.map(({o,line},i)=>[String(i),o.number+' · '+line.flavour+' × '+line.quantity]))+
     text('Quantity','quantity','type="number" required')+
     '<p id="reservation-remaining" aria-live="polite"></p><p class="feedback" hidden></p><button class="btn primary">Confirm reservation</button></form>');
@@ -2235,22 +2247,26 @@ function stockView() {
   const lots = stock?.lots.filter(lot => (!selectedBrand || lot.brand_id === selectedBrand) && (!selectedBranch || lot.branch_id === selectedBranch));
   return scopes + `<section class="panel"><div class="panel-head"><h2>Finished cake lots</h2>${action}</div>
     ${!stock ? empty('Loading ready stock…') : stock.error ? empty('Ready stock could not be loaded. Use Refresh to try again.') : !lots.length ? empty('No finished cake lots in this view.') :
-      `<div class="table-scroll mobile-records"><table><thead><tr><th>Batch / cake</th><th>Brand / branch</th><th>Expiry</th><th>Available</th><th>Reserved</th></tr></thead><tbody>
+      `<div class="table-scroll mobile-records stock-records"><table><thead><tr><th>Batch / cake</th><th>Brand / branch</th><th>Expiry</th><th>Available</th><th>Reserved</th><th scope="col">Actions</th></tr></thead><tbody>
       ${lots.map(lot => {
         const reservations = stock.reservations.filter(item => item.lot_id === lot.id);
-        const expired = lot.expires_on < context.today;
+        const reason=reservationBlock(lot);
+        const expired=reason==='Expired';
+        const actions=canPack() ? (reason ? '<span class="status">'+reason+'</span>' :
+          button('Reserve for Order','reserve-lot:'+esc(lot.id),'primary')) :
+          user.role==='production' && lot.editable ? button('Edit batch','stock-edit:'+esc(lot.id)) : '';
         return `<tr><td data-label="Batch / cake"><strong>${esc(lot.batch_reference)}</strong><span class="row-secondary">${esc(lot.flavour)} · ${esc(lot.weight)} · ${esc(lot.maker)}</span></td>
           <td data-label="Brand / branch">${esc(lot.brand)}<span class="row-secondary">${esc(lot.branch)}</span></td>
           <td data-label="Expiry">${esc(lot.expires_on)}${expired ? '<span class="row-secondary">Expired</span>' : ''}</td>
-          <td data-label="Available"><strong>${expired ? 0 : lot.available}</strong><span class="row-secondary">${lot.quantity} released</span>${canPack() && lotChoices(lot).length ? button('Reserve for Order','reserve-lot:'+lot.id,'primary') : ''}
-          ${user.role==='production' && lot.editable ? button('Edit batch','stock-edit:'+esc(lot.id)) : ''}</td>
+          <td data-label="Available"><strong>${expired ? 0 : lot.available}</strong><span class="row-secondary">${lot.quantity} released</span></td>
           <td data-label="Reserved"><strong>${lot.reserved}</strong>${reservations.map(item => {
             const order=allOrders().find(o=>o.id===item.order_id);
             const releasable=canPack() && order && ['submitted','preparing','ready','verified','hold'].includes(order.status) &&
               !order.state.lines.find(l=>l.id===item.line_id)?.transfer?.sent;
             return `<div class="stock-allocation"><button class="order-link" type="button" data-order="${esc(item.order_id)}">${esc(item.reference)}</button><span class="row-secondary">${item.quantity} × ${esc((item.current_inscription ?? item.inscription) || 'No inscription')}</span>${releasable ? button('Release Reservation',
               'release-stock-order:'+esc(item.order_id)+':'+esc(item.line_id)) : ''}</div>`;
-          }).join('')}</td></tr>`;
+          }).join('')}</td>
+          <td data-label="Actions">${actions || '—'}</td></tr>`;
       }).join('')}</tbody></table></div>`}</section>`;
 }
 async function loadStock() {

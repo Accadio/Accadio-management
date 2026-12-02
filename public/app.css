@@ -1020,6 +1020,8 @@ body:has(#ezzu-widget:popover-open) #notice { right:135px; }
   .mobile-records td { display:block; padding:9px; min-width:0; white-space:normal; overflow-wrap:anywhere; }
   .mobile-records td::before { content:attr(data-label); display:block; font-size:.75rem; font-weight:700; color:var(--muted); }
   .mobile-records td:first-child,.mobile-records td[data-label="Status"],.mobile-records td[data-label="Reservations"] { grid-column:1/-1; }
+  .stock-records td[data-label="Actions"] { grid-column:1/-1; border-top:1px solid var(--line); }
+  .stock-records td[data-label="Actions"] .btn { width:100%; margin-top:.25rem; }
 }
 @media(prefers-reduced-motion:reduce) {
   dialog.order-drawer[open] { animation:none; }

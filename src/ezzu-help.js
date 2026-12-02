@@ -14,7 +14,7 @@ const pages = {
     production:['Production Sheet','Search by order or cake. Filter by due date, status, weight or due time. Accept for Production appears after submission. After an edit, check whether Acknowledge revision is required.']
   },
   stock:{
-    admin:['Ready Stock','Check remaining quantity and expiry. Reserve for Order appears on batches with eligible matching lines.'],
+    admin:['Ready Stock','Check remaining quantity and expiry. Reserve for Order is visible on in-stock batches. The picker lists matching lines.'],
     production:['Ready Stock','Use + Add Ready Stock to record a quality-checked batch. Enter its actual batch reference, quantity and expiry.'],
     packing:['Ready Stock','Use Reserve for Order on a matching batch, choose an order line and quantity, then select Confirm reservation. Check the expiry and available quantity.']
   },
