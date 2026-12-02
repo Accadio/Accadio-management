@@ -5,6 +5,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { demoPassword } from '../src/demo.js';
+import { hashPassword } from '../src/auth.js';
 import { officialAnswer } from '../src/ezzu-support.js';
 import { seedLegacyDemoFixtures } from '../test-support/legacy-demo-fixtures.js';
 import { addBusinessDays, businessDate } from '../src/shared.js';
@@ -67,6 +68,29 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     return act('maker', order, 'line_ready', { lineId: line.id, batch: 'TEST-BATCH', ingredients: 'Flour 400 g lot TEST-01', qc: true });
   }
   let order, printInvoice, printPacking;
+  await t.test('Test sign-in cards match the approved roster, including for an existing demo', async () => {
+    await db.batch([
+      db.prepare('INSERT INTO demo_ready (id) VALUES (1)'),
+      db.prepare("INSERT INTO staff (id,username,name,role,is_owner,password_hash,demo) VALUES ('owner','owner.demo','Anu George','admin',1,?,1)")
+        .bind(await hashPassword(demoPassword))
+    ]);
+    const expected = [
+      ['Najad Ajmal','admin'], ['Ansiya','admin'], ['Adnan','admin'],
+      ['Packing Controller','packing'], ['Cake Production','production'], ['Bake Production','production'],
+      ['Delivery CA29','rider'], ['Delivery AC69','rider'], ['Web Controller','controller']
+    ];
+    const {accounts} = verify(await request('/api/demo',''));
+    assert.deepEqual(accounts.map(({name,role})=>[name,role]),expected);
+    for (const {username,name,role} of accounts) {
+      const login = username.slice(0,-5);
+      const signedIn = await signIn(login);
+      assert.deepEqual([signedIn.name,signedIn.role],[name,role]);
+      assert.deepEqual(verify(await request('/api/me',login)),signedIn);
+    }
+    assert.equal(verify(await request('/api/me','owner')).id,'owner');
+    assert.match(verify(await request('/control','controller')),/ACCADIO/);
+    verify(await request('/control','adnan'),403);
+  });
   await signIn('owner');
   assert.deepEqual(verify(await request('/api/workspace','owner')).orders,[]);
   await seedLegacyDemoFixtures(db);
@@ -351,45 +375,39 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     assert.equal((await state('rider1')).assets.some(a=>a.id===asset.requestId),false);
     for(const path of ['/api/fleet','/api/location','/api/tracking'])verify(await request(path,'rider1',{latitude:0,longitude:0}),404);
   });
-  const control = async id => verify(await request('/api/control/orders?'+new URLSearchParams({id}),'test-controller'));
+  const control = async id => verify(await request('/api/control/orders?'+new URLSearchParams({id}),'controller'));
   await t.test('Dedicated Web Controller has an audited, read-only operational view',async()=>{
-    // This dedicated identity is created only inside the throwaway test database.
-    await db.batch([
-      db.prepare("INSERT INTO staff(id,username,name,role,password_hash,demo) SELECT 'test-web','test-controller.demo','Test Controller','packing',password_hash,demo FROM staff WHERE id='packer'"),
-      db.prepare("INSERT INTO staff_scopes SELECT 'test-web',brand_id,branch_id FROM staff_scopes WHERE staff_id='admin' AND brand_id='caramello' AND branch_id IN ('central','caramello')"),
-      db.prepare("INSERT INTO web_controller_access VALUES(1,'test-web')")
-    ]);
-    assert.equal((await signIn('test-controller')).role,'controller');
-    assert.equal(verify(await request('/api/me','test-controller')).role,'controller');
-    assert.equal(verify(await request('/api/workspace','test-controller')).orders.length,0);
-    assert.match(verify(await request('/control','test-controller')),/ACCADIO/);
+    assert.equal((await signIn('controller')).role,'controller');
+    assert.equal(verify(await request('/api/me','controller')).role,'controller');
+    assert.equal(verify(await request('/api/workspace','controller')).orders.length,0);
+    assert.match(verify(await request('/control','controller')),/ACCADIO/);
     for(const role of ['admin','packing','production','rider1']){
       verify(await request('/control',role),403);
       verify(await request('/api/control/health',role),403);
     }
-    assert.equal(verify(await request('/api/control/health','test-controller')).notificationDelivery,'Not checked');
+    assert.equal(verify(await request('/api/control/health','controller')).notificationDelivery,'Not checked');
     verify(await request('/api/notifications/delivery','packing',{failed:true}));
-    assert.equal(verify(await request('/api/control/health','test-controller')).notificationFailures,1);
+    assert.equal(verify(await request('/api/control/health','controller')).notificationFailures,1);
     verify(await request('/api/notifications/delivery','packing',{failed:false}));
-    verify(await request('/api/control/preview','test-controller',{role:'rider',rider:'unauthorised'}),403);
-    const preview=verify(await request('/api/control/preview','test-controller',{role:'packing'}));
+    verify(await request('/api/control/preview','controller',{role:'rider',rider:'unauthorised'}),403);
+    const preview=verify(await request('/api/control/preview','controller',{role:'packing'}));
     assert.ok(preview.orders.every(row=>!('customer' in row)&&!('state' in row)&&!('payments' in row)));
-    verify(await request('/api/control/preview','test-controller',{exit:true}));
-    assert.equal(verify(await request('/api/staff-access','test-controller')).some(row=>row.id==='test-web'),false);
-    assert.equal(verify(await request('/api/staff-access','owner')).some(row=>row.id==='test-web'),false);
-    verify(await request('/api/assistant-name','test-controller',{displayName:'Ezzu AI'}));
-    verify(await request('/api/control/defaults','test-controller',{enabled:false}));
+    verify(await request('/api/control/preview','controller',{exit:true}));
+    assert.equal(verify(await request('/api/staff-access','controller')).some(row=>row.id==='demo-web-controller'),false);
+    assert.equal(verify(await request('/api/staff-access','owner')).some(row=>row.id==='demo-web-controller'),false);
+    verify(await request('/api/assistant-name','controller',{displayName:'Ezzu AI'}));
+    verify(await request('/api/control/defaults','controller',{enabled:false}));
     assert.equal(verify(await request('/api/workspace','packing')).deviceNotifications,false);
-    verify(await request('/api/control/defaults','test-controller',{enabled:true}));
-    const audit=verify(await request('/api/control/audit','test-controller'));
+    verify(await request('/api/control/defaults','controller',{enabled:true}));
+    const audit=verify(await request('/api/control/audit','controller'));
     for(const reason of ['Opened read-only workspace','Exited read-only workspace','Assistant name changed','Device notification default changed'])
-      assert.ok(audit.some(evt=>evt.action===reason&&evt.actor==='Test Controller'));
-    verify(await request('/api/customer-funds','test-controller',{action:'verify',id:'example'}),403);
+      assert.ok(audit.some(evt=>evt.action===reason&&evt.actor==='Web Controller'));
+    verify(await request('/api/customer-funds','controller',{action:'verify',id:'example'}),403);
   });
   await t.test('B: concurrent acceptance, line-level preparation, reminder and revision gate', async () => {
     const original = draft('Fictional two-line customer');
     order = verify(await request('/api/orders','packing',original),201);
-    assert.equal(order.creator_name,'Meera Nair');
+    assert.equal(order.creator_name,'Packing Controller');
     assert.equal(verify(await request('/api/orders','packing',original),201).id,order.id);
     verify(await request('/api/orders','packing',{...original,requestId:makeId()}),409);
     verify(await request('/api/orders/' + order.id,'production'),404);
@@ -409,12 +427,12 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     assert.equal(race.filter(result => result.status === 200).length,1);
     assert.equal(race.filter(result => result.status === 409).length,1);
     order = verify(race.find(result => result.status === 200));
-    assert.ok(['Devika Raj','Ishan Roy'].includes(order.state.acceptedBy));
+    assert.ok(['Cake Production','Bake Production'].includes(order.state.acceptedBy));
     assert.equal(order.events.filter(event => event.action === 'accept').length,1);
     assert.deepEqual(verify(await request(proofPath,'production')),png);
     for (const line of order.state.lines) order = await act('production',order,'assign_maker',{lineId:line.id,staffId:'maker'});
     order = await prep(order,order.state.lines[0]);
-    assert.equal(order.state.lines[0].makerName,'Ishan Roy');
+    assert.equal(order.state.lines[0].makerName,'Bake Production');
     assert.equal(order.state.lines[0].batch,'TEST-BATCH');
     assert.equal(order.state.lines[0].ingredients,'Flour 400 g lot TEST-01');
     assert.equal(order.status,'preparing');
@@ -525,7 +543,7 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     }
     await db.prepare("DELETE FROM orders WHERE id LIKE 'history-%'").run();
     order = await act('packing',order,'reassign',{staffId:'rider-1',confirmed:true,checks:true,vehicle:'Fictional inspection',reason:'Rider shift change'});
-    assert.ok(order.events.some(event => event.action === 'reassign' && event.note.includes('Nila Thomas')));
+    assert.ok(order.events.some(event => event.action === 'reassign' && event.note.includes('Delivery AC69')));
     verify(await action('rider2',order,'accept_pickup'),404);
     verify(await action('packing',order,'accept_pickup'),403);
     const requestId = makeId();
@@ -548,7 +566,7 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     assert.equal(deliveredForControl.team,'Admin');
     assert.equal(deliveredForControl.last_event.action,'deliver');
     assert.ok(deliveredForControl.rider_ack);
-    verify(await action('test-controller',order,'verify_payment',{paymentId:makeId()}),403);
+    verify(await action('controller',order,'verify_payment',{paymentId:makeId()}),403);
     assert.equal(order.state.delivery.method,'photo');
     assert.deepEqual(verify(await request('/api/orders/' + order.id + '/evidence/' + proof.id,'rider1')),png);
     verify(await request('/api/orders/' + order.id + '/evidence/' + proof.id,'rider2'),404);

@@ -1,5 +1,5 @@
 import { ensure, query, output, textField, body } from './shared.js';
-import { demoUsers, demoPassword, prepareDemo } from './demo.js';
+import { isDemoLogin, demoPassword, prepareDemo } from './demo.js';
 
 const encoder = new TextEncoder();
 const sessionKey = 'accadio_session';
@@ -53,7 +53,7 @@ async function authenticate(request, env) {
   const password = textField(data.password, 160, true);
   const attemptKey = await digest(username + ':' + (request.headers.get('cf-connecting-ip') ?? 'local'));
   await tryLogin(db, attemptKey);
-  if (env.DEMO_MODE === '1' && demoUsers.some(user => user.username === username)) {
+  if (env.DEMO_MODE === '1' && isDemoLogin(username)) {
     ensure(!await query(db,'SELECT 1 FROM staff WHERE demo=0 LIMIT 1').first(),'Development samples require a separate database.',409);
     const demoHash = await hashPassword(demoPassword, 'accadio-fictional-demo');
     await prepareDemo(db, demoHash);

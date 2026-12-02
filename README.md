@@ -14,7 +14,7 @@ npm test
 npm run dev:demo
 ```
 
-Open the localhost URL printed by Wrangler, choose an account under **Test workspace accounts**, and select **Sign in**. Use separate browser profiles to keep multiple roles signed in. The first sign-in provisions the practice accounts, branches and shift assets. The order list starts empty. Wrangler persists local D1 and R2 in the isolated `.wrangler/development-demo` directory. `npm test` uses a separate fresh database and bucket.
+Open the localhost URL printed by Wrangler, choose an account under **Test workspace accounts**, and select **Sign in**. Use separate browser profiles to keep multiple roles signed in. The first sign-in provisions the practice accounts, branches and shift assets. Choose **Web Controller** to open **Control Centre** in the test environment. The order list starts empty. Wrangler persists local D1 and R2 in the isolated `.wrangler/development-demo` directory. `npm test` uses a separate fresh database and bucket.
 
 Migration `0007_test_workspace_archive` records confirmed legacy test orders in `order_archive` and leaves their original records in place. Review `demo_archive_review` for IDs that could not be classified. To reverse an individual archive entry in the test database, remove its row from `order_archive` after checking its audit and stock history. Released stock must be reserved again through Ready Stock. Apply this migration to each environment before serving the updated Worker.
 
@@ -42,12 +42,12 @@ Apply migration `0014_ezzu_sources_and_feedback` in each environment. In **Busin
 
 ## Walk through the milestone
 
-1. **Meera Nair · Packing.** Book a cake order, add two cake lines, choose a brand and the booking and fulfilment branches, add a due time and save the draft. Attach a design photo if needed, then submit to Production.
-2. **Devika Raj · Production.** Accept the order and assign the lines to Ishan. **Ishan Roy · Production** records each line’s actual batch, ingredient lots/usage and quality release. Releasing only the first line keeps the order in preparation. Releasing the second puts the order in the Packing queue and creates an alert.
-3. **Meera · Packing** records and verifies the packing checks. Open the customer invoice and internal packing slip from Documents. The internal slip includes a staff handover QR. Scanning opens the order after sign-in for authorised staff. The receiving rider still has to confirm custody.
-4. **Meera · Packing** confirms the dispatch details and assigns one of the three demo riders. **Arun Varghese, Nila Thomas or Ravi Menon · Delivery Rider** opens an assigned delivery, accepts pickup, starts the delivery, marks arrival and records receiver confirmation and an optional photo.
-5. **Meera · Packing** marks the delivered order Completed. View the separate payment status and balance. Report a receipt under Payments & settlement. Either scoped Admin can verify it. A rider with verified cash can report a partial handover for verification.
-6. **Anu George · Owner** and **Kiran Joseph · Admin** can review scoped orders, receipts and cash handovers.
+1. **Packing Controller · Packing.** Book a cake order, add two cake lines, choose a brand and the booking and fulfilment branches, add a due time and save the draft. Attach a design photo if needed, then submit to Production.
+2. **Cake Production · Production.** Accept the order and assign the lines to Bake Production. **Bake Production · Production** records each line’s actual batch, ingredient lots/usage and quality release. Releasing only the first line keeps the order in preparation. Releasing the second puts the order in the Packing queue and creates an alert.
+3. **Packing Controller · Packing** records and verifies the packing checks. Open the customer invoice and internal packing slip from Documents. The internal slip includes a staff handover QR. Scanning opens the order after sign-in for authorised staff. The receiving rider still has to confirm custody.
+4. **Packing Controller · Packing** confirms the dispatch details and assigns a demo rider. **Delivery CA29 or Delivery AC69 · Delivery Riders** opens an assigned delivery, accepts pickup, starts the delivery, marks arrival and records receiver confirmation and an optional photo.
+5. **Packing Controller · Packing** marks the delivered order Completed. View the separate payment status and balance. Report a receipt under Payments & settlement. Any scoped Admin can verify it. A rider with verified cash can report a partial handover for verification.
+6. **Najad Ajmal**, **Ansiya**, and **Adnan** in Admin can review scoped orders, receipts and cash handovers.
 
 English interface labels accept Unicode values, including Malayalam inscriptions. Dates and times use Asia/Kolkata. Amounts are stored in integer paise. Browser print views support A4 and a fixed-width thermal layout.
 
