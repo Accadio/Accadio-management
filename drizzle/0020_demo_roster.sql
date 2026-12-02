@@ -1,1 +1,0 @@
-ALTER TABLE demo_ready ADD COLUMN roster_version INTEGER NOT NULL DEFAULT 0;

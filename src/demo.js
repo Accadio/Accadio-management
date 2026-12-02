@@ -22,7 +22,10 @@ export const isDemoLogin = username => seededUsers.some(user => user.username ==
 const brandNames = { accadio: 'ACCADIO – The Bake Cafe', caramello: 'Caramello Cakestry', lavanya: 'Lavanya Bakery' };
 const branchNames = { central: 'ACCADIO Central Kitchen', caramello: 'Caramello Demo Counter', lavanya: 'Lavanya Demo Counter' };
 export async function prepareDemo(db, passwordHash) {
-  if (await query(db, 'SELECT id FROM demo_ready WHERE id=1 AND roster_version=1').first()) return demoShiftAssets(db);
+  const ready = await query(db, `SELECT id FROM demo_ready WHERE id=1
+    AND EXISTS (SELECT 1 FROM staff WHERE id='demo-admin-third' AND demo=1)
+    AND EXISTS (SELECT 1 FROM web_controller_access WHERE demo=1)`).first();
+  if (ready) return demoShiftAssets(db);
   const inserts = [
     ...Object.entries(brandNames).map(([id, name]) => query(db, 'INSERT OR IGNORE INTO brands VALUES (?,?)', id, name)),
     ...Object.entries(branchNames).map(([id, name]) => query(db, 'INSERT OR IGNORE INTO branches(id,name) VALUES (?,?)', id, name))
@@ -41,8 +44,7 @@ export async function prepareDemo(db, passwordHash) {
   }
   inserts.push(query(db, `INSERT OR IGNORE INTO web_controller_access (demo,staff_id)
     SELECT demo,id FROM staff WHERE id='demo-web-controller' AND username='controller.demo' AND demo=1 AND active=1`));
-  inserts.push(query(db, `INSERT INTO demo_ready (id,roster_version) VALUES (1,1)
-    ON CONFLICT (id) DO UPDATE SET roster_version=1`));
+  inserts.push(query(db, 'INSERT OR IGNORE INTO demo_ready (id) VALUES (1)'));
   await db.batch(inserts);
   await demoShiftAssets(db);
 }
