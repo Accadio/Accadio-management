@@ -24,13 +24,15 @@ export async function createLocation(db,user,data){
     query(db,'INSERT INTO location_creations VALUES(?,?,?,?,?,?)',requestId,user.id,kind,brand,branch,new Date().toISOString())]);
 }
 export async function saveDefaults(db,user,data){
-  ensure(user.role==='admin','Admin access required.',403);
+  ensure(['admin','controller'].includes(user.role),'Admin access required.',403);
   const {brand,branch}=data,minutes=Number(data.deadline);
   ensure([15,30,60,120].includes(minutes),'Choose a supported alert time.');
   const clear=brand==='' && branch==='';
-  const result=await query(db,`INSERT INTO business_settings(demo,business_name,printer_width,default_brand,default_location,deadline_minutes)
+  const [result]=await db.batch([query(db,`INSERT INTO business_settings(demo,business_name,printer_width,default_brand,default_location,deadline_minutes)
     SELECT ?,'ACCADIO','A4',?,?,? WHERE ? OR EXISTS(SELECT 1 FROM staff_scopes WHERE staff_id=? AND brand_id=? AND branch_id=?)
     ON CONFLICT(demo) DO UPDATE SET default_brand=excluded.default_brand,default_location=excluded.default_location,deadline_minutes=excluded.deadline_minutes`,
-    user.demo,clear?null:brand,clear?null:branch,minutes,Number(clear),user.id,brand,branch).run();
+    user.demo,clear?null:brand,clear?null:branch,minutes,Number(clear),user.id,brand,branch),
+    query(db,`INSERT INTO control_audit SELECT ?,?,?,?,?,? WHERE changes()=1`,crypto.randomUUID(),user.demo,user.id,
+      'Booking and alert defaults saved','Business Settings',new Date().toISOString())]);
   ensure(result.meta.changes,'Choose an authorised default location.',403);
 }

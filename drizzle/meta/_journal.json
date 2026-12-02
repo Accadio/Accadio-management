@@ -127,6 +127,13 @@
       "when": 1795626000013,
       "tag": "0018_location_defaults",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "6",
+      "when": 1795626000014,
+      "tag": "0019_web_controller",
+      "breakpoints": true
     }
   ]
 }

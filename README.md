@@ -70,3 +70,11 @@ For live use, provision separate D1 and R2 resources, configure staff identity, 
 ## TV Mode, visual update and Ready Stock
 
 See the [update review and laptop walkthrough](docs/update-verification.md) for the branch and IST scope, manual and idle entry, access lock, verification evidence and remaining work.
+
+### Web Controller and device setup
+
+The designated account enters **Control Centre** at `/control`. The designation is separate from the four operational roles. The migration creates no staff accounts and grants no access. After the roster is confirmed, provision a dedicated active non-Admin account using the existing invitation and password flow, assign its approved brand and branch/counter scopes, then designate its staff ID in `web_controller_access` for the matching database environment. There is one designated account per environment. The account must have no existing operational assignments. Keep the local demo database separate from the live database.
+
+**Control Centre → Users & Access** manages scoped accounts and opens the activity log. **View as Workspace** uses the Controller’s own scopes and opens a read-only queue, with an explicit Exit action. **Order Sync** shows the saved event history. **Operations Overview** links to read-only order summaries. Routine payment verification remains in Admin. Sync and operations show the latest 200 scoped active records. Website Health checks connectivity and identifies recorded pending handoffs. End-to-end sync delivery remains **Not checked** without external monitoring.
+
+Each role can open **Home → Enable Notifications** or **My Settings**. Device notifications use the app's existing live updates while a signed-in page is running. There is no background push subscription. Notification previews show only a generic reminder. The Home bell works independently of device permission. Install prompts and notification permission are separate. **My Settings → Install ACCADIO** shows a manual browser path where the native install prompt is unavailable.

@@ -1,7 +1,7 @@
 import { findOrder } from './orders.js';
 import { body, ensure, limitedBytes, output, query, textField } from './shared.js';
 
-const permitted = `r.demo=? AND (r.reporter_id=? OR (?='admin' AND
+const permitted = `r.demo=? AND (r.reporter_id=? OR (? IN ('admin','controller') AND
   NOT EXISTS (
     SELECT 1 FROM json_each(r.required_scopes) scope WHERE NOT EXISTS (
       SELECT 1 FROM staff_scopes mine WHERE mine.staff_id=? AND mine.brand_id=json_extract(scope.value,'$[0]')
@@ -11,10 +11,10 @@ const permitted = `r.demo=? AND (r.reporter_id=? OR (?='admin' AND
 const args = user => [user.demo,user.id,user.role,user.id];
 const validId = value => typeof value==='string' && /^[a-f0-9-]{36}$/.test(value);
 const screens = new Set(['home','orders','stock','delivery','shift','invoices','cash','reports','alerts',
-  'exceptions','tv','settings','dispatch','branch','inspect','bug-reports']);
+  'exceptions','tv','settings','dispatch','branch','inspect','bug-reports','sync','operations','view-as','access']);
 
 export async function listBugReports(db,user,mine=false) {
-  const {results}=await query(db,`SELECT id,reporter_name,workspace,screen,description,order_id,order_number,
+  const {results}=await query(db,`SELECT id,reporter_name,COALESCE(reported_role,workspace) AS workspace,screen,description,order_id,order_number,
     mime IS NOT NULL AS attachment,status,created_at,updated_at FROM bug_reports r WHERE ${permitted}
     AND (?=0 OR r.reporter_id=?) ORDER BY created_at DESC,id DESC LIMIT 250`,...args(user),Number(mine),user.id).all();
   return output(results);
@@ -55,9 +55,9 @@ export async function createBugReport(request,db,user,validImage) {
   }
   const at=new Date().toISOString();
   const saved=await query(db,`INSERT OR IGNORE INTO bug_reports(id,demo,reporter_id,reporter_name,workspace,screen,description,
-    order_id,order_number,required_scopes,screenshot,mime,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
-    id,user.demo,user.id,user.name,user.role,screen,description,order?.id??null,order?.number??null,
-    JSON.stringify(requiredScopes),screenshot,mime,at,at).first();
+    order_id,order_number,required_scopes,screenshot,mime,created_at,updated_at,reported_role) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
+    id,user.demo,user.id,user.name,user.role==='controller'?'admin':user.role,screen,description,order?.id??null,order?.number??null,
+    JSON.stringify(requiredScopes),screenshot,mime,at,at,user.role==='controller'?'controller':null).first();
   if (!saved) {
     ensure(await query(db,'SELECT 1 FROM bug_reports WHERE id=? AND reporter_id=? AND demo=?',id,user.id,user.demo).first(),
       'Ticket already exists.',409);
@@ -70,7 +70,7 @@ export async function bugScreenshot(db,user,id) {
   return row;
 }
 export async function updateBugStatus(request,db,user,id) {
-  ensure(user.role==='admin','Admin access is required.',403);
+  ensure(['admin','controller'].includes(user.role),'Admin access is required.',403);
   const data=await body(request);
   ensure(['New','In Progress','Resolved'].includes(data.status),'Choose a report status.');
   const result=await query(db,`UPDATE bug_reports AS r SET status=?,updated_at=?,updated_by=?

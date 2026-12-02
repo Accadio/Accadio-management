@@ -64,10 +64,10 @@ export async function changePassword(request,db,user) {
 const managedScopes = `NOT EXISTS (SELECT 1 FROM staff_scopes target WHERE target.staff_id=s.id AND NOT EXISTS
   (SELECT 1 FROM staff_scopes mine WHERE mine.staff_id=? AND mine.brand_id=target.brand_id AND mine.branch_id=target.branch_id))`;
 export async function staffDirectory(db,user) {
-  ensure(user.role==='admin','Admin access is required.',403);
+  ensure(['admin','controller'].includes(user.role),'Admin access is required.',403);
   const {results} = await query(db,`SELECT s.id,s.username,s.name,s.email,s.contact,s.role,s.active,s.account_version,
     (SELECT json_group_array(json_array(brand_id,branch_id)) FROM staff_scopes WHERE staff_id=s.id) AS scopes
-    FROM staff s WHERE s.demo=? AND s.id<>?  AND ${managedScopes}
+    FROM staff s WHERE s.demo=? AND s.id<>? AND NOT EXISTS(SELECT 1 FROM web_controller_access wc WHERE wc.staff_id=s.id) AND ${managedScopes}
     ORDER BY s.active DESC,s.name`,user.demo,user.id,user.id).all();
   return results.map(row=>({...row,scopes:JSON.parse(row.scopes)}));
 }
@@ -75,7 +75,8 @@ export async function staffDirectory(db,user) {
 const requestScopes = `SELECT json_extract(value,'$[0]') AS brand_id,json_extract(value,'$[1]') AS branch_id FROM json_each(?)`;
 const scopeAllowed = `NOT EXISTS (SELECT 1 FROM (${requestScopes}) requested WHERE NOT EXISTS (
   SELECT 1 FROM staff_scopes mine WHERE mine.staff_id=? AND mine.brand_id=requested.brand_id AND mine.branch_id=requested.branch_id))`;
-const adminStillAuthorized = `EXISTS(SELECT 1 FROM staff WHERE id=? AND active=1 AND role='admin' AND password_hash=?)`;
+const adminStillAuthorized = `EXISTS(SELECT 1 FROM staff a WHERE id=? AND active=1 AND password_hash=?
+  AND (role='admin' OR EXISTS(SELECT 1 FROM web_controller_access wc WHERE wc.staff_id=a.id AND wc.demo=a.demo)))`;
 function selectedScopes(value) {
   if (!Array.isArray(value) || !value.length || value.length>200 ||
     value.some(pair=>!Array.isArray(pair) || pair.length!==2 || pair.some(id=>typeof id!=='string'||!id||id.length>80)))
@@ -92,7 +93,7 @@ function storeLink(db,id,link,version) {
     ON CONFLICT(staff_id) DO UPDATE SET token_hash=excluded.token_hash,expires_at=excluded.expires_at`,id,link.hash,link.expires,id,version);
 }
 export async function changeStaff(request,db,user) {
-  ensure(user.role==='admin','Admin access is required.',403);
+  ensure(['admin','controller'].includes(user.role),'Admin access is required.',403);
   const data = await body(request);
   const invite = data.action==='invite';
   const reset = data.action==='reset';
@@ -122,7 +123,7 @@ export async function changeStaff(request,db,user) {
       ON CONFLICT(username) DO NOTHING RETURNING id`,
     id,username,changed.name,role,await hashPassword(crypto.randomUUID()),user.demo,changed.email,changed.contact,version,...manager,scopes,user.id) :
     query(db,`UPDATE staff AS s SET name=?,email=?,contact=?,role=?,is_owner=CASE WHEN ?='admin' THEN is_owner ELSE 0 END,active=?,account_version=?
-      WHERE id=? AND account_version=? AND demo=? 
+      WHERE id=? AND account_version=? AND demo=? AND NOT EXISTS(SELECT 1 FROM web_controller_access wc WHERE wc.staff_id=s.id)
       AND ${managedScopes} AND ${adminStillAuthorized} AND ${scopeAllowed}
       AND (?=0 OR NOT (${activeWork.replaceAll('staff.id','s.id')})) RETURNING id`,
     changed.name,changed.email,changed.contact,role,role,active,version,id,target.account_version,user.demo,user.id,...manager,scopes,user.id,Number(accessChanged))];
@@ -135,6 +136,8 @@ export async function changeStaff(request,db,user) {
       query(db,`DELETE FROM staff_password_links WHERE staff_id=? AND ${saved}`,id,id,version));
   }
   if (link) statements.push(storeLink(db,id,link,version));
+  statements.push(query(db,`INSERT INTO control_audit SELECT ?,?,?,?,?,? WHERE ${saved}`,
+    crypto.randomUUID(),user.demo,user.id,data.action==='reset'?'Password reset issued':'Staff '+data.action,id,new Date().toISOString(),id,version));
   const [result] = await db.batch(statements);
   if (!result.results.length && invite && await query(db,'SELECT 1 FROM staff WHERE username=?',username).first())
     fieldError('username','That username is already in use.',409);

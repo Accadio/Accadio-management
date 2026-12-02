@@ -8,3 +8,17 @@ self.addEventListener('fetch', event => {
     {status:503, headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'}}
   )));
 });
+
+self.addEventListener('notificationclick',event=>{
+  event.notification.close();
+  event.waitUntil((async()=>{
+    const windows=await self.clients.matchAll({type:'window',includeUncontrolled:true});
+    const client=windows.find(window=>new URL(window.url).origin===self.location.origin);
+    if(client){
+      await client.focus();
+      client.postMessage({type:'open-alerts'});
+    }else{
+      await self.clients.openWindow('/?alerts=1');
+    }
+  })());
+});

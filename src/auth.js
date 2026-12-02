@@ -31,8 +31,9 @@ function requestToken(request) {
 export async function currentUser(request, env) {
   const token = requestToken(request);
   if (!token) return null;
-  return query(env.DB, `SELECT staff.demo, staff.id, staff.name, staff.username, staff.role, staff.is_owner, staff_tv_modes.lock_id AS tv_lock_id
+  return query(env.DB, `SELECT staff.demo, staff.id, staff.name, staff.username, CASE WHEN wc.staff_id IS NOT NULL THEN 'controller' ELSE staff.role END AS role, staff.is_owner, staff_tv_modes.lock_id AS tv_lock_id
     FROM sessions JOIN staff ON staff.id=sessions.staff_id
+    LEFT JOIN web_controller_access wc ON wc.staff_id=staff.id AND wc.demo=staff.demo
     LEFT JOIN staff_tv_modes ON staff_tv_modes.staff_id=staff.id
     WHERE sessions.id_hash=? AND sessions.expires_at>? AND staff.active=1 AND staff.demo=? AND NOT EXISTS(SELECT 1 FROM staff other WHERE other.demo<>staff.demo)`,
   await digest(token), new Date().toISOString(), Number(env.DEMO_MODE === '1')).first();
@@ -57,11 +58,13 @@ async function authenticate(request, env) {
     const demoHash = await hashPassword(demoPassword, 'accadio-fictional-demo');
     await prepareDemo(db, demoHash);
   }
-  const user = await query(db, 'SELECT * FROM staff WHERE username=? AND active=1 AND demo=? AND NOT EXISTS(SELECT 1 FROM staff other WHERE other.demo<>staff.demo)',
+  const user = await query(db, `SELECT staff.*, CASE WHEN wc.staff_id IS NOT NULL THEN 'controller' ELSE staff.role END AS effective_role FROM staff
+    LEFT JOIN web_controller_access wc ON wc.staff_id=staff.id AND wc.demo=staff.demo
+    WHERE username=? AND active=1 AND staff.demo=? AND NOT EXISTS(SELECT 1 FROM staff other WHERE other.demo<>staff.demo)`,
     username, Number(env.DEMO_MODE === '1')).first();
   const computed = await hashPassword(password, user?.password_hash.split('.')[0] ?? 'missing-account');
   ensure(user && matches(computed, user.password_hash), 'The username or password is incorrect.', 401);
-  return { user, attemptKey };
+  return { user:{...user,role:user.effective_role}, attemptKey };
 }
 const newToken = () => hex(crypto.getRandomValues(new Uint8Array(32)));
 const sessionExpiry = () => new Date(Date.now() + duration * 1000).toISOString();

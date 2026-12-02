@@ -1,3 +1,4 @@
+import { controlAudit, controlRoute } from './control.js';
 import { providerConfig } from './ezzu-provider.js';
 import analyticsModelSource from './analytics-model.js' with {type:'text'};
 import { createLocation, saveDefaults } from './locations.js';
@@ -30,7 +31,7 @@ import { ezzuSupport } from './ezzu-support.js';
 import { printOrder } from './print.js';
 import { enterTv, readTv, restoreTvDraft, tvLocked } from './tv.js';
 import { availableForLine, listReadyStock, recordCakeLot, releaseCake, reserveCake } from './stock.js';
-import { body, ensure, HttpError, limitedBytes, output, query, textField } from './shared.js';
+import { body, businessDate, ensure, HttpError, limitedBytes, output, query, textField } from './shared.js';
 import { PDFDocument } from 'pdf-lib';
 
 const assets = new Map([
@@ -63,6 +64,11 @@ async function handle(request, env) {
   const url = new URL(request.url);
   const path = url.pathname;
   const { method } = request;
+  if (path==='/control' && ['GET','HEAD'].includes(method)) {
+    const controller=await currentUser(request,env);
+    ensure(controller?.role==='controller','Web Controller access is required.',403);
+    return new Response(method==='HEAD'?null:page,{headers:{...securityHeaders,'Content-Type':'text/html; charset=utf-8'}});
+  }
   if ((method === 'GET' || method === 'HEAD') && assets.has(path)) {
     const [content, type] = assets.get(path);
     return new Response(method === 'HEAD' ? null : content, { headers: { 'Content-Type': type, ...securityHeaders } });
@@ -97,6 +103,21 @@ async function handle(request, env) {
   if (method === 'POST' && path === '/api/sign-in') return signIn(request, env);
   if (method === 'POST' && path === '/api/sign-out') return signOut(request, env);
   ensure(user, 'Sign in to continue.', 401);
+  if(path==='/api/notifications/delivery' && method==='POST') {
+    const data=await body(request);
+    ensure(typeof data.failed==='boolean','Invalid notification status.');
+    if(data.failed)await query(env.DB,`INSERT INTO device_notification_failure VALUES(?,?)
+      ON CONFLICT(staff_id) DO UPDATE SET failed_at=excluded.failed_at`,user.id,new Date().toISOString()).run();
+    else await query(env.DB,'DELETE FROM device_notification_failure WHERE staff_id=?',user.id).run();
+    return output({ok:true});
+  }
+  if(path.startsWith('/api/control/'))return controlRoute(request,env,user,path);
+  if(user.role==='controller') {
+    const shared=['/api/me','/api/workspace','/api/account/password','/api/staff-access','/api/business-settings',
+      '/api/assistant-name','/api/business-logo','/api/location-defaults','/api/ezzu/support','/api/bug-reports','/api/alerts/ack'];
+    ensure(shared.includes(path) || /^\/api\/bug-reports\/[a-f0-9-]{36}\/(?:status|screenshot)$/.test(path)
+      || /^\/print\/test-page\/(?:invoice|packing)$/.test(path),'This action is outside Control Centre.',403);
+  }
   if (path==='/api/ezzu' && method==='POST') return askEzzu(request,env,user,validImage);
   if (path==='/api/ezzu/support' && ['GET','POST'].includes(method) || path==='/api/ezzu/feedback' && method==='POST')
     return ezzuSupport(request,env,user,path);
@@ -132,7 +153,7 @@ async function handle(request, env) {
   if(path==='/api/report-orders' && method==='GET') return output(await reportOrders(env.DB,user,url.searchParams.get('from'),url.searchParams.get('until')));
   const testPrint=/^\/print\/test-page\/(invoice|packing)$/.exec(path);
   if(testPrint && ['GET','HEAD'].includes(method)){
-    ensure(user.role==='admin','Admin access required.',403);
+    ensure(['admin','controller'].includes(user.role),'Admin access required.',403);
     const settings=await query(env.DB,'SELECT * FROM business_settings WHERE demo=?',user.demo).first();
     const sample={id:'test-page',number:'PRINT TEST',invoice_number:'TEST',packing_number:'TEST',brand_name:settings?.business_name||'ACCADIO',
       issuer:settings && {address:settings.address,contact:settings.contact,paymentDetails:settings.payment_details,logoId:settings.logo_id},
@@ -181,16 +202,16 @@ async function handle(request, env) {
     return output({ok:true});
   }
   if (path==='/api/assistant-name' && method==='POST') {
-    ensure(user.role==='admin','Admin access required.',403);
+    ensure(['admin','controller'].includes(user.role),'Admin access required.',403);
     const {displayName}=await body(request);
     ensure(typeof displayName==='string' && displayName.trim().length>0 && displayName.trim().length<=40 &&
       !/[\p{Cc}\p{Cf}<>]/u.test(displayName),'Enter a display name of 1 to 40 printable characters.');
-    await query(env.DB,`INSERT INTO business_settings(demo,business_name,printer_width,assistant_name) VALUES(?,'ACCADIO','A4',?)
-      ON CONFLICT(demo) DO UPDATE SET assistant_name=excluded.assistant_name`,user.demo,displayName.trim()).run();
+    await env.DB.batch([query(env.DB,`INSERT INTO business_settings(demo,business_name,printer_width,assistant_name) VALUES(?,'ACCADIO','A4',?)
+      ON CONFLICT(demo) DO UPDATE SET assistant_name=excluded.assistant_name`,user.demo,displayName.trim()),controlAudit(env.DB,user,'Assistant name changed','AI settings')]);
     return output({ok:true});
   }
   if (path === '/api/business-settings' && method === 'POST') {
-    ensure(user.role==='admin','Admin access required.',403);
+    ensure(['admin','controller'].includes(user.role),'Admin access required.',403);
     const data=await body(request);
     const settingsField=(name,max,required=false)=>{
       try { return textField(data[name],max,required); }
@@ -205,15 +226,15 @@ async function handle(request, env) {
         if (!Number.isInteger(value) || !valid(value)) throw Object.assign(new HttpError(400,'Enter a supported default.'),{field});
         return value;
       });
-    await query(env.DB,`INSERT INTO business_settings(demo,business_name,printer_width,address,contact,opening_hours,payment_details,lead_minutes,expiry_days,report_days)
+    await env.DB.batch([query(env.DB,`INSERT INTO business_settings(demo,business_name,printer_width,address,contact,opening_hours,payment_details,lead_minutes,expiry_days,report_days)
       VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(demo) DO UPDATE SET business_name=excluded.business_name,printer_width=excluded.printer_width,
       address=excluded.address,contact=excluded.contact,opening_hours=excluded.opening_hours,payment_details=excluded.payment_details,
       lead_minutes=excluded.lead_minutes,expiry_days=excluded.expiry_days,report_days=excluded.report_days`,
-    user.demo,name,data.width,...fields,...defaults).run();
+    user.demo,name,data.width,...fields,...defaults),controlAudit(env.DB,user,'Business profile or defaults saved','Business Settings')]);
     return output({ok:true});
   }
   if (path==='/api/business-logo' && method==='POST') {
-    ensure(user.role==='admin','Admin access required.',403);
+    ensure(['admin','controller'].includes(user.role),'Admin access required.',403);
     let bytes;
     try {
       ensure(request.headers.get('content-type')==='image/png','Choose a PNG logo.');
@@ -228,18 +249,28 @@ async function handle(request, env) {
     await env.DB.batch([
       query(env.DB,'INSERT INTO business_logos VALUES(?,?,?)',id,user.demo,bytes),
       query(env.DB,`INSERT INTO business_settings(demo,business_name,printer_width,logo_id) VALUES(?,'ACCADIO','A4',?)
-        ON CONFLICT(demo) DO UPDATE SET logo_id=excluded.logo_id`,user.demo,id)
+        ON CONFLICT(demo) DO UPDATE SET logo_id=excluded.logo_id`,user.demo,id),
+      controlAudit(env.DB,user,'Branding updated','Business logo')
     ]);
     return output({id});
   }
   if (method === 'GET' && path === '/api/workspace') {
-    const result=await workspace(env.DB,user);
+    const result=user.role==='controller'?{
+      today:businessDate(),orders:[],funds:[],drafts:[],shifts:null,alerts:[],
+      scopes:(await query(env.DB,`SELECT s.brand_id,s.branch_id,br.name AS brand,b.name AS branch FROM staff_scopes s
+        JOIN brands br ON br.id=s.brand_id JOIN branches b ON b.id=s.branch_id WHERE s.staff_id=?`,user.id).all()).results,
+      staff:(await query(env.DB,`SELECT DISTINCT a.id,a.name FROM staff a JOIN staff_scopes s ON s.staff_id=a.id
+        JOIN staff_scopes mine ON mine.staff_id=? AND mine.brand_id=s.brand_id AND mine.branch_id=s.branch_id
+        WHERE a.role='rider' AND a.active=1 AND a.demo=? ORDER BY a.name`,user.id,user.demo).all()).results
+    }:await workspace(env.DB,user);
     result.accountId=user.id;
     result.workspaceRole=user.role;
     result.workspaceDemo=Boolean(user.demo);
     const assistant=providerConfig(env);
     result.ezzuImages=assistant.configured && assistant.images;
     const settings=await query(env.DB,'SELECT * FROM business_settings WHERE demo=?',user.demo).first();
+    result.deviceNotifications=settings?.device_notifications!==0;
+    if(user.role==='controller')result.settings=settings;
     if(user.role==='admin'){result.settings=settings;result.manageableDrafts=await manageableDrafts(env.DB,user);}
     result.branding=settings && {name:settings.business_name,logoId:settings.logo_id,openingHours:settings.opening_hours};
     result.assistantName=settings?.assistant_name || 'Ezzu AI';
@@ -251,6 +282,7 @@ async function handle(request, env) {
   if (path === '/api/shifts' && method === 'POST') return output(await changeShift(env.DB,user,await body(request)));
   if (path === '/api/alerts/ack' && method === 'POST') {
     const data = await body(request);
+    ensure(user.role!=='controller','Use Control Centre to review website issues.',403);
     const alert = (await workspace(env.DB, user)).alerts.find(item => item.id === data.alertId);
     ensure(alert, 'Alert not found.', 404);
     await query(env.DB, 'INSERT OR IGNORE INTO alert_acknowledgements VALUES (?,?,?)',

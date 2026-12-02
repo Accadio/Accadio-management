@@ -5,7 +5,7 @@ import { createTv, tvPreferences, saveTvPreferences } from '/tv.js';
 const app = document.querySelector('#app');
 const dialog = document.querySelector('#dialog');
 const notice = document.querySelector('#notice');
-const names = { admin: 'Admin', packing: 'Packing', production: 'Production', rider: 'Delivery Rider' };
+const names = { admin: 'Admin', packing: 'Packing', production: 'Production', rider: 'Delivery Rider',controller:'Web Controller' };
 const eventLabels = {
   create:'Order created', submit:'Submitted to Production', accept:'Accepted by Production', line_ready:'Preparation recorded',
   pack:'Packing checked', verify:'Packing verified', ack_packing:'Packing handoff acknowledged',
@@ -60,12 +60,14 @@ const status = order => '<span class="status status-' + order.status + '">' + st
 const payStatus = order => '<span class="status status-' + (order.money.due ? 'due">Pending Payment' : 'paid">Paid') + '</span>';
 const initials = str => str.split(' ').slice(0, 2).map(part => part[0]).join('');
 const menu = {
+  controller: [['home','home','Control Centre'],['access','user','Users & Access'],['settings','gear','App Settings'],
+    ['sync','board','Order Sync'],['operations','chart','Operations Overview'],['view-as','box','View as Workspace'],['bug-reports','alert','Problem Reports']],
   admin: [['home','home','Overview'],['orders','board','Orders'],['stock','box','Ready Stock'],['delivery','truck','Delivery'],['shift','clock','Rider shifts'],['invoices','board','Invoice report'],['cash','money','Receivables & Cash'],['reports','chart','Reports & Analytics'],['exceptions','clock','Today’s Exceptions'],['settings','gear','Business Settings']],
   packing: [['home','home','Packing Home'],['orders','board','Order Queue'],['dispatch','dispatch','Dispatch'],['branch','box','Branch Orders'],['stock','box','Ready Stock'],['invoices','board','Invoice report'],['reports','chart','Packing Reports'],['exceptions','clock','Today’s Exceptions']],
   production: [['home','home','Production Home'],['orders','calendar','Production Sheet'],['branch','box','Branch Orders'],['stock','box','Ready Stock'],['reports','chart','Production Reports'],['exceptions','clock','Today’s Exceptions']],
   rider: [['home','home','Rider Home'],['delivery','truck','My Deliveries'],['shift','clock','My Shift'],['cash','money','Cash Settlements'],['reports','chart','Reports & Analytics'],['exceptions','clock','Today’s Exceptions']]
 };
-const roleIcon = { admin: 'chart', packing: 'box', production: 'cake', rider: 'truck' };
+const roleIcon = { admin: 'chart', packing: 'box', production: 'cake', rider: 'truck',controller:'gear' };
 const alertIcon = { ready: 'check', overdue: 'clock', design: 'calendar', revision: 'board', failed: 'alert', cash: 'money' };
 function destinationLabel(role,key){
   if(key==='alerts') return 'Alerts';
@@ -85,11 +87,68 @@ function ezzuPageOrder() {
   return dialog.querySelector('.detail-top,#action-form') ? detailOrder : null;
 }
 function mountEzzu() {
-  ezzu.mount(dialog.open ? dialog : document.body, Boolean(user && !tvPending && !tv.isActive() &&
+  ezzu.mount(dialog.open ? dialog : document.body, Boolean(user && user.role!=='controller' && !tvPending && !tv.isActive() &&
     !document.documentElement.classList.contains('privacy-shielded')));
 }
-let installOffer;
-window.addEventListener('beforeinstallprompt',event=>{event.preventDefault();installOffer=event;});
+let installOffer, controllerHealth, controllerOrders=[], lastControlRefresh=0, browserAlertBusy=false, browserAlertFailure=false, controlPreviewOpen=false;
+const controller=()=>user?.role==='controller';
+function readDevice(key,fallback){try{return JSON.parse(localStorage.getItem(key))??fallback;}catch{return fallback;}}
+function writeDevice(key,value){try{localStorage.setItem(key,JSON.stringify(value));}catch{/* Device storage is optional. */}}
+const installed=()=>matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
+const deviceKey=()=> 'accadio-notifications:'+user.id;
+function notificationStatus(){
+  if(!window.isSecureContext || !('Notification' in window) || !('serviceWorker' in navigator))return 'Unsupported';
+  if(Notification.permission==='denied')return 'Blocked';
+  if(browserAlertFailure)return 'Off';
+  return Notification.permission==='granted' && readDevice(deviceKey(),false) && context.deviceNotifications?'Enabled':'Off';
+}
+const notificationTopics={
+  admin:'Order completion, payment records and settlement exceptions.',
+  production:'New orders, revisions and approaching deadlines.',
+  packing:'Ready to Pack, rework and dispatch issues.',
+  rider:'Assigned or changed deliveries.',
+  controller:'Verified website and order-sync issues.'
+};
+function notificationSettings(){
+  const state=notificationStatus();
+  openDialog('My Settings','<p>'+esc(notificationTopics[user.role])+'</p><p>Device previews contain a generic reminder. Check Alerts inside ACCADIO for details.</p>'+
+    rowBox('This device',state)+(context.deviceNotifications?'':'<p>Device alerts are off in App Settings.</p>')+
+    (browserAlertFailure?'<p>The browser could not show a notification. Try enabling it again.</p>':'')+
+    (state==='Blocked'?'<p>Allow notifications in your browser’s site permissions, then return here.</p>':'')+
+    '<div class="line-actions">'+(state==='Enabled'?button('Turn off device notifications','notifications-off'):
+      state==='Off'&&context.deviceNotifications?button('Enable Notifications','notifications-allow','primary'):'')+
+    button('Open Alerts','notification-alerts')+(!installed()?button('Install ACCADIO','install-app'):'')+'</div>');
+}
+async function deliverDeviceAlerts(alerts,account){
+  if(browserAlertBusy || !alerts.length || !user || account!==user.id || notificationStatus()!=='Enabled') return;
+  const key=deviceKey()+':seen', seen=new Set(readDevice(key,[]));
+  const fresh=alerts.filter(a=>!a.acknowledged&&!seen.has(a.id));
+  if(!fresh.length)return;
+  browserAlertBusy=true;
+  try {
+    const registration=await navigator.serviceWorker.getRegistration();
+    if(user?.id!==account)return;
+    if(!registration?.active)throw new Error('Notification worker unavailable');
+    await registration.showNotification('ACCADIO',{body:'You have an update. Open ACCADIO to review it.',icon:'/icon-192.png',tag:'accadio-workspace-update'});
+    fresh.forEach(a=>seen.add(a.id));
+    writeDevice(key,[...seen].slice(-1000));
+    if(user?.id===account && readDevice(deviceKey()+':failed',false)){
+      await api('/api/notifications/delivery',{data:{failed:false}}).catch(()=>{});
+      writeDevice(deviceKey()+':failed',false);
+    }
+  }catch{
+    if(user?.id===account){
+      browserAlertFailure=true;
+      writeDevice(deviceKey()+':failed',true);
+      await api('/api/notifications/delivery',{data:{failed:true}}).catch(()=>{});
+    }
+  }
+  finally{browserAlertBusy=false;}
+}
+window.addEventListener('beforeinstallprompt',event=>{event.preventDefault();installOffer=event;if(user&&!dialog.open)render({preserve:true});});
+navigator.serviceWorker?.addEventListener('message',event=>{
+  if(event.data?.type==='open-alerts' && user && !tv.isActive()&&!tvPending)nav('alerts');
+});
 window.addEventListener('appinstalled',()=>{installOffer=null;if(user)render({preserve:true});});
 if('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('/sw.js').catch(()=>{});
 const canPack = () => ['admin', 'packing'].includes(user.role);
@@ -226,12 +285,15 @@ function logInForm(event) {
     const signedIn = await api('/api/sign-in', { data: Object.fromEntries(new FormData(form)) });
     if (signedIn.mode === 'tv') return showLockedTv();
     user = signedIn;
+    if(controller()) history.replaceState(null,'','/control'+location.search);
     current = 'home';
     context = await api('/api/workspace');
     render();
     revealWorkspace();
     await restoreDraft();
-    await openScannedOrder();
+    if(controller())void loadControl('home');
+    else await openScannedOrder();
+    if(new URLSearchParams(location.search).has('alerts')){history.replaceState(null,'',location.pathname);nav('alerts');}
   });
 }
 function filterBrand(orders) {
@@ -255,7 +317,7 @@ function render({ preserve = false, slide = false } = {}) {
   const previousNav = slide ? app.querySelector('.nav.active')?.getBoundingClientRect().top : null;
   const items = menu[user.role];
   const active = destinationLabel(user.role,current) || items[0][2];
-  const pending = visibleAlerts().length;
+  const pending = controller()?controllerIssues().length:visibleAlerts().length;
   const brands = uniqueBy(context.scopes, 'brand_id');
   const branches = uniqueBy(context.scopes.filter(item => !selectedBrand || item.brand_id === selectedBrand), 'branch_id');
   app.innerHTML = `<div class="shell ${menuOpen ? 'menu-open' : ''}"><button class="backdrop" type="button" data-click="menu" aria-label="Close menu" ${menuOpen ? '' : 'hidden'}></button>
@@ -265,7 +327,8 @@ function render({ preserve = false, slide = false } = {}) {
       <div class="side-foot"><div class="user-box"><span class="avatar">${esc(initials(user.name))}</span><div><strong>${esc(user.name)}</strong><small>${names[user.role]}</small></div></div>
         ${user.role==='admin'?button('Bug Reports','bug-reports','nav','alert'):''}
         ${button('Report a Problem','report-problem','nav','alert')}
-        ${!matchMedia('(display-mode: standalone)').matches && !navigator.standalone ? button('Install App','install-app','nav') : ''}
+        ${button('My Settings','notification-settings','nav','gear')}
+        ${!installed() ? button('Install ACCADIO','install-app','nav') : ''}
         ${button('My Account','my-account','nav','user')}
         <button class="nav" type="button" data-click="signout">${icon('exit')} Sign out</button></div>
     </aside>
@@ -285,7 +348,10 @@ function render({ preserve = false, slide = false } = {}) {
           <select id="brand-filter" aria-label="Filter by brand"><option value="">All brands</option>${brands.map(item => `<option value="${esc(item.brand_id)}"${selectedBrand === item.brand_id ? ' selected' : ''}>${esc(item.brand)}</option>`).join('')}</select>
           <select id="branch-filter" aria-label="Filter by fulfilment branch"><option value="">All branches</option>${branches.map(item => `<option value="${esc(item.branch_id)}"${selectedBranch === item.branch_id ? ' selected' : ''}>${esc(item.branch)}</option>`).join('')}</select>
         </div>` : ''}
-      </div>${view()}
+      </div>
+      ${current==='home' ? '<div class="line-actions workspace-preferences">'+button('Enable Notifications','notification-settings','secondary','bell')+'</div>' : ''}
+      ${installOffer&&!installed()&&!readDevice('accadio-install-dismissed',false) ? '<aside class="panel panel-body install-prompt"><strong>Install ACCADIO for quick access?</strong><div class="line-actions">'+button('Install App','install-app','primary')+button('Not Now','install-dismiss','ghost')+'</div></aside>':''}
+      ${view()}
       ${current==='orders' && user.role==='admin' && context.manageableDrafts?.length ? '<section class="panel panel-body"><h2>Manage unfinished drafts</h2>'+context.manageableDrafts.map(d=>'<div>'+esc(d.customer||'Untitled booking')+'<details><summary>More</summary>'+button('Delete draft','remove-draft:'+esc(d.id),'danger')+'</details></div>').join('')+'</section>':''}
       ${canPack() && ['home','orders'].includes(current) && context.drafts?.length ? '<section class="panel"><div class="panel-head"><h2>My unfinished bookings</h2></div><div class="panel-body line-actions">'+context.drafts.map(d=>button(esc(d.customer||'Untitled booking'),'resume-booking:'+esc(d.id))).join('')+'</div></section>':''}
     </main></div></div>`;
@@ -565,7 +631,141 @@ function exceptionView(orders) {
           <td>${button(next,'order:'+esc(order.id),'secondary')}</td></tr>`;
       }).join('')}</tbody></table></section>` : empty('No exceptions need attention in this view.'));
 }
+const operationalViews={
+  late:['Late orders',o=>Date.parse(o.due_at)<Date.now()&&!['draft','delivered','completed','returned'].includes(o.status)],
+  delivery:['Delivery exceptions',o=>['failed','return_pending'].includes(o.status)],
+  payment:['Payments awaiting verification',o=>o.pending_payment],
+  cash:['Rider cash handovers',o=>o.cash_handover],
+  stock:['Stock reservations',o=>o.reserved],
+  shortage:['Branch shortages',o=>o.shortage]
+};
+function controlTable(rows){
+  if(!rows.length)return empty('No matching orders in your scope.');
+  return '<div class="table-scroll mobile-records"><table><thead><tr><th>Order</th><th>Status / branch</th><th>Last saved</th><th>Next step</th></tr></thead><tbody>'+
+    rows.map(o=>'<tr><td data-label="Order">'+button(esc(o.number),'control-order:'+esc(o.id),'ghost')+
+      '</td><td data-label="Status / branch">'+status(o)+'<span class="row-secondary">'+esc(o.branch)+'</span>'+
+      '</td><td data-label="Last saved">'+esc(eventLabels[o.last_event?.action]||o.last_event?.action?.replaceAll('_',' ')||'No event saved')+
+      '<span class="row-secondary">'+esc(o.last_event?.at?fmtStamp(o.last_event.at):'—')+'</span>'+
+      '</td><td data-label="Next step">'+esc(o.team)+'<span class="row-secondary">'+esc(o.action)+'</span></td></tr>').join('')+
+    '</tbody></table></div>';
+}
+async function openControlOrder(id){
+  const order=await api('/api/control/orders?'+new URLSearchParams({id}));
+  const timeline=order.timeline.map(event=>'<li><strong>'+esc(eventLabels[event.action]||event.action.replaceAll('_',' '))+
+    '</strong><br><small>'+esc(fmtStamp(event.at))+' · '+esc(event.actor)+'</small></li>').join('');
+  openDialog(esc(order.number)+' · Order sync',
+    '<section class="next-step">'+status(order)+rowBox('Next step',order.action,order.team)+
+    rowBox('Last saved event',eventLabels[order.last_event?.action]||order.last_event?.action?.replaceAll('_',' ')||'No event saved',
+      order.last_event?.at?fmtStamp(order.last_event.at):'')+'</section>'+
+    '<section class="detail-grid">'+(order.packing_ack?rowBox('Packing acknowledged',fmtStamp(order.packing_ack)):'')+
+    (order.rider_ack?rowBox('Rider acknowledged pickup',fmtStamp(order.rider_ack)):'')+'</section>'+
+    '<section class="details-section"><h3>Recorded handoffs</h3><ul class="event-list">'+timeline+'</ul></section>','order');
+}
+async function openControlAudit(){
+  const rows=await api('/api/control/audit');
+  openDialog('Activity log',rows.length?'<ul class="event-list">'+rows.map(row=>'<li><strong>'+esc(row.action)+
+    '</strong><br>'+esc(row.target)+'<br><small>'+esc(row.actor)+' · '+esc(fmtStamp(row.at))+'</small></li>').join('')+'</ul>':empty('No activity recorded.'));
+}
+function controllerIssues(){
+  const health=controllerHealth;
+  if(!health)return [];
+  const issues=[];
+  if(health.connection==='Check failed')issues.push({id:'connectivity-failed',label:'ACCADIO health check failed',owner:'Web Controller',route:'home',at:health.checkedAt});
+  if(health.waiting)issues.push({id:'handoffs-waiting',label:health.waiting+' handoffs awaiting acknowledgment for over 15 min',owner:'Packing or Delivery Rider',route:'sync',at:health.checkedAt});
+  if(health.notificationFailures)issues.push({id:'device-delivery-error',label:health.notificationDelivery,owner:'Web Controller',route:'home',at:health.notificationFailureAt});
+  if(health.assistant!=='Not checked'&&health.assistant!=='Provider reached')
+    issues.push({id:'provider:'+health.assistant,label:'Ezzu AI · '+health.assistant,owner:'Web Controller',route:'settings',at:health.providerCheckedAt||health.checkedAt});
+  return issues;
+}
+async function loadControl(target,force=false){
+  if(!controller())return;
+  const account=user.id;
+  lastControlRefresh=Date.now();
+  try{
+    if(['home','alerts'].includes(target) && (!controllerHealth||force)){
+      const checked=await api('/api/control/health');
+      if(user?.id!==account)return;
+      if(controllerHealth?.providerCheckedAt&&checked.assistant==='Not checked'){
+        checked.assistant=controllerHealth.assistant;
+        checked.providerCheckedAt=controllerHealth.providerCheckedAt;
+      }
+      controllerHealth=checked;
+      void deliverDeviceAlerts(controllerIssues(),account);
+    }
+    if(['sync','operations'].includes(target)){
+      const rows=await api('/api/control/orders');
+      if(user?.id!==account)return;
+      controllerOrders=rows;
+    }
+    if(user?.id===account && current===target && !dialog.open)render({preserve:true});
+  }catch(error){
+    if(user?.id!==account || error.name==='AbortError')return;
+    if(['home','alerts'].includes(target) && (!error.status || error.status>=500)){
+      controllerHealth={connection:'Check failed',checkedAt:new Date().toISOString(),assistant:'Not checked'};
+      if(current===target&&!dialog.open)render({preserve:true});
+    }
+    toast(error.message);
+  }
+}
+function controlSettings(){
+  const saved=context.settings;
+  const print=saved?.printer_width==='76mm'?'?format=thermal':'';
+  return headings('App Settings','Manage the workspace appearance and app-wide defaults.')+
+    '<form id="business-settings" class="panel form panel-body">'+
+    '<h2>Business profile and printing</h2>'+
+    text('Business name','name','required maxlength="100" value="'+esc(saved?.business_name||'ACCADIO')+'"')+
+    text('Business address','address','maxlength="220" value="'+esc(saved?.address)+'"')+
+    text('Business contact','contact','maxlength="100" value="'+esc(saved?.contact)+'"')+
+    text('Opening hours','openingHours','maxlength="160" value="'+esc(saved?.opening_hours)+'"')+
+    text('Payment details on new invoices','paymentDetails','maxlength="220" value="'+esc(saved?.payment_details)+'"')+
+    '<input type="hidden" name="leadMinutes" value="'+esc(saved?.lead_minutes??0)+'"><input type="hidden" name="expiryDays" value="'+esc(saved?.expiry_days??0)+'">'+
+    select('Printer width','width',[['A4','A4 · 210 mm'],['76mm','Thermal · 76 mm']],saved?.printer_width||'A4')+
+    select('Default report and export period','reportDays',[['7','Last 7 days'],['14','Last 14 days'],['30','Last 30 days']],String(saved?.report_days??7))+
+    settingsFeedback+'<button class="btn primary">Save settings</button><div class="line-actions">'+
+      ['invoice','packing'].map(kind=>'<a class="btn secondary" target="_blank" rel="noopener" href="/print/test-page/'+kind+print+'">'+(kind==='invoice'?'Test invoice print':'Test packing slip print')+'</a>').join('')+
+    '</div></form>'+
+    '<form id="business-logo-form" class="panel form panel-body"><h2>Business logo</h2>'+
+    text('PNG logo up to 256 KB','logo','type="file" accept="image/png" required')+settingsFeedback+'<button class="btn primary">Save logo</button></form>'+
+    '<form class="panel form panel-body" id="control-defaults"><h2>Browser notification defaults</h2>'+
+    select('Offer browser notifications','enabled',[['on','Enabled'],['off','Off']],context.deviceNotifications?'on':'off')+
+    settingsFeedback+'<button class="btn primary">Save notification default</button></form>'+
+    '<form class="panel form panel-body" id="location-defaults"><h2>Production deadline alerts</h2>'+
+    '<input type="hidden" name="scope" value="'+esc(JSON.stringify([saved?.default_brand||'',saved?.default_location||'']))+'">'+
+    select('Alert Production before order is due','deadline',[15,30,60,120].map(n=>[String(n),n+' minutes']),String(saved?.deadline_minutes??60))+
+    settingsFeedback+'<button class="btn primary">Save deadline alert</button></form>'+
+    '<form id="assistant-settings" class="panel form panel-body"><h2>AI Assistant</h2>'+
+    text('Display name','displayName','required maxlength="40" value="'+esc(context.assistantName)+'"')+
+    settingsFeedback+'<button class="btn primary">Save name</button>'+button('Integration status','ezzu-support')+'</form>';
+}
+function controllerView(){
+  if(current==='settings')return controlSettings();
+  if(current==='access')return headings('Users & Access','Manage roles, branch and counter access, and password resets.')+
+    '<div class="line-actions">'+button('Manage users','staff-access','primary')+button('Activity log','control-audit')+'</div>';
+  if(current==='sync')return headings('Order Sync','Follow saved handoffs by order number.')+controlTable(controllerOrders);
+  if(current==='operations')return headings('Operations Overview','Review orders that need attention. Admin handles payment verification.')+
+    '<form id="control-operations" class="filters">'+select('Show','queue',Object.entries(operationalViews).map(([key,[title]])=>[key,title]),filters.queue||'late')+'</form>'+
+    controlTable(controllerOrders.filter(operationalViews[filters.queue||'late'][1]));
+  if(current==='view-as')return headings('View as Workspace','Preview a queue within your authorised branches. Your signed-in role stays Web Controller.')+
+    '<form id="control-preview-form" class="panel panel-body form">'+select('Workspace','role',Object.entries(names).filter(([key])=>key!=='controller'))+
+    '<div class="preview-rider" hidden>'+select('Rider','rider',[['','Choose a rider'],...context.staff.map(s=>[s.id,s.name])])+'</div>'+
+    settingsFeedback+'<div class="line-actions"><button class="btn primary">View read-only queue</button>'+button('Activity log','control-audit')+'</div></form>';
+  if(current==='bug-reports')return headings('Problem Reports','Review staff tickets, source pages, linked orders, and screenshots.')+button('View problem reports','bug-reports','primary');
+  const issues=controllerIssues();
+  const items=issues.length?issues.map(issue=>'<div class="dispatch-row"><div><strong>'+esc(issue.label)+'</strong><span class="row-secondary">'+
+    esc(issue.owner)+' · '+esc(fmtStamp(issue.at))+'</span></div>'+button('Open '+destinationLabel(user.role,issue.route),'nav:'+issue.route)+'</div>').join(''):
+    empty(controllerHealth?'No verified issue found in this check.':'Not checked.');
+  if(current==='alerts')return headings('Alerts','Verified Control Centre issues.')+'<section class="panel panel-body">'+items+'</section>';
+  const health=controllerHealth;
+  return hero('Web Controller','Control Centre','Website health and saved order handoffs.',button('Check website health','control-health','light','refresh'))+
+    '<section class="panel panel-body control-health"><h2>Website Health</h2><div class="detail-grid">'+
+    rowBox('App connectivity',health?.connection||'Not checked')+rowBox('Order update delivery',health?.syncDelivery||'Not checked')+
+    rowBox('Device notification delivery',health?.notificationDelivery||'Not checked')+rowBox('Ezzu AI',health?.assistant||'Not checked',health?.providerCheckedAt?fmtStamp(health.providerCheckedAt):'')+
+    rowBox('Last website check',health?.checkedAt?fmtStamp(health.checkedAt):'Not checked')+'</div>'+
+    button('Test Ezzu connection','control-ezzu')+'</section><section class="panel panel-body"><h2>Needs attention</h2>'+items+'</section>';
+}
+
 function view() {
+  if(controller())return controllerView();
   const orders = allOrders();
   const prod = user.role === 'production';
   if (current === 'stock') return stockView();
@@ -695,6 +895,7 @@ async function showEzzuSupport() {
     esc(data.provider.name)+' · '+esc(data.provider.model||'')+'</p><p>'+
     (data.provider.configured?'Credentials configured. Test the connection to verify access.':esc(ezzuReplyStatus({mode:'unavailable',providerDiagnostic:data.provider.diagnostic})))+'</p>'+
     '<p>'+setupHint+'</p><form id="ezzu-provider-test" class="form"><button class="btn secondary" type="submit">Test connection</button><p role="status" id="ezzu-provider-result"></p>'+settingsFeedback+'</form></section>';
+  if(controller())return openDialog('Integration status',provider);
   openDialog('Assistant Sources & Feedback',provider+setup+add+'<section><h3>Approved sources</h3>'+
     (articles||empty('No sources approved.'))+'</section><section><h3>Recurring questions · Last 30 days</h3>'+
     '<p>Counts use question categories. Staff messages and private record details are excluded.</p>'+
@@ -848,7 +1049,7 @@ async function showBugReports(manage=false,ticket='') {
   openDialog(manage?'Bug Reports':'My reports',button('Report a Problem','report-problem','primary')+
     (rows.length ? rows.map(row=>`<section class="details-section"><h3>Ticket ${esc(row.id.slice(0,8).toUpperCase())} · ${esc(row.status)}</h3>
       <p>${esc(row.description)}</p><small>${esc(row.reporter_name)} · ${names[row.workspace]} · ${esc(destinationLabel(row.workspace,row.screen) || row.screen)} · ${fmtStamp(row.created_at)} IST</small>
-      <div class="line-actions">${row.order_number ? (manage ? orderLink({id:row.order_id,number:row.order_number}) : '<span>'+esc(row.order_number)+'</span>') : ''}
+      <div class="line-actions">${row.order_number ? (manage ? (controller()?button(esc(row.order_number),'control-order:'+esc(row.order_id),'ghost'):orderLink({id:row.order_id,number:row.order_number})) : '<span>'+esc(row.order_number)+'</span>') : ''}
       ${row.attachment ? '<a class="btn secondary" href="/api/bug-reports/'+encodeURIComponent(row.id)+'/screenshot">Download screenshot</a>' : ''}</div>
       ${manage ? '<form class="bug-status-form line-actions" data-id="'+esc(row.id)+'">'+select('Status','status',['New','In Progress','Resolved'].map(s=>[s,s]),row.status)+
       '<button class="btn secondary" type="submit">Save status</button>'+settingsFeedback+'</form>' : ''}
@@ -1365,6 +1566,9 @@ async function refresh(quiet = false) {
     }
     if (user.role==='rider') ezzu.riderOrders(next.orders);
     showConnection('Live');
+    if(next.deviceNotifications && !controller())void deliverDeviceAlerts(next.alerts,user.id);
+    if(controller() && ['home','alerts','sync','operations'].includes(current) && Date.now()-lastControlRefresh>30000)
+      void loadControl(current,true);
     document.querySelector('#sync-warning')?.remove();
     if(current==='invoices')void loadInvoices();
     if(current==='stock'&&!dialog.open)void loadStock();
@@ -1452,6 +1656,7 @@ function nav(target) {
     menuOpen = false;
     render({ slide:true });
     revealWorkspace();
+    if(controller())void loadControl(target);
     if(target==='invoices')void loadInvoices();
     if (target === 'stock') void loadStock();
     document.querySelector('#content h1')?.setAttribute('tabindex','-1');
@@ -1483,15 +1688,43 @@ document.addEventListener('click', async event => {
       case 'report-problem': problemForm(params[0]); break;
       case 'my-bug-reports': await showBugReports(false,params[0]); break;
       case 'ezzu-support': await showEzzuSupport(); break;
-      case 'bug-reports': if(user.role==='admin') await showBugReports(true); break;
+      case 'bug-reports': if(user.role==='admin'||controller()) await showBugReports(true); break;
       case 'my-account':
         openDialog('My Account',rowBox('Signed in as',user.name,names[user.role])+button('Change Password','change-password','primary'));
         break;
       case 'change-password': passwordForm(); break;
-      case 'install-app':
-        if(installOffer){const offer=installOffer;installOffer=null;await offer.prompt();await offer.userChoice;}
-        else openDialog('Install App','<p>In Chrome or Edge, open the browser menu and choose Install app if available. On iPhone or iPad, open ACCADIO in Safari and select Share → Add to Home Screen.</p>');
+      case 'notification-settings': notificationSettings();break;
+      case 'notifications-allow':
+        if(notificationStatus()==='Off'&&context.deviceNotifications){
+          let permission=Notification.permission;
+          if(permission==='default')permission=await Notification.requestPermission();
+          browserAlertFailure=false;
+          writeDevice(deviceKey(),permission==='granted');
+          writeDevice(deviceKey()+':seen',context.alerts.map(a=>a.id));
+          notificationSettings();
+        }
         break;
+      case 'notifications-off':writeDevice(deviceKey(),false);notificationSettings();break;
+      case 'notification-alerts':dialog.close();nav('alerts');break;
+      case 'install-dismiss':writeDevice('accadio-install-dismissed',true);render({preserve:true});break;
+      case 'install-app':
+        if(installOffer){
+          const offer=installOffer;installOffer=null;
+          await offer.prompt();const choice=await offer.userChoice;
+          if(choice.outcome==='dismissed')writeDevice('accadio-install-dismissed',true);
+          if(user && !dialog.open)render({preserve:true});
+        }else openDialog('Install ACCADIO','<p>Chrome or Edge: open the browser menu and select Install app or Install ACCADIO if available.</p><p>Safari on iPhone or iPad: tap Share, then Add to Home Screen.</p>');
+        break;
+      case 'control-health':await loadControl('home',true);break;
+      case 'control-ezzu':{
+        const result=await api('/api/control/ezzu',{data:{}});
+        controllerHealth={...controllerHealth,assistant:result.state==='connected'?'Provider reached':ezzuReplyStatus({mode:'unavailable',providerDiagnostic:result.diagnostic,providerStatus:result.state}),providerCheckedAt:result.checkedAt};
+        void deliverDeviceAlerts(controllerIssues(),user.id);
+        render({preserve:true});break;
+      }
+      case 'control-order':await openControlOrder(params[0]);break;
+      case 'control-preview-exit':dialog.close();nav('home');break;
+      case 'control-audit':await openControlAudit();break;
       case 'owner-account': await ownerAccount(); break;
       case 'staff-access': await showStaffAccess(); break;
       case 'staff-invite': staffForm('invite'); break;
@@ -1556,7 +1789,7 @@ document.addEventListener('click', async event => {
         render({preserve:true});
         app.querySelector(menuOpen ? '.mobile-nav-close' : '.menu-button')?.focus({preventScroll:true});
         break;
-      case 'refresh': await refresh(); if (current === 'stock') await loadStock(); break;
+      case 'refresh': await refresh(); if(controller())await loadControl(current,true); if (current === 'stock') await loadStock(); break;
       case 'signout':
         await api('/api/sign-out',{data:{}});
         await signedOut();
@@ -1593,6 +1826,8 @@ document.addEventListener('click', async event => {
 });
 document.addEventListener('change', event => {
   const field = event.target;
+  if(field.form?.id==='control-preview-form' && field.name==='role')field.form.querySelector('.preview-rider').hidden=field.value!=='rider';
+  if(field.form?.id==='control-operations' && field.name==='queue'){filters.queue=field.value;render({preserve:true});}
   if(field.name==='branchId' && field.form?.id==='shift-form')shiftOptions(field.form);
   if (field.id === 'brand-filter') { selectedBrand = field.value; selectedBranch = ''; render(); }
   if (field.id === 'branch-filter') { selectedBranch = field.value; render(); }
@@ -1620,6 +1855,16 @@ document.addEventListener('submit', event => {
   if(form.id==='shift-form'){event.preventDefault();return runForm(form,()=>submitShift(form));}
   if (form.id === 'login-form') return logInForm(event);
   event.preventDefault();
+  if(form.id==='control-defaults')return runForm(form,async()=>{
+    await api('/api/control/defaults',{data:{enabled:form.elements.enabled.value==='on'}});
+    await refresh();toast('Notification default saved.');
+  });
+  if(form.id==='control-preview-form')return runForm(form,async()=>{
+    const choice=Object.fromEntries(new FormData(form));
+    const result=await api('/api/control/preview',{data:choice});
+    controlPreviewOpen=true;
+    openDialog('View as '+names[choice.role],'<p>Read-only · Signed in as '+esc(user.name)+'</p>'+button('Exit','control-preview-exit','primary')+controlTable(result.orders));
+  });
   if(form.id==='ezzu-provider-test')return runForm(form,async()=>{
     const result=await api('/api/ezzu/support',{data:{action:'test-provider'}});
     form.querySelector('#ezzu-provider-result').textContent=result.state==='connected'?'Connection verified.':
@@ -2155,6 +2400,8 @@ function privacyShield(visible) {
   mountEzzu();
 }
 function clearWorkspace() {
+  controllerHealth=null;controllerOrders=[];lastControlRefresh=0;browserAlertFailure=false;controlPreviewOpen=false;
+  if(location.pathname==='/control')history.replaceState(null,'','/');
   ezzu.clear();
   reportData=null;reportKey='';reportRequest++;
   user = null;
@@ -2323,11 +2570,14 @@ async function start() {
     if (tv.isActive()) return;
     demo = await api('/api/demo');
     if (!user) return showLogin();
+    if(controller() && location.pathname!=='/control')history.replaceState(null,'','/control'+location.search);
     context = await api('/api/workspace');
     render();
     revealWorkspace();
     await restoreDraft();
-    await openScannedOrder();
+    if(controller())void loadControl('home');
+    else await openScannedOrder();
+    if(new URLSearchParams(location.search).has('alerts')){history.replaceState(null,'',location.pathname);nav('alerts');}
   } catch (error) {
     if (!tv.isActive()) app.innerHTML = `<main id="content" class="starting"><p class="feedback">${esc(error.message)}</p><p><a href="/">Reload ACCADIO</a></p></main>`;
   }
@@ -2355,6 +2605,10 @@ window.addEventListener('pageshow', event => { if (event.persisted) void checkAc
 window.addEventListener('popstate', () => { void checkAccess(true); });
 window.addEventListener('storage', event => { if (event.key === tvSignal) void checkAccess(true); });
 dialog.addEventListener('close', () => {
+  if(controlPreviewOpen) {
+    controlPreviewOpen=false;
+    if(controller())void api('/api/control/preview',{data:{exit:true}}).catch(()=>toast('Could not record the workspace exit.'));
+  }
   mountEzzu();
   ezzu.updateContext();
   if (renderQueued && !tv.isActive() && !tvPending) { renderQueued = false; render({ preserve:true }); }

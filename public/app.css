@@ -1078,3 +1078,11 @@ body:has(#ezzu-widget:popover-open) #notice { right:135px; }
   dialog[open],dialog.invoice-drawer[open],dialog.order-drawer[open] { animation-duration:260ms; }
   #ezzu-chat { transition-duration:150ms,260ms,0ms,260ms; }
 }
+
+.control-health,.install-prompt { margin-block:14px; }
+.control-health > .btn { justify-self:start; }
+.install-prompt { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; }
+.workspace-preferences { margin-bottom:12px; }
+#control-preview-form,.control-health { max-width:920px; }
+#control-preview-form .preview-rider { max-width:420px; }
+.preview-rider[hidden] { display:none; }

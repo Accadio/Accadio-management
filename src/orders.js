@@ -19,7 +19,7 @@ function staffScope(db, id, brand, branch) {
   return query(db, 'SELECT 1 FROM staff_scopes WHERE staff_id=? AND brand_id=? AND branch_id=?', id, brand, branch).first();
 }
 async function staffMember(db, id, role, order) {
-  const staff = await query(db, `SELECT id,name FROM staff WHERE id=? AND role=? AND active=1 AND EXISTS
+  const staff = await query(db, `SELECT id,name FROM staff WHERE id=? AND role=? AND active=1 AND NOT EXISTS(SELECT 1 FROM web_controller_access wc WHERE wc.staff_id=staff.id) AND EXISTS
     (SELECT 1 FROM staff_scopes WHERE staff_id=staff.id AND brand_id=? AND branch_id=?) AND (role='production' OR EXISTS
     (SELECT 1 FROM staff_scopes WHERE staff_id=staff.id AND brand_id=? AND branch_id=?))`,
   id, role, order.brand_id, order.branch_id, order.brand_id, order.booking_branch).first();
@@ -146,7 +146,7 @@ export async function workspace(db, user) {
       FROM staff_scopes s JOIN brands ON s.brand_id=brands.id JOIN branches ON s.branch_id=branches.id WHERE s.staff_id=? ORDER BY s.branch_id`, user.id),
     query(db, `SELECT DISTINCT staff.id,staff.name,staff.role,s.brand_id,s.branch_id FROM staff
       JOIN staff_scopes s ON s.staff_id=staff.id JOIN staff_scopes mine ON mine.staff_id=? AND mine.brand_id=s.brand_id AND mine.branch_id=s.branch_id
-      WHERE staff.active=1 AND staff.role IN ('production','rider') AND ?<>'rider' ORDER BY staff.name`, user.id, user.role),
+      WHERE staff.active=1 AND NOT EXISTS(SELECT 1 FROM web_controller_access wc WHERE wc.staff_id=staff.id) AND staff.role IN ('production','rider') AND ?<>'rider' ORDER BY staff.name`, user.id, user.role),
     query(db, `SELECT p.*, EXISTS(SELECT 1 FROM audit_events a WHERE a.id=p.id AND (a.note='Advance reported. Verification pending.' OR a.action='allocate')) AS is_advance, reporter.role AS reporter_role, reporter.name AS reporter_name, verifier.name AS verifier_name FROM customer_ledger p
       JOIN active_orders o ON p.order_id=o.id JOIN staff reporter ON reporter.id=p.reported_by
       LEFT JOIN staff verifier ON verifier.id=p.verified_by WHERE ` + scoped + " AND (?<>'rider' OR o.rider_id=?)",

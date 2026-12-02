@@ -16,7 +16,7 @@ const feedbackTopics={
   documents:'Invoices and documents',reports:'Reports and analytics',other:'Other ACCADIO help'
 };
 
-const adminOnly=user=>ensure(user.role==='admin','Admin access is required.',403);
+const adminOnly=user=>ensure(['admin','controller'].includes(user.role),'Admin access is required.',403);
 const recent=()=>new Date(Date.now()-30*86400000).toISOString();
 const date=(value,label)=>{
   const day=textField(value,10,true);
@@ -98,6 +98,7 @@ export async function ezzuSupport(request,env,user,path) {
     const result=await askProvider(env,user,{question:'Reply with OK only.',clientSignal:request.signal});
     return output({state:result.state,diagnostic:result.diagnostic});
   }
+  ensure(user.role==='admin','Admin access is required to edit public sources.',403);
   if(data.action==='configure') {
     const website=data.website ? sourceUrl(data.website) : null;
     const instagram=data.instagram ? sourceUrl(data.instagram) : null;
