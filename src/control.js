@@ -19,7 +19,7 @@ const queues={
   production:['submitted','preparing','hold','ready'], rider:['assigned','picked_up','out','arrived','failed','return_pending']
 };
 
-export async function controllerOrders(db,user,{id='',role='',rider=''}={}){
+export async function controllerOrders(db,user,{id='',number='',role='',rider=''}={}){
   const {results}=await query(db,`SELECT o.id,o.number,o.status,o.due_at,o.updated_at,branch.name AS branch,
     EXISTS(SELECT 1 FROM customer_ledger p WHERE p.order_id=o.id AND p.kind='receipt' AND p.verified_at IS NULL) AS pending_payment,
     (SELECT COALESCE(SUM(CASE WHEN p.kind='receipt' THEN p.amount WHEN p.kind='handover' THEN -p.amount ELSE 0 END),0)
@@ -31,10 +31,10 @@ export async function controllerOrders(db,user,{id='',role='',rider=''}={}){
     (SELECT json_object('action',a.action,'at',a.at,'actor',a.actor_name) FROM audit_events a
       WHERE a.order_id=o.id ORDER BY a.at DESC,a.rowid DESC LIMIT 1) AS last_event
     FROM active_orders o JOIN staff creator ON creator.id=o.created_by JOIN branches branch ON branch.id=o.branch_id
-    WHERE ${scope} AND (?='' OR o.id=?) AND (?='' OR o.rider_id=?)
+    WHERE ${scope} AND (?='' OR o.id=?) AND (?='' OR o.rider_id=?) AND (?='' OR upper(o.number)=?)
     AND (?='' OR o.status IN (SELECT value FROM json_each(?)))
     AND json_extract(o.state,'$.cancellation') IS NULL ORDER BY o.updated_at DESC LIMIT 200`,
-    user.demo,user.id,user.id,id,id,rider,rider,role,JSON.stringify(queues[role]||[])).all();
+    user.demo,user.id,user.id,id,id,rider,rider,number,number,role,JSON.stringify(queues[role]||[])).all();
   return results.map(row=>{
     const [team,action]=row.pending_payment&&['delivered','completed'].includes(row.status)?['Admin','Verify payment']:
       next[row.status]||['—','No pending handoff'];
@@ -42,23 +42,26 @@ export async function controllerOrders(db,user,{id='',role='',rider=''}={}){
   });
 }
 
-export async function controlRoute(request,env,user,path){
-  ensure(user.role==='controller','Web Controller access is required.',403);
+export async function controllerHealth(env,user){
   const db=env.DB;
-  if(path==='/api/control/health' && request.method==='GET'){
     const orders=await controllerOrders(db,user);
     const provider=providerConfig(env);
     const failures=await query(db,`SELECT COUNT(*) AS count,MAX(f.failed_at) AS last FROM device_notification_failure f
       JOIN staff a ON a.id=f.staff_id WHERE a.demo=? AND (a.id=? OR EXISTS(SELECT 1 FROM staff_scopes theirs
         JOIN staff_scopes mine ON mine.staff_id=? AND theirs.brand_id=mine.brand_id AND theirs.branch_id=mine.branch_id
         WHERE theirs.staff_id=a.id))`,user.demo,user.id,user.id).first();
-    return output({checkedAt:new Date().toISOString(),connection:'Connected to ACCADIO database',
+    return {checkedAt:new Date().toISOString(),connection:'Connected to ACCADIO database',
       waiting:orders.filter(o=>(o.status==='ready'&&!o.packing_ack||o.status==='assigned'&&!o.rider_ack)
         && Date.now()-Date.parse(o.updated_at)>900000).length,
       notificationDelivery:failures.count?failures.count+' accounts reported a delivery error':'Not checked',
       notificationFailures:failures.count,notificationFailureAt:failures.last,syncDelivery:'Not checked',
-      assistant:provider.configured?'Not checked':provider.diagnostic==='key-missing'?'API key missing':'Configuration issue'});
-  }
+      assistant:provider.configured?'Not checked':provider.diagnostic==='key-missing'?'API key missing':'Configuration issue'};
+}
+
+export async function controlRoute(request,env,user,path){
+  ensure(user.role==='controller','Web Controller access is required.',403);
+  const db=env.DB;
+  if(path==='/api/control/health' && request.method==='GET') return output(await controllerHealth(env,user));
   if(path==='/api/control/ezzu' && request.method==='POST'){
     const result=await askProvider(env,user,{question:'Reply with OK only.',clientSignal:request.signal});
     return output({state:result.state,diagnostic:result.diagnostic,checkedAt:new Date().toISOString()});

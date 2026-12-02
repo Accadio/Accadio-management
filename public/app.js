@@ -77,7 +77,7 @@ function destinationLabel(role,key){
 const ezzu = createEzzuChat({api, context:()=>({
   assistantName:context?.assistantName, role:user?.role, accountId:user?.id, test:Boolean(demo?.enabled), key:current, screen:destinationLabel(user?.role,current),
   order:ezzuPageOrder(),
-  scopes:context?.scopes, images:context?.ezzuImages, selectedBranch, selectedBrand, selectedCounter:filters.counter
+  scopes:context?.scopes, images:!controller() && context?.ezzuImages, selectedBranch, selectedBrand, selectedCounter:filters.counter
 }),act:useEzzuAction,accountChanged:reloadWorkspaceAccount});
 function ezzuPageOrder() {
   if (!dialog.open) return null;
@@ -87,7 +87,7 @@ function ezzuPageOrder() {
   return dialog.querySelector('.detail-top,#action-form') ? detailOrder : null;
 }
 function mountEzzu() {
-  ezzu.mount(dialog.open ? dialog : document.body, Boolean(user && user.role!=='controller' && !tvPending && !tv.isActive() &&
+  ezzu.mount(dialog.open ? dialog : document.body, Boolean(user && !tvPending && !tv.isActive() &&
     !document.documentElement.classList.contains('privacy-shielded')));
 }
 let installOffer, controllerHealth, controllerOrders=[], lastControlRefresh=0, browserAlertBusy=false, browserAlertFailure=false, controlPreviewOpen=false;
@@ -1032,6 +1032,7 @@ async function useEzzuAction(route,result,page) {
       if(canPack() && order.status==='verified' && order.state.type==='delivery') actionForm('assign','');
       return;
     }
+    if(action==='control-order' && controller()) return await openControlOrder(value);
     if(action==='order') {
       await openOrder(value);
       if (!result.focus) return;

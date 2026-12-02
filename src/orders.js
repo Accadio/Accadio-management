@@ -37,11 +37,13 @@ export async function findOrder(db, user, id) {
   if (order.state.cancellation) order.status = 'cancelled';
   return order;
 }
-export async function ezzuOrder(db,user,{id,number,branch='',brand='',next=false,money=false}) {
+export async function ezzuOrder(db,user,{id,number,branch='',brand='',counter='',next=false,money=false}) {
   const match = next ? "o.status IN ('assigned','picked_up','out','arrived') AND json_extract(o.state,'$.type')='delivery'" :
     id ? 'o.id=?' : 'upper(o.number)=?';
   const values = next ? [] : [id || number];
   const {results}=await query(db,`SELECT o.id,o.number,o.status,o.revision,o.due_at,o.state,b.name AS branch_name,EXISTS(SELECT 1 FROM issued_invoices invoice WHERE invoice.order_id=o.id) AS issued_invoice,
+      CASE WHEN ?='admin' AND ?=1 THEN EXISTS(SELECT 1 FROM customer_ledger p
+        WHERE p.order_id=o.id AND p.verified_at IS NULL) END AS pending_verification,
       (SELECT json_object('action',a.action,'at',a.at) FROM audit_events a WHERE a.order_id=o.id
         AND a.action IN ('create','submit','accept','assign_maker','revise','edit_booking','ack_revision','line_ready','ack_packing','pack',
           'verify','assign','reassign','accept_pickup','out','arrive','deliver','counter','fail','return_pending','return','complete','cancel_booking','hold')
@@ -53,8 +55,8 @@ export async function ezzuOrder(db,user,{id,number,branch='',brand='',next=false
         'method',p.method,'rider_id',p.rider_id)) FROM customer_ledger p WHERE p.order_id=o.id) END AS payment_values
     FROM active_orders o JOIN branches b ON b.id=o.branch_id WHERE ${scoped} AND (?<>'rider' OR o.rider_id=?)
       AND (?<>'production' OR (o.status<>'draft' AND COALESCE(json_extract(o.state,'$.cancellation.from'),'')<>'draft'))
-      AND (?='' OR o.branch_id=?) AND (?='' OR o.brand_id=?) AND ${match} ORDER BY o.due_at,o.id LIMIT ?`,
-    user.role,user.role,Number(money),user.id,user.role,user.id,user.role,user.id,user.role,branch,branch,brand,brand,...values,number?12:1).all();
+      AND (?='' OR o.branch_id=?) AND (?='' OR o.brand_id=?) AND (?='' OR o.booking_branch=?) AND ${match} ORDER BY o.due_at,o.id LIMIT ?`,
+    user.role,Number(money),user.role,user.role,Number(money),user.id,user.role,user.id,user.role,user.id,user.role,branch,branch,brand,brand,counter,counter,...values,number?12:1).all();
   if(!results.length) return null;
   if(results.length>1) return {matches:results.map(({id,number,branch_name})=>({id,number,branch_name}))};
   const [row]=results;
@@ -69,16 +71,65 @@ export async function ezzuOrder(db,user,{id,number,branch='',brand='',next=false
   delete row.payment_values;
   return row;
 }
-export async function ezzuPendingVerification(db,user,{branch,brand,counter}){
+// Share the workspace scope with Ezzu. Return only queue fields needed for the reply.
+export async function ezzuQueue(db,user,{branch='',brand='',counter='',kind='due'}={}) {
+  ensure(['admin','packing','production','rider'].includes(user.role),'Queue access is required.',403);
+  const today=businessDate();
+  const {results}=await query(db,`WITH eligible AS (
+    SELECT o.id,o.number,o.status,o.revision,o.due_at,b.name AS branch_name,o.state,
+      CASE WHEN substr(o.due_at,1,10)<? THEN 'overdue'
+        WHEN substr(o.due_at,1,10)=? THEN 'today' ELSE 'upcoming' END AS period,
+      CASE WHEN ?='admin' THEN EXISTS(SELECT 1 FROM customer_ledger p WHERE p.order_id=o.id AND p.verified_at IS NULL) END AS pending
+    FROM active_orders o JOIN branches b ON b.id=o.branch_id JOIN staff creator ON creator.id=o.created_by
+    WHERE ${scoped} AND creator.demo=? AND (?='' OR o.branch_id=?) AND (?='' OR o.brand_id=?)
+      AND (?='' OR o.booking_branch=?) AND (?<>'rider' OR (o.rider_id=? AND o.status IN
+        ('assigned','picked_up','out','arrived','failed','return_pending')))
+      AND o.status NOT IN ('draft','delivered','completed','returned')
+      AND json_extract(o.state,'$.cancellation') IS NULL
+      AND (?<>'branch' OR json_extract(o.state,'$.type')='branch')
+      AND (?<>'due' OR substr(o.due_at,1,10)<=?)
+      AND (?<>'production' OR o.status IN ('submitted','preparing','hold') OR
+        (substr(o.due_at,1,10)=? AND o.status IN ('ready','verified')))
+  ), ranked AS (
+    SELECT *, count(*) OVER(PARTITION BY period) AS total,
+      row_number() OVER(PARTITION BY period ORDER BY due_at,id) AS slot FROM eligible
+  ) SELECT * FROM ranked WHERE slot<=10 ORDER BY due_at,id`,
+  today,today,user.role,user.id,user.role,user.id,user.demo,branch,branch,brand,brand,counter,counter,user.role,user.id,
+  kind,kind,today,user.role,today).all();
+  return {today,rows:results.map(({state,...row})=>{
+    const saved=JSON.parse(state);
+    const lines=saved.lines.filter(line=>user.role!=='production'||!line.productionStaffId||line.productionStaffId===user.id);
+    return {...row,type:saved.type,needsAck:saved.needsAck,packed:Boolean(saved.check?.packerId),
+      shortage:lines.some(line=>line.transfer?.short),
+      awaitingReceipt:lines.some(line=>(line.transfer?.sent||0)>(line.transfer?.received||0)+(line.transfer?.short||0)+(line.transfer?.closed||0)),
+      lines:lines.map(line=>({product:line.product||line.flavour,ready:line.ready,
+        started:line.productionStaffId?Boolean(line.preparationStartedAt):row.status!=='submitted',
+        transfer:line.transfer,quantity:line.quantity,unit:line.unit}))};
+  })};
+}
+
+export async function ezzuHistory(db,user,order) {
+  const {results}=await query(db,`SELECT at,action FROM audit_events
+    WHERE order_id=? AND (?<>'rider' OR (at>=? AND action IN
+      ('assign','reassign','accept_pickup','out','arrive','deliver','fail','return_pending','return','complete')))
+      AND (?<>'production' OR action NOT IN ('receipt','handover','verify_payment','refund','allocate','edit_payment'))
+      AND (?=0 OR actor_id=? OR action IN ('create','submit','cancel_booking','verify'))
+    ORDER BY at DESC,rowid DESC LIMIT 10`,
+  order.id,user.role,order.state.dispatch?.assignedAt||'',user.role,
+  Number(user.role==='production'&&order.state.type==='branch'&&order.state.lines.some(line=>line.productionStaffId)),user.id).all();
+  return results;
+}
+
+export async function ezzuPendingVerification(db,user,{branch,brand,counter,completedOnly=true}){
   ensure(user.role==='admin','Admin access is required.',403);
   const {results}=await query(db,`SELECT o.id,o.number,b.name AS branch_name,COUNT(*) AS pending,
       COUNT(*) OVER() AS total_orders
     FROM active_orders o JOIN branches b ON b.id=o.branch_id JOIN customer_ledger p ON p.order_id=o.id
-    WHERE ${scoped} AND o.status IN ('delivered','completed')
+    WHERE ${scoped} AND (?=0 OR o.status IN ('delivered','completed'))
       AND json_extract(o.state,'$.cancellation') IS NULL AND p.kind='receipt' AND p.verified_at IS NULL
       AND (?='' OR o.branch_id=?) AND (?='' OR o.brand_id=?) AND (?='' OR o.booking_branch=?)
     GROUP BY o.id ORDER BY o.due_at,o.number LIMIT 8`,
-    user.id,user.role,user.id,branch,branch,brand,brand,counter,counter).all();
+    user.id,user.role,user.id,Number(completedOnly),branch,branch,brand,brand,counter,counter).all();
   return results;
 }
 

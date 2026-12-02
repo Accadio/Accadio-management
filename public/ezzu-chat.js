@@ -1,8 +1,9 @@
 const suggestions = {
-  admin: ['Which completed orders are still waiting for payment verification?', 'Change closing time to 11:30 PM', 'How do I review settlements?'],
-  packing: ['Why hasn’t this order reached the rider?', 'How do I reserve Ready Stock?', 'How do I enter a new order?'],
-  production: ['Cake message maariyo?', 'How do I record preparation?', 'What should I do next?'],
-  rider: ['Ente next delivery ethanu?', 'Cash engane record cheyyum?', 'How do I change my password?']
+  admin: ['What are my due orders today?', 'Which completed orders are still waiting for payment verification?', 'Change closing time to 11:30 PM', 'How do I review settlements?'],
+  packing: ['What are my due orders today?', 'Why hasn’t this order reached the rider?', 'How do I reserve Ready Stock?', 'How do I enter a new order?'],
+  production: ['What are my due orders today?', 'Cake message maariyo?', 'How do I record preparation?', 'What should I do next?'],
+  rider: ['What are my due orders today?', 'Ente next delivery ethanu?', 'Cash engane record cheyyum?', 'How do I change my password?'],
+  controller: ['Check website health', 'Show Order Sync', 'Show open problem reports']
 };
 
 const replyStatus = {
@@ -260,7 +261,7 @@ export function createEzzuChat({api, context, act, accountChanged}) {
     turn.querySelector('p').textContent=result.text;
     const source=document.createElement('span');
     source.className='ezzu-answer-source';
-    source.textContent=result.orderId?'ACCADIO record':result.mode==='local'?'ACCADIO help':ezzuReplyStatus(result);
+    source.textContent=result.recordSource?'ACCADIO records':result.orderId?'ACCADIO record':result.mode==='local'?'ACCADIO help':ezzuReplyStatus(result);
     turn.querySelector('strong').after(source);
     if(result.orderId) thread.orders.push({id:result.orderId,turn});
     if (result.links?.length) {
@@ -282,6 +283,8 @@ export function createEzzuChat({api, context, act, accountChanged}) {
               thread.orderId=item.action.slice(10);
               return void ask('What is the status of that order?',{orderId:thread.orderId});
             }
+            if(item.action.startsWith('order:') || item.action.startsWith('control-order:') || item.action.startsWith('dispatch:'))
+              thread.orderId=item.action.split(':')[1];
             show(false,false);
             void act(item.action,{...result,focus:item.focus},page);
           };
@@ -500,7 +503,9 @@ export function createEzzuChat({api, context, act, accountChanged}) {
       job.regen=()=>void ask(question,{...options,orderId:selectedOrder,followupOrderId:previousOrder,history,replace:job.turn});
       thread.last=job;
       updateContext();
-      setStatus(result.mode==='unavailable'?ezzuReplyStatus(result):'',result.mode==='unavailable'?()=>void ask(question,{...options,orderId:selectedOrder,followupOrderId:previousOrder,history,image,replace:job.turn}):null);
+      const canRetry=result.retry || result.mode==='unavailable';
+      setStatus(result.mode==='unavailable'?ezzuReplyStatus(result):'',canRetry?
+        ()=>void ask(question,{...options,orderId:selectedOrder,followupOrderId:previousOrder,history,image,replace:job.turn}):null);
       resultTurn(result,page,job.turn,job);
     } catch(error) {
       if(request!==job) return;

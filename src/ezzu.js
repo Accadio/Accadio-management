@@ -1,9 +1,10 @@
+import { controllerAnswer, queueAnswer, queueIntent, queueLinks, stockAnswer, unavailableRecords } from './ezzu-live.js';
 import { businessKnowledge } from './ezzu-knowledge.js';
 import { appHandbook, fieldGuide, pageGuide, workflowGuide } from './ezzu-help.js';
 import { officialAnswer, publicIntent, trackEzzuReply } from './ezzu-support.js';
 import { containsSecret, publicSearch } from './ezzu-gemini.js';
 import { askProvider, providerConfig } from './ezzu-provider.js';
-import { ezzuBranches, ezzuLedgerSummary, ezzuOrder, ezzuPendingVerification } from './orders.js';
+import { ezzuBranches, ezzuHistory, ezzuLedgerSummary, ezzuOrder, ezzuPendingVerification } from './orders.js';
 import { body, businessDate, ensure, limitedBytes, output, query, textField } from './shared.js';
 
 // Approved instructions use the app’s actual controls.
@@ -84,7 +85,7 @@ const guide = {
 
 const l = (lang, messages) => messages[lang] || messages[0];
 const language = question => /[\u0d00-\u0d7f]/.test(question) ? 2 :
-  /\b(ente|ethanu|etha|evide|maariyo|engane|venam|cheyy|cheyyam|undo|aano|njan|ini|kittiyo|poyo|aaru|ippo|ninte|alla|enthaan|enthanu|ariyamo)\b/i.test(question) ? 1 : 0;
+  /\b(ente|ethanu|etha|evide|maariyo|engane|venam|cheyy|cheyyam|undo|aano|njan|ini|kittiyo|poyo|aaru|ippo|ninte|alla|enthaan|enthanu|ariyamo|innu|inna|innathe|innathekk|ethra)\b/i.test(question) ? 1 : 0;
 const link = (label,action,focus) => ({label,action,focus});
 const identifier = value => typeof value==='string' && /^[\w-]{8,80}$/.test(value) ? value : '';
 const currency = new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR'});
@@ -106,7 +107,7 @@ const workspaceStart = {
 };
 function asksAboutAccadio(question) {
   const normalized=question.replace(/[?.!]+$/,'').trim();
-  return /^(?:accadio(?: app)?|what(?: is|'s) (?:the )?accadio(?: app)?|(?:do (?:you|u)) know (?:about )?accadio(?: app)?|tell me about (?:the )?accadio(?: app)?|how do i use accadio|what does accadio do|accadio (?:entha|enthaan|enthanu|ariyamo)|അക്കാഡിയോ എന്താണ്)$/.test(normalized);
+  return /^(?:accadio(?: app)?|what(?: is|'s) (?:the )?accadio(?: app)?|(?:do (?:you|u)) know (?:about )?accadio(?: app)?|tell me about (?:the )?accadio(?: app)?|how do i use accadio|what does accadio do|accadio (?:entha|enthaan|enthanu|ariyamo|innu|inna|innathe|innathekk|ethra)|അക്കാഡിയോ എന്താണ്)$/.test(normalized);
 }
 const actions = {
   create:'Order created',submit:'Available in Production',accept:'Accepted by Production',assign_maker:'Maker assigned',
@@ -210,7 +211,13 @@ export async function askEzzu(request,env,user,validImage) {
     const answer=await (await buildAnswer(input,env,user,runtime)).json();
     const topic=answer.topic || (answer.orderId?'orderStatus':answer.settings?'hours':answer.mode==='grounded'?'grounded':
       ['gemini','live','unavailable'].includes(answer.mode)?'general':'other');
-    return answer.noFeedback?answer:{...answer,feedbackId:await trackEzzuReply(env.DB,user,topic)};
+    if(answer.noFeedback)return answer;
+    try {
+      return {...answer,feedbackId:await trackEzzuReply(env.DB,user,topic)};
+    } catch {
+      // Optional feedback storage must not prevent a live answer from reaching the user.
+      return answer;
+    }
   };
   if(!request.headers.get('accept')?.includes('application/x-ndjson')) return output(await finish({clientSignal:request.signal}));
   const encoder=new TextEncoder();
@@ -242,6 +249,24 @@ async function buildAnswer({data,image},env,user,runtime) {
     'രഹസ്യ വിവരങ്ങൾ പങ്കിടരുത്. പാസ്‌വേഡ് വീണ്ടെടുക്കാനുള്ള മാർഗം ചോദിക്കാം.'],[],{noFeedback:true});
   const q=question.toLowerCase();
   const admin=user.role==='admin';
+  const searchId=value=>typeof value==='string' && /^[\w-]{1,80}$/.test(value)?value:'';
+  const scope={branch:searchId(data.branch),brand:searchId(data.brand),counter:searchId(data.counter)};
+  const reference=question.match(/\bAC-[A-Z0-9]{4,16}\b|#\d{4,12}|\border\s+\d{4,12}\b/i)?.[0]?.toUpperCase().replace(/^(#|ORDER\s+)/,'AC-');
+  const live=(result)=>output({mode:'local',...result});
+  const historyQuestion=/\b(?:order history|timeline|last recorded|last saved event|handoff history)\b|ഓർഡർ ചരിത്രം/.test(q);
+  const statusFollowup=/\b(?:status|dispatch\w*|order|handoff|history|timeline)\b|സ്ഥിതി|ഓർഡർ/.test(q);
+  if(user.role==='controller'){
+    const id=reference?'':identifier(data.orderId) || (statusFollowup?identifier(data.followupOrderId):'');
+    return live(await controllerAnswer(env,user,q,lang,{id,number:reference||''}));
+  }
+  const queue=queueIntent(q,user.role);
+  if(queue && !reference && !/this order|that order|ഈ ഓർഡർ/.test(q))
+    return live(await queueAnswer(env.DB,user,scope,queue,lang));
+  if(!reference && /ready stock|cake stock|stock batch|സ്റ്റോക്ക്/.test(q) &&
+    /how many|available|quantity|show|list|ethra|എത്ര/.test(q) && !/reserve|release|\bhow (?:do|can|to)\b/.test(q))
+    return live(await stockAnswer(env.DB,user,scope,lang));
+  if(/\b(?:app health|website health|order sync|open problem reports)\b/.test(q))
+    return local(['Website health and Order Sync are available in Control Centre.'],[queueLinks[user.role]]);
   if(image) {
     const answer=await askProvider(env,user,{question,image,lang,clientSignal:runtime.clientSignal});
     return local(answer.state==='connected'?[answer.text]:['Screenshot help is unavailable. You can attach the image to a problem report.'],
@@ -303,34 +328,35 @@ async function buildAnswer({data,image},env,user,runtime) {
   if(admin && /staff.*(?:access|permission|role)|(?:change|edit|assign).*\b(?:permissions?|staff role)\b/.test(q))
     return output(genericAnswer('access',lang));
   const documents=/\b(?:view|open|download|print|show) (?:the |this |my |its )?(?:invoice|pdf)\b|ഇൻവോയ്സ്/.test(q);
-  const payment=/balance (?:due|for this order)|(?:payment|customer|order|closing) balance|amount (?:due|to collect)|paid|pending payment|cash (?:held|to hand over)|(?:the|this|its) payment|ബാക്കി|പണം/.test(q);
-  const followup=/why.{0,30}(?:reach|arrived|submitted).{0,20}production|why.{0,38}\brider\b.{0,22}(?:see|receive|find)|\b(?:this|that|same) order\b|(?:where|when|who).{0,35}(?:handling|handles|stuck|order|go next)|(?:reached|reach|gone to) the rider|\b(?:next action|next step|status|acknowledg\w*|revision|dispatch\w*|eppol|eppo|cake message|maariyo|aaru|ippo)\b|അടുത്ത നടപടി|ആരാണ്|മാറി|സ്ഥിതി|ഈ ഓർഡർ/.test(q) || payment || documents;
+  const payment=/payment (?:verification|status)|(?:verification|status) of (?:the )?payment|balance (?:due|for this order)|(?:payment|customer|order|closing) balance|amount (?:due|to collect)|paid|pending payment|cash (?:held|to hand over)|(?:the|this|its) payment|ബാക്കി|പണം/.test(q);
+  const followup=/why.{0,30}(?:reach|arrived|submitted).{0,20}production|why.{0,38}\brider\b.{0,22}(?:see|receive|find)|\b(?:this|that|same) order\b|(?:where|when|who).{0,35}(?:handling|handles|stuck|order|go next)|(?:reached|reach|gone to) the rider|\b(?:next action|next step|status|acknowledg\w*|revision|dispatch\w*|eppol|eppo|cake message|maariyo|aaru|ippo)\b|അടുത്ത നടപടി|ആരാണ്|മാറി|സ്ഥിതി|ഈ ഓർഡർ/.test(q) || payment || documents || historyQuestion;
   const thread=identifier(data.followupOrderId);
   const page=identifier(data.orderId);
   const id=followup && !/this order|ഈ ഓർഡർ/.test(q) ? thread || page : page || thread;
-  const branch=typeof data.branch==='string' && /^[\w-]{1,80}$/.test(data.branch) ? data.branch : '';
-  const reference=question.match(/\bAC-[A-Z0-9]{4,16}\b|#\d{4,12}|\border\s+\d{4,12}\b/i)?.[0]?.toUpperCase().replace(/^(#|ORDER\s+)/,'AC-');
-  const brand=typeof data.brand==='string' && /^[\w-]{1,80}$/.test(data.brand) ? data.brand : '';
-  if(!reference && /\b(?:orders|deliveries)\b|ഓർഡറു/.test(q) && /deliver(?:ed|y)|complet(?:ed|e)|പൂർത്തി/.test(q) && /payment|പണം/.test(q) && /verif|സ്ഥിരീകര/.test(q)) {
-    if(!admin) return local(['Payment verification for completed orders is an Admin view.',
-      'Completed orders-inde payment verification Admin view aanu.',
-      'പൂർത്തിയായ ഓർഡറുകളുടെ പണമടവ് സ്ഥിരീകരണം Admin കാഴ്ചയിലാണ്.']);
-    const counter=typeof data.counter==='string' && /^[\w-]{1,80}$/.test(data.counter)?data.counter:'';
-    const rows=await ezzuPendingVerification(env.DB,user,{branch,brand,counter});
-    const links=[link('Receivables & Cash','nav:cash'),...rows.map(row=>link(row.number,'order:'+row.id,'Payments & settlement'))];
-    if(!rows.length) return local(['No completed or delivered orders have payments awaiting verification in this view.',
-      'Ee view-il completed allenkil delivered orders-inu verify cheyyenda payments illa.',
-      'ഈ കാഴ്ചയിൽ പൂർത്തിയായതോ ഡെലിവറി ചെയ്തതോ ആയ ഓർഡറുകൾക്ക് സ്ഥിരീകരിക്കാനുള്ള പണമടവുകളില്ല.'],links);
-    const listing=rows.map(row=>row.number+' · '+row.branch_name+' · '+row.pending).join('\n');
+  const {branch,brand,counter}=scope;
+  const completedOnly=/deliver(?:ed|y)|complet(?:ed|e)|പൂർത്തി/.test(q);
+  if(!reference && !/this order|that order|ഈ ഓർഡർ/.test(q) && /payments?|പണം/.test(q) &&
+    /awaiting (?:payment )?verif|pending (?:payment )?verif|waiting for (?:payment )?verif|payments? (?:to verify|awaiting|pending)|സ്ഥിരീകര/.test(q)) {
+    const destination=link('Receivables & Cash','nav:cash');
+    if(!admin) return local(['Payment verification is an Admin view.',
+      'Payment verification Admin view aanu.','പണമടവ് സ്ഥിരീകരണം Admin കാഴ്ചയിലാണ്.'],[queueLinks[user.role]]);
+    let rows;
+    try {
+      rows=await ezzuPendingVerification(env.DB,user,{branch,brand,counter,completedOnly});
+    } catch {
+      return live(unavailableRecords(lang,destination,false));
+    }
+    if(!rows.length) return local(['No payments are awaiting verification in this view.',
+      'Ee view-il verify cheyyenda payments illa.','ഈ കാഴ്ചയിൽ സ്ഥിരീകരിക്കാനുള്ള പണമടവുകളില്ല.'],[destination],{recordSource:true});
     const count=rows[0].total_orders;
-    return local([
-      count+' completed or delivered orders have payments awaiting verification (order · branch · pending entries).',
-      count+' completed/delivered orders-inu payment verification baaki aanu (order · branch · pending entries).',
-      count+' പൂർത്തിയായതോ ഡെലിവറി ചെയ്തതോ ആയ ഓർഡറുകളിൽ പണമടവ് സ്ഥിരീകരിക്കാനുണ്ട് (ഓർഡർ · ബ്രാഞ്ച് · എൻട്രികൾ).'
-    ].map(message=>message+'\n'+listing),links,{topic:'adminCash'});
+    const heading=l(lang,[count+(completedOnly?' completed or delivered':'')+' orders have payments awaiting verification.',
+      count+' orders-inu payment verification baaki aanu.',count+' ഓർഡറുകളിൽ പണമടവ് സ്ഥിരീകരിക്കാനുണ്ട്.']);
+    return live({text:[heading,...rows.map(row=>row.number+' · '+row.branch_name+' · '+row.pending)].join('\n'),
+      links:[destination,...rows.map(row=>link('Open Order '+row.number,'order:'+row.id,'Payments & settlement'))],
+      topic:'adminCash',recordSource:true});
   }
   const lookup=(next=false,money=false,foundId=id)=>ezzuOrder(env.DB,user,{id:reference?'':foundId,number:reference,
-    branch:next || reference ? branch : '',brand:next || reference ? brand : '',next,money});
+    branch:next || reference ? branch : '',brand:next || reference ? brand : '',counter:next || reference ? counter : '',next,money});
   const orderChoice=matches=>local(['I found more than one order with that number. Which branch’s order do you mean?',
     'Ee numberinu onnile kooduthal orders undu. Ethu branch aanu?',
     'ഈ നമ്പറിൽ ഒന്നിലധികം ഓർഡറുകൾ കണ്ടെത്തി. ഏത് ബ്രാഞ്ചിലെ ഓർഡറാണ്?'],
@@ -391,27 +417,33 @@ async function buildAnswer({data,image},env,user,runtime) {
   const myNext=user.role==='rider' && !reference && /next.*deliver|deliver.*etha|ente.*delivery|അടുത്ത.*ഡെലിവറി/.test(q);
   const howTo=/\bhow (do|can|to)\b|engane|എങ്ങനെ/.test(q) && !reference;
   const shiftQuestion=user.role==='rider' && /\b(?:my shift|active shift|(?:start|end) (?:my |a |the )?shift|phone selection|vehicle selection|(?:choose|select) (?:a |the |my )?(?:company )?(?:phone|vehicle))\b|ഷിഫ്റ്റ്/.test(q);
-  const stockCount=admin && !reference && /ready stock|cake stock|stock batch|സ്റ്റോക്ക്/.test(q) && /how many|available|quantity|ethra|എത്ര/.test(q);
-  if(stockCount) {
-    const {results}=await query(env.DB,`SELECT b.name AS branch,SUM(lot.quantity-lot.reserved-lot.consumed) AS quantity
-      FROM finished_cake_lots lot JOIN staff_scopes s ON s.staff_id=? AND s.brand_id=lot.brand_id AND s.branch_id=lot.branch_id
-      JOIN branches b ON b.id=lot.branch_id WHERE (?='' OR lot.branch_id=?) AND (?='' OR lot.brand_id=?) AND lot.expires_on>=?
-      GROUP BY b.id,b.name ORDER BY b.name`,user.id,branch,branch,brand,brand,businessDate()).all();
-    if(!results.length) return local(['No unexpired batches are recorded in this stock view.','Ee stock view-il expiry kazhiyatha batch record cheythittilla.',
-      'ഈ സ്റ്റോക്ക് കാഴ്ചയിൽ കാലാവധി കഴിയാത്ത ബാച്ചുകൾ രേഖപ്പെടുത്തിയിട്ടില്ല.'],[link('Ready Stock','nav:stock')]);
-    return local(['Available cakes by branch','Branch-wise available cakes','ബ്രാഞ്ച് അടിസ്ഥാനത്തിൽ ലഭ്യമായ കേക്കുകൾ']
-      .map(label=>label+'\n'+results.map(row=>row.branch+' · '+row.quantity).join('\n')),[link('Ready Stock','nav:stock')]);
-  }
-  const dispatchTime=/when.{0,20}dispatch|dispatch.{0,15}(?:time|eppol|eppo)|എപ്പോൾ.{0,20}അയ/.test(q);
+  const dispatchTime=/has (?:it|this order) been dispatched|was (?:it|this order) dispatched|when.{0,20}dispatch|dispatch.{0,15}(?:time|eppol|eppo)|എപ്പോൾ.{0,20}അയ/.test(q);
   if(dispatchTime && !id && !reference) return local(['Which order? Open it or send its order number.',
     'Ethu order aanu? Order thurakkuka allenkil number ayakkuka.',
     'ഏത് ഓർഡർ? അത് തുറക്കുക അല്ലെങ്കിൽ ഓർഡർ നമ്പർ അയയ്ക്കുക.'],
     user.role==='rider'?[link('My Deliveries','nav:delivery')]:[link(workspaceStart[user.role][0],workspaceStart[user.role][1])]);
   if((id && !howTo && !shiftQuestion && followup && !/daily clos|direct company upi/.test(q)) || reference || myNext) {
-    const order=await lookup(myNext,myNext || payment && user.role!=='production');
+    let order;
+    try {
+      order=await lookup(myNext,myNext || payment && user.role!=='production');
+    } catch {
+      return live(unavailableRecords(lang,queueLinks[user.role]));
+    }
     if(order?.matches) return orderChoice(order.matches);
     if(!order) return local(myNext ? ['No active delivery is assigned to you.','Ningalkku active delivery assign cheythittilla.','നിങ്ങൾക്ക് സജീവ ഡെലിവറി നിയോഗിച്ചിട്ടില്ല.'] : noRecord,[],{clearOrder:true});
     const answer=describeOrder(order,user,lang,/revision|message|maariyo|മാറി/.test(q));
+    if(historyQuestion) {
+      let events;
+      try {
+        events=await ezzuHistory(env.DB,user,order);
+      } catch {
+        return live(unavailableRecords(lang,queueLinks[user.role],false));
+      }
+      const heading=l(lang,['Order History','Order History','ഓർഡർ ചരിത്രം'])+' · '+order.number;
+      return live({...answer,recordSource:true,text:events.length?[heading,...events.map(event=>
+        (actions[event.action]||event.action.replaceAll('_',' '))+' · '+timeIST(event.at))].join('\n'):
+        heading+'\n'+l(lang,['No recorded events in your view.','Ee view-il events record cheythittilla.','ഈ കാഴ്ചയിൽ രേഖപ്പെടുത്തിയ സംഭവങ്ങളില്ല.'])});
+    }
     if(dispatchTime && order.state.type==='delivery') {
       const confirmed=timeIST(order.state.dispatch?.assignedAt);
       return local((confirmed?[
@@ -429,6 +461,9 @@ async function buildAnswer({data,image},env,user,runtime) {
         {orderId:order.id,orderNumber:order.number,topic:'documents'});
     }
     if(order.money) {
+      if(payment && user.role==='admin') answer.text+='\n'+(order.pending_verification?
+        l(lang,['Payment awaiting verification','Payment verify cheyyan baaki','പണമടവ് സ്ഥിരീകരിക്കാനുണ്ട്']):
+        l(lang,['No recorded payments awaiting verification','Verify cheyyenda payment record illa','സ്ഥിരീകരിക്കാനുള്ള പണമടവ് രേഖകളില്ല']));
       const amounts=[[['Verified payments','Verify cheytha payments','സ്ഥിരീകരിച്ച പണമടവുകൾ'],order.money.verified],
         [['Balance due','Baaki','അടയ്ക്കാനുള്ള തുക'],order.money.due]];
       if(user.role==='rider') amounts.push([['Your verified cash awaiting handover','Ningal handover cheyyenda verified cash','നിങ്ങൾ കൈമാറാനുള്ള സ്ഥിരീകരിച്ച പണം'],order.money.cashHeld]);
@@ -441,6 +476,8 @@ async function buildAnswer({data,image},env,user,runtime) {
     }
     return output({...answer,mode:'local'});
   }
+  if(historyQuestion) return local(['Open an order or give me its order number to look up its history.',
+    'Order thurakkuka allenkil order number parayuka.','ചരിത്രം പരിശോധിക്കാൻ ഓർഡർ തുറക്കുക അല്ലെങ്കിൽ നമ്പർ നൽകുക.'],[queueLinks[user.role]]);
   if(shiftQuestion && !howTo) {
     const active=await query(env.DB,`SELECT p.label AS phone,v.label AS vehicle,s.started_at FROM rider_shifts s
       JOIN shift_assets p ON p.id=s.phone_id JOIN shift_assets v ON v.id=s.vehicle_id

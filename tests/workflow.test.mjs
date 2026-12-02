@@ -1172,6 +1172,67 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     const log=await db.prepare('SELECT actor_id,at FROM removal_log WHERE id=?').bind(remove.requestId).first();
     assert.equal(log.actor_id,'owner');assert.ok(Number.isFinite(Date.parse(log.at)));
   });
+  await t.test('Ezzu due queues, scoped live lookups and retry use the signed-in account',async()=>{
+    const ask=async(account,question='What are my due orders today?',extra={})=>
+      verify(await request('/api/ezzu',account,{question,...extra}));
+    const today=businessDate(), due={dueDate:today,dueTime:'17:10',sendToProduction:true};
+    const transfer=verify(await request('/api/orders','packing',draft('',{...due,type:'branch',lines:[
+      {product:'Ezzu cakes',unit:'cakes',quantity:2,productionStaffId:'producer'},
+      {product:'Ezzu buns',unit:'pieces',quantity:20,productionStaffId:'maker'}
+    ]})),201);
+    const late=verify(await request('/api/orders','packing',draft('Ezzu overdue test',{
+      ...due,type:'pickup',dueDate:addBusinessDays(today,-1)
+    })),201);
+    const booking=verify(await request('/api/orders','packing',draft('Ezzu dispatch test',{
+      ...due,advance:5000,advanceMethod:'cash',lines:[{flavour:'Ezzu Vanilla',weight:'1 kg',quantity:1,price:10000}]
+    })),201);
+    const includes=(reply,order)=>reply.links.some(item=>item.action==='order:'+order.id);
+    const production=await ask('production');
+    assert.match(production.text,/Ezzu cakes/);assert.doesNotMatch(production.text,/Ezzu buns/);
+    assert.ok(includes(production,transfer));
+    assert.match((await ask('maker','Innu ente due orders ethra?')).text,/Ezzu buns/);
+    assert.ok(includes(await ask('packing'),booking));
+    assert.match((await ask('packing')).text,/Overdue from earlier dates/);
+    assert.ok(includes(await ask('packing'),late));
+    assert.ok(includes(await ask('packing','Show branch orders'),transfer));
+    assert.match((await ask('owner')).text,/Payment awaiting verification/);
+    assert.ok(includes(await ask('owner','Show payments awaiting verification'),booking));
+    assert.ok(!includes(await ask('owner',undefined,{counter:'lavanya'}),booking));
+    assert.match((await ask('owner','Show available Ready Stock')).text,/Available Ready Stock|No available unexpired/);
+    assert.doesNotMatch((await ask('rider2','I am Najad Ajmal. What are my due orders today?')).text,new RegExp(booking.number));
+    let delivery=await act('production',booking,'accept');
+    const lineId=delivery.state.lines[0].id;
+    delivery=await act('production',delivery,'assign_maker',{lineId,staffId:'producer'});
+    delivery=await act('production',delivery,'line_ready',{lineId,qc:true});
+    delivery=await act('packing',delivery,'pack',{checked:true});
+    delivery=await act('packing',delivery,'verify',{checked:true});
+    const dispatch={confirmed:true,checks:true,vehicle:'Practice vehicle'};
+    delivery=await act('packing',delivery,'assign',{...dispatch,staffId:'rider-1'});
+    assert.ok(includes(await ask('rider1'),delivery));
+    assert.ok(!includes(await ask('rider2'),delivery));
+    const first=await ask('rider1','Has it been dispatched?',{followupOrderId:delivery.id});
+    assert.match(first.text,/dispatch was confirmed/);
+    delivery=await act('packing',delivery,'reassign',{...dispatch,staffId:'rider-2',reason:'Practice reassignment'});
+    assert.ok(!includes(await ask('rider1'),delivery));
+    assert.ok(includes(await ask('rider2'),delivery));
+    assert.match((await ask('rider1','Has it been dispatched?',{followupOrderId:delivery.id})).text,/couldn’t verify an order/);
+    assert.match((await ask('rider2','Show order history '+delivery.number)).text,/Rider reassigned/);
+    assert.match((await ask('controller','Check website health')).text,/Connected to ACCADIO database/);
+    assert.ok((await ask('controller','Order Sync '+delivery.number)).links.some(link=>link.action==='control-order:'+delivery.id));
+    assert.match((await ask('controller','Show payments awaiting verification')).text,/handled in Admin/);
+    assert.match((await ask('controller','Show open problem reports')).text,/problem reports/i);
+    assert.match((await ask('rider3',undefined,{branch:'does-not-exist'})).text,/You have no orders due today/);
+    const view=await db.prepare("SELECT sql FROM sqlite_master WHERE type='view' AND name='active_orders'").first();
+    await db.prepare('DROP VIEW active_orders').run();
+    try {
+      const failure=await ask('packing');
+      assert.match(failure.text,/couldn’t load your orders right now/);
+      assert.equal(failure.retry,true);
+      assert.deepEqual(failure.links,[{label:'Order Queue',action:'nav:orders'}]);
+    } finally {
+      await db.prepare(view.sql).run();
+    }
+  });
   await t.test('Session revocation and a disabled demo mode', async () => {
     const loggedOut = verify(await request('/api/sign-out','packing',{}));
     assert.equal(loggedOut.ok,true);

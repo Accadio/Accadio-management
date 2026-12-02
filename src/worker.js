@@ -114,7 +114,7 @@ async function handle(request, env) {
   if(path.startsWith('/api/control/'))return controlRoute(request,env,user,path);
   if(user.role==='controller') {
     const shared=['/api/me','/api/workspace','/api/account/password','/api/staff-access','/api/business-settings',
-      '/api/assistant-name','/api/business-logo','/api/location-defaults','/api/ezzu/support','/api/bug-reports','/api/alerts/ack'];
+      '/api/assistant-name','/api/business-logo','/api/location-defaults','/api/ezzu','/api/ezzu/feedback','/api/ezzu/support','/api/bug-reports','/api/alerts/ack'];
     ensure(shared.includes(path) || /^\/api\/bug-reports\/[a-f0-9-]{36}\/(?:status|screenshot)$/.test(path)
       || /^\/print\/test-page\/(?:invoice|packing)$/.test(path),'This action is outside Control Centre.',403);
   }
