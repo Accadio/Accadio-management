@@ -10,8 +10,8 @@ const scope=`creator.demo=? AND
 const next = {
   draft:['Packing','Submit order'],submitted:['Production','Accept order'],preparing:['Production','Finish preparation'],
   hold:['Production','Resolve packing hold'],ready:['Packing','Check or verify packing'],verified:['Packing','Arrange handover'],
-  assigned:['Delivery Rider','Acknowledge pickup'],picked_up:['Delivery Rider','Start delivery'],
-  out:['Delivery Rider','Deliver order'],arrived:['Delivery Rider','Record delivery'],failed:['Packing','Review delivery exception'],
+  assigned:['Delivery Riders','Acknowledge pickup'],picked_up:['Delivery Riders','Start delivery'],
+  out:['Delivery Riders','Deliver order'],arrived:['Delivery Riders','Record delivery'],failed:['Packing','Review delivery exception'],
   return_pending:['Packing','Confirm returned items'],delivered:['Admin','Review payment or settlement']
 };
 const queues={

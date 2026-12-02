@@ -5,7 +5,7 @@ import { createTv, tvPreferences, saveTvPreferences } from '/tv.js';
 const app = document.querySelector('#app');
 const dialog = document.querySelector('#dialog');
 const notice = document.querySelector('#notice');
-const names = { admin: 'Admin', packing: 'Packing', production: 'Production', rider: 'Delivery Rider',controller:'Web Controller' };
+const names = { admin: 'Admin', packing: 'Packing', production: 'Production', rider: 'Delivery Riders',controller:'Web Controller' };
 const eventLabels = {
   create:'Order created', submit:'Submitted to Production', accept:'Accepted by Production', line_ready:'Preparation recorded',
   pack:'Packing checked', verify:'Packing verified', ack_packing:'Packing handoff acknowledged',
@@ -65,7 +65,7 @@ const menu = {
   admin: [['home','home','Overview'],['orders','board','Orders'],['stock','box','Ready Stock'],['delivery','truck','Delivery'],['shift','clock','Rider shifts'],['invoices','board','Invoice report'],['cash','money','Receivables & Cash'],['reports','chart','Reports & Analytics'],['exceptions','clock','Today’s Exceptions'],['settings','gear','Business Settings']],
   packing: [['home','home','Packing Home'],['orders','board','Order Queue'],['dispatch','dispatch','Dispatch'],['branch','box','Branch Orders'],['stock','box','Ready Stock'],['invoices','board','Invoice report'],['reports','chart','Packing Reports'],['exceptions','clock','Today’s Exceptions']],
   production: [['home','home','Production Home'],['orders','calendar','Production Sheet'],['branch','box','Branch Orders'],['stock','box','Ready Stock'],['reports','chart','Production Reports'],['exceptions','clock','Today’s Exceptions']],
-  rider: [['home','home','Rider Home'],['delivery','truck','My Deliveries'],['shift','clock','My Shift'],['cash','money','Cash Settlements'],['reports','chart','Reports & Analytics'],['exceptions','clock','Today’s Exceptions']]
+  rider: [['home','home','Delivery Riders'],['delivery','truck','My Deliveries'],['shift','clock','My Shift'],['cash','money','Cash Settlements'],['reports','chart','Reports & Analytics'],['exceptions','clock','Today’s Exceptions']]
 };
 const roleIcon = { admin: 'chart', packing: 'box', production: 'cake', rider: 'truck',controller:'gear' };
 const alertIcon = { ready: 'check', overdue: 'clock', design: 'calendar', revision: 'board', failed: 'alert', cash: 'money' };
@@ -939,6 +939,7 @@ function staffForm(action,id) {
   if (action!=='invite' && !account) return;
   const reset=action==='reset';
   const roles=['admin','production','packing','rider'].map(role=>[role,names[role]]);
+  if(action==='invite'&&context.controllerInvitation)roles.push(['controller',names.controller]);
   const scopeFields=context.scopes.map(scope=>{
     const pair = [scope.brand_id,scope.branch_id];
     const checked = account?.scopes.some(([brand,branch])=>brand===pair[0]&&branch===pair[1]);
@@ -1826,6 +1827,8 @@ document.addEventListener('click', async event => {
 });
 document.addEventListener('change', event => {
   const field = event.target;
+  if(field.form?.id==='staff-access-form' && field.form.dataset.action==='invite' && field.name==='role' && field.value==='controller')
+    field.form.elements.name.value='Web Controller';
   if(field.form?.id==='control-preview-form' && field.name==='role')field.form.querySelector('.preview-rider').hidden=field.value!=='rider';
   if(field.form?.id==='control-operations' && field.name==='queue'){filters.queue=field.value;render({preserve:true});}
   if(field.name==='branchId' && field.form?.id==='shift-form')shiftOptions(field.form);

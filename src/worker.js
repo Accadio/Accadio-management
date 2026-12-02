@@ -22,7 +22,7 @@ import ezzuScript from '../public/ezzu-chat.js';
 import tvScript from '../public/tv.js';
 import printGuard from '../public/print-guard.js';
 import { currentUser, identity, signIn, signOut, unlockTv } from './auth.js';
-import { accountProfile, changePassword, changeStaff, redeemPasswordLink, staffDirectory } from './accounts.js';
+import { accountProfile, changePassword, changeStaff, controllerInvitationAvailable, redeemPasswordLink, staffDirectory } from './accounts.js';
 import { demoPassword, demoUsers } from './demo.js';
 import { changeOrder, createOrder, detail, findOrder, reportOrders, workspace } from './orders.js';
 import { bugScreenshot, createBugReport, listBugReports, updateBugStatus } from './bug-reports.js';
@@ -133,7 +133,7 @@ async function handle(request, env) {
   if (path==='/api/account/owner' && ['GET','POST'].includes(method)) return accountProfile(request,env.DB,user);
   if (path==='/api/account/password' && method==='POST') return changePassword(request,env.DB,user);
   if (path==='/api/staff-access' && method==='GET') return output(await staffDirectory(env.DB,user));
-  if (path==='/api/staff-access' && method==='POST') return changeStaff(request,env.DB,user);
+  if (path==='/api/staff-access' && method==='POST') return changeStaff(request,env.DB,user,env.WEB_CONTROLLER_USERNAME);
   if (method === 'GET' && path === '/api/me') return output(identity(user));
   if (method === 'POST' && path === '/api/tv/enter') return enterTv(request, env, user);
   if (method === 'POST' && path === '/api/tv/draft/restore') return restoreTvDraft(request, env, user);
@@ -271,7 +271,11 @@ async function handle(request, env) {
     const settings=await query(env.DB,'SELECT * FROM business_settings WHERE demo=?',user.demo).first();
     result.deviceNotifications=settings?.device_notifications!==0;
     if(user.role==='controller')result.settings=settings;
-    if(user.role==='admin'){result.settings=settings;result.manageableDrafts=await manageableDrafts(env.DB,user);}
+    if(user.role==='admin'){
+      result.settings=settings;
+      result.manageableDrafts=await manageableDrafts(env.DB,user);
+      result.controllerInvitation=await controllerInvitationAvailable(env.DB,user,env.WEB_CONTROLLER_USERNAME);
+    }
     result.branding=settings && {name:settings.business_name,logoId:settings.logo_id,openingHours:settings.opening_hours};
     result.assistantName=settings?.assistant_name || 'Ezzu AI';
     result.defaults=settings && {leadMinutes:settings.lead_minutes,expiryDays:settings.expiry_days,reportDays:settings.report_days,brand:settings.default_brand,branch:settings.default_location};

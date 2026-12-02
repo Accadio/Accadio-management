@@ -92,7 +92,12 @@ function storeLink(db,id,link,version) {
   return query(db,`INSERT INTO staff_password_links SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM staff WHERE id=? AND account_version=? AND active=1)
     ON CONFLICT(staff_id) DO UPDATE SET token_hash=excluded.token_hash,expires_at=excluded.expires_at`,id,link.hash,link.expires,id,version);
 }
-export async function changeStaff(request,db,user) {
+export async function controllerInvitationAvailable(db,user,configuredUsername){
+  return user.role==='admin' && user.demo===0 &&
+    /^[a-z0-9][a-z0-9._-]{2,79}$/.test(configuredUsername || '') &&
+    !await query(db,'SELECT 1 FROM web_controller_access WHERE demo=0').first();
+}
+export async function changeStaff(request,db,user,configuredControllerUsername) {
   ensure(['admin','controller'].includes(user.role),'Admin access is required.',403);
   const data = await body(request);
   const invite = data.action==='invite';
@@ -103,12 +108,22 @@ export async function changeStaff(request,db,user) {
   ensure(invite || target.account_version===data.version,'Staff record changed. Reopen it and try again.',409);
   if (reset) ensure(target.active,'Activate the account before creating a password reset link.',409);
   const changed = reset ? target : profile(data);
-  const role = reset ? target.role : data.role;
+  const controllerInvite=data.role==='controller';
+  if(controllerInvite){
+    ensure(invite && await controllerInvitationAvailable(db,user,configuredControllerUsername),
+      'A Web Controller invitation requires a configured, unassigned username in the live environment.',403);
+    ensure(changed.name==='Web Controller','Use Web Controller as the display name.');
+  }
+  const role = reset ? target.role : controllerInvite ? 'packing' : data.role;
   if (!roles.includes(role)) fieldError('role','Choose an authorised role.',403);
   const scopes = selectedScopes(reset ? target.scopes : data.scopes);
   if (!(await query(db,'SELECT '+scopeAllowed+' AS allowed',scopes,user.id).first()).allowed)
     fieldError('scopes','One or more branches are outside your scope.',403);
   const username = invite ? fieldText(data,'username',80,true).toLowerCase() : target.username;
+  if(invite && user.demo===0 && !controllerInvite && username===configuredControllerUsername)
+    fieldError('role','This username is reserved for Web Controller.',403);
+  if(controllerInvite && username!==configuredControllerUsername)
+    fieldError('username','Use the designated Web Controller username.',403);
   if (invite && !/^[a-z0-9][a-z0-9._-]{2,79}$/.test(username)) fieldError('username','Use 3 to 80 letters, digits, periods, underscores or hyphens.');
   const managerHash = await reauthenticate(request,db,user,data);
   const manager = [user.id,managerHash];
@@ -120,8 +135,9 @@ export async function changeStaff(request,db,user) {
   const statements = [invite ?
     query(db,`INSERT INTO staff (id,username,name,role,password_hash,demo,email,contact,account_version)
       SELECT ?,?,?,?,?,?,?,?,? WHERE ${adminStillAuthorized} AND ${scopeAllowed}
+      AND (?=0 OR NOT EXISTS(SELECT 1 FROM web_controller_access WHERE demo=0))
       ON CONFLICT(username) DO NOTHING RETURNING id`,
-    id,username,changed.name,role,await hashPassword(crypto.randomUUID()),user.demo,changed.email,changed.contact,version,...manager,scopes,user.id) :
+    id,username,changed.name,role,await hashPassword(crypto.randomUUID()),user.demo,changed.email,changed.contact,version,...manager,scopes,user.id,Number(controllerInvite)) :
     query(db,`UPDATE staff AS s SET name=?,email=?,contact=?,role=?,is_owner=CASE WHEN ?='admin' THEN is_owner ELSE 0 END,active=?,account_version=?
       WHERE id=? AND account_version=? AND demo=? AND NOT EXISTS(SELECT 1 FROM web_controller_access wc WHERE wc.staff_id=s.id)
       AND ${managedScopes} AND ${adminStillAuthorized} AND ${scopeAllowed}
@@ -135,9 +151,11 @@ export async function changeStaff(request,db,user) {
       query(db,`DELETE FROM staff_tv_modes WHERE staff_id=? AND ${saved}`,id,id,version),
       query(db,`DELETE FROM staff_password_links WHERE staff_id=? AND ${saved}`,id,id,version));
   }
+  if(controllerInvite)statements.push(query(db,`INSERT INTO web_controller_access SELECT ?,? WHERE ${saved}`,
+    user.demo,id,id,version));
   if (link) statements.push(storeLink(db,id,link,version));
   statements.push(query(db,`INSERT INTO control_audit SELECT ?,?,?,?,?,? WHERE ${saved}`,
-    crypto.randomUUID(),user.demo,user.id,data.action==='reset'?'Password reset issued':'Staff '+data.action,id,new Date().toISOString(),id,version));
+    crypto.randomUUID(),user.demo,user.id,controllerInvite?'Web Controller invited':data.action==='reset'?'Password reset issued':'Staff '+data.action,id,new Date().toISOString(),id,version));
   const [result] = await db.batch(statements);
   if (!result.results.length && invite && await query(db,'SELECT 1 FROM staff WHERE username=?',username).first())
     fieldError('username','That username is already in use.',409);

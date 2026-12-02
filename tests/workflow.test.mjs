@@ -1128,3 +1128,48 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     verify(await request('/api/sign-in','',{username:'owner.demo',password:demoPassword}),401);
   });
 });
+
+test('Configured live Admin can invite the single dedicated Web Controller',async t=>{
+  const runtime=new Miniflare(convertV4MiniflareOptions({
+    modules:true,scriptPath:'dist/server/index.js',compatibilityDate:'2026-11-20',
+    d1Databases:['DB'],r2Buckets:['BUCKET'],bindings:{DEMO_MODE:'0',WEB_CONTROLLER_USERNAME:'test-controller'}
+  }));
+  t.after(()=>runtime.dispose());
+  const db=await runtime.getD1Database('DB');
+  for(const file of (await readdir('drizzle')).filter(file=>file.endsWith('.sql')).sort()){
+    const schema=await readFile('drizzle/'+file,'utf8');
+    await db.batch(schema.split(/^--> statement-breakpoint$/gm).map(sql=>sql.trim()).filter(Boolean).map(sql=>db.prepare(sql)));
+  }
+  const {hashPassword}=await import('../src/auth.js');
+  const password='Fictional Admin password 2026';
+  await db.batch([
+    db.prepare("INSERT INTO staff(id,username,name,role,password_hash,demo) VALUES('test-admin','test-admin','Test Admin','admin',?,0)").bind(await hashPassword(password)),
+    db.prepare("INSERT INTO brands VALUES('test-brand','Test brand')"),
+    db.prepare("INSERT INTO branches(id,name) VALUES('test-branch','Test branch')"),
+    db.prepare("INSERT INTO staff_scopes VALUES('test-admin','test-brand','test-branch')")
+  ]);
+  const post=(path,data,cookie)=>runtime.dispatchFetch('http://localhost'+path,{
+    method:'POST',headers:{'content-type':'application/json',...(cookie?{cookie}:{})},body:JSON.stringify(data)
+  });
+  const admin=await post('/api/sign-in',{username:'test-admin',password});
+  assert.equal(admin.status,200);
+  const adminCookie=admin.headers.get('set-cookie').split(';')[0];
+  const invitation={action:'invite',role:'controller',name:'Web Controller',username:'test-controller',
+    currentPassword:password,scopes:[['test-brand','test-branch']]};
+  assert.equal((await post('/api/staff-access',{...invitation,username:'other-user'},adminCookie)).status,403);
+  assert.equal((await post('/api/staff-access',{...invitation,role:'packing'},adminCookie)).status,403);
+  const invited=await post('/api/staff-access',invitation,adminCookie);
+  assert.equal(invited.status,201,await invited.clone().text());
+  const {resetToken}=await invited.json();
+  const newPassword='Fictional Controller password 2026';
+  assert.equal((await post('/api/password-link',{token:resetToken,newPassword,confirmPassword:newPassword})).status,200);
+  const controller=await post('/api/sign-in',{username:'test-controller',password:newPassword});
+  assert.deepEqual(await controller.clone().json(),{
+    id:(await db.prepare("SELECT staff_id FROM web_controller_access WHERE demo=0").first()).staff_id,
+    role:'controller',name:'Web Controller',is_owner:0
+  });
+  const controlCookie=controller.headers.get('set-cookie').split(';')[0];
+  assert.equal((await runtime.dispatchFetch('http://localhost/control',{headers:{cookie:adminCookie}})).status,403);
+  assert.equal((await runtime.dispatchFetch('http://localhost/control',{headers:{cookie:controlCookie}})).status,200);
+  assert.equal((await post('/api/staff-access',invitation,adminCookie)).status,403);
+});
