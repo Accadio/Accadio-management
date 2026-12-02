@@ -531,11 +531,11 @@ async function buildAnswer({data,image},env,user,runtime) {
   }
   if((admin || user.role==='packing') && /branch transfer|branch order|design photo|icing message|inscription|advance payment/.test(q)) {
     const transfer=/branch/.test(q);
-    const answer=transfer?['Open Branch Orders to book a transfer and review dispatch and receipt.','Transfer book cheyyan Branch Orders thurakkuka.',
-      'ട്രാൻസ്ഫർ ബുക്ക് ചെയ്യാൻ Branch Orders തുറക്കുക.']:['Use Inscription and Advance payment while booking. After saving the draft, use Attach design photo.',
+    const answer=transfer?['Open Shop Dispatch to send goods between shops.','Transfer book cheyyan Shop Dispatch thurakkuka.',
+      'ട്രാൻസ്ഫർ ബുക്ക് ചെയ്യാൻ Shop Dispatch തുറക്കുക.']:['Use Inscription and Advance payment while booking. After saving the draft, use Attach design photo.',
       'Booking-il Inscription-um Advance payment-um use cheyyuka. Draft save cheythittu Attach design photo.',
       'ബുക്കിങ്ങിൽ Inscription, Advance payment ഉപയോഗിക്കൂ. കരട് സൂക്ഷിച്ച ശേഷം Attach design photo തിരഞ്ഞെടുക്കൂ.'];
-    return local(answer,transfer?[link(admin?'Orders':'Branch Orders','nav:'+(admin?'orders':'branch'))]:[link('New order','new')],{topic:'order'});
+    return local(answer,transfer?[link('Shop Dispatch','nav:branch')]:[link('New order','new')],{topic:'order'});
   }
   const workflow=workflowGuide(q,user.role);
   if(workflow) return local([workflow.text],workflow.links,{topic:'forms'});

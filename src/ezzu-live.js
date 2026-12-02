@@ -38,7 +38,7 @@ function packingNext(row) {
 export function queueIntent(question, role) {
   const q=question.toLowerCase();
   if(/\bhow (?:do|can|to)\b|engane|എങ്ങനെ/.test(q))return '';
-  if(role!=='rider' && /\bbranch (?:orders?|transfers?)\b|ബ്രാഞ്ച് ഓർഡർ/.test(q) &&
+  if(role!=='rider' && /\b(?:branch (?:orders?|transfers?)|shop dispatch(?:es)?)\b|ബ്രാഞ്ച് ഓർഡർ/.test(q) &&
       /show|list|open|due|pending|today|\?|ethra|inn[ua]|ഇന്ന്|എത്ര/.test(q))return 'branch';
   if(/\b(?:orders?|deliveries|cakes?|work)\b|ഓർഡർ|ഡെലിവറി|കേക്ക്|ജോലി/.test(q) &&
      /\b(?:today|overdue|due (?:orders|work|deliveries)|inn[uai]|innathe|innathekk|innu)\b|ഇന്ന|കുടിശ്ശിക/.test(q))return 'due';
@@ -53,7 +53,7 @@ export function unavailableRecords(lang, destination, orders=true) {
 }
 
 export async function queueAnswer(db,user,scope,kind,lang) {
-  const destination=kind==='branch'?link('Branch Orders','nav:branch'):queueLinks[user.role];
+  const destination=kind==='branch'?link('Shop Dispatch','nav:branch'):queueLinks[user.role];
   let result;
   try {
     result=await ezzuQueue(db,user,{...scope,kind});

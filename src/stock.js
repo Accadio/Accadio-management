@@ -1,8 +1,10 @@
+import { shopName } from './shops.js';
 import { findOrder } from './orders.js';
 import { body, businessDate, ensure, integer, output, query, textField } from './shared.js';
 
 const validId = value => typeof value === 'string' && /^[a-z0-9_-]{8,80}$/i.test(value);
 const key = value => value.normalize('NFC').trim().replace(/\s+/g,' ').toLowerCase();
+const weightKey=value=>key(value).replaceAll(' ','');
 const canReserveCakeLine = line => !line.product || (/^(?:custom |design )?cake$/i.test(line.product) &&
   /^(?:cake|cakes|piece|pieces|pcs?)$/i.test(line.unit) && Boolean(line.weight));
 const reservable = new Set(['submitted','preparing','ready','verified']);
@@ -33,7 +35,7 @@ export async function listReadyStock(db, user) {
         SELECT 1 FROM staff_scopes s WHERE s.staff_id=? AND s.brand_id=o.brand_id AND s.branch_id=o.booking_branch
       ) ORDER BY r.reserved_at DESC LIMIT 500`,user.id,user.id)
   ]);
-  return output({ lots:lots.results,reservations:reservations.results });
+  return output({ lots:lots.results.map(lot=>({...lot,branch:shopName(lot.branch_id,lot.branch)})),reservations:reservations.results });
 }
 
 export async function recordCakeLot(request, db, user) {
@@ -65,16 +67,16 @@ export async function recordCakeLot(request, db, user) {
       AND NOT EXISTS(SELECT 1 FROM cake_reservations WHERE lot_id=?)
       AND NOT EXISTS(SELECT 1 FROM finished_cake_lots AS other
         WHERE other.id<>? AND other.brand_id=? AND other.branch_id=?
-        AND lower(trim(other.batch_reference))=lower(trim(?)) AND other.flavour_key=? AND other.weight_key=?)`,
+        AND lower(trim(other.batch_reference))=lower(trim(?)) AND other.flavour_key=? AND replace(other.weight_key,' ','')=?)`,
       flavour,weight,key(flavour),key(weight),batch,quantity,expiry,data.lotId,data.version,
-      data.lotId,data.lotId,brandId,branchId,batch,key(flavour),key(weight)).run();
+      data.lotId,data.lotId,brandId,branchId,batch,key(flavour),weightKey(weight)).run();
     ensure(result.meta.changes===1,'The batch changed, has reservation history, or duplicates another batch. Reopen Ready Stock.',409);
     return output({id:data.lotId});
   }
   await query(db, `INSERT OR IGNORE INTO finished_cake_lots
     (id,brand_id,branch_id,flavour,weight,flavour_key,weight_key,batch_reference,quantity,prepared_by,released_at,expires_on)
     SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM finished_cake_lots
-      WHERE brand_id=? AND branch_id=? AND lower(trim(batch_reference))=lower(trim(?)) AND flavour_key=? AND weight_key=?)`, data.requestId,brandId,branchId,flavour,weight,key(flavour),key(weight),batch,quantity,user.id,new Date().toISOString(),expiry,brandId,branchId,batch,key(flavour),key(weight)).run();
+      WHERE brand_id=? AND branch_id=? AND lower(trim(batch_reference))=lower(trim(?)) AND flavour_key=? AND replace(weight_key,' ','')=?)`, data.requestId,brandId,branchId,flavour,weight,key(flavour),key(weight),batch,quantity,user.id,new Date().toISOString(),expiry,brandId,branchId,batch,key(flavour),weightKey(weight)).run();
   const lot = await query(db,'SELECT id,prepared_by FROM finished_cake_lots WHERE id=?',data.requestId).first();
   ensure(lot,'This batch, cake and weight already exist at this location.',409);
   ensure(lot.prepared_by === user.id,'This request ID was already used.',409);
@@ -92,11 +94,11 @@ export async function availableForLine(db,user,id,lineId) {
   const line = orderLine(order,lineId);
   const active = await query(db, `SELECT r.id,r.quantity,l.flavour,l.weight,l.batch_reference
     FROM cake_reservations r JOIN finished_cake_lots l ON l.id=r.lot_id WHERE r.order_id=? AND r.line_id=? AND r.released_at IS NULL`,id,line.id).first();
-  if (active || !canReserveCakeLine(line) || !reservable.has(order.status) || order.state.needsAck) return output({ active, lots:[] });
+  if (active || order.state.type==='branch' || !canReserveCakeLine(line) || !reservable.has(order.status) || order.state.needsAck) return output({ active, lots:[] });
   const lots = await query(db, `SELECT id,flavour,weight,batch_reference,expires_on,quantity-reserved-consumed AS available
-    FROM finished_cake_lots WHERE brand_id=? AND branch_id=? AND flavour_key=? AND weight_key=?
+    FROM finished_cake_lots WHERE brand_id=? AND branch_id=? AND flavour_key=? AND replace(weight_key,' ','')=?
     AND expires_on>=? AND quantity-reserved-consumed>=? ORDER BY expires_on,released_at,id LIMIT 1`,
-  order.brand_id,order.branch_id,key(line.flavour),key(line.weight),usableThrough(order),line.quantity).all();
+  order.brand_id,order.branch_id,key(line.flavour),weightKey(line.weight),usableThrough(order),line.quantity).all();
   return output({ active, lots:lots.results });
 }
 export async function reserveCake(request, db, user, id) {
@@ -113,6 +115,7 @@ export async function reserveCake(request, db, user, id) {
     return output({ id:data.requestId });
   }
   const line = orderLine(order,data.lineId);
+  ensure(order.state.type!=='branch','Reserve Ready Stock against a customer order.',409);
   ensure(!line.transfer?.sent,'This line has already begun dispatch.',409);
   ensure(canReserveCakeLine(line),'Ready Stock is available for matching cake lines.',409);
   ensure(reservable.has(order.status) && !order.state.needsAck && order.version === data.version,'Reopen the current order before reserving stock.',409);
@@ -122,13 +125,13 @@ export async function reserveCake(request, db, user, id) {
     query(db, `INSERT INTO cake_reservations (id,lot_id,order_id,line_id,quantity,revision,inscription,reserved_by,reserved_at)
       SELECT ?,l.id,o.id,?,?,?,?,?,? FROM finished_cake_lots l JOIN active_orders o ON o.id=?
       WHERE l.id=? AND o.version=? AND l.brand_id=o.brand_id AND l.branch_id=o.branch_id
-      AND l.flavour_key=? AND l.weight_key=? AND l.expires_on>=? AND l.quantity-l.reserved-l.consumed>=?
+      AND l.flavour_key=? AND replace(l.weight_key,' ','')=? AND l.expires_on>=? AND l.quantity-l.reserved-l.consumed>=?
       AND NOT EXISTS (SELECT 1 FROM cake_reservations r WHERE r.order_id=o.id AND r.line_id=? AND r.released_at IS NULL)
       AND NOT EXISTS (SELECT 1 FROM finished_cake_lots older
-        WHERE older.brand_id=l.brand_id AND older.branch_id=l.branch_id AND older.flavour_key=l.flavour_key AND older.weight_key=l.weight_key
+        WHERE older.brand_id=l.brand_id AND older.branch_id=l.branch_id AND older.flavour_key=l.flavour_key AND replace(older.weight_key,' ','')=replace(l.weight_key,' ','')
         AND older.expires_on>=? AND older.quantity-older.reserved-older.consumed>=?
         AND (older.expires_on,older.released_at,older.id)<(l.expires_on,l.released_at,l.id))`,
-    data.requestId,line.id,quantity,order.revision,line.inscription ?? '',user.id,at,id,data.lotId,order.version,key(line.flavour),key(line.weight),usableThrough(order),quantity,line.id,usableThrough(order),quantity),
+    data.requestId,line.id,quantity,order.revision,line.inscription ?? '',user.id,at,id,data.lotId,order.version,key(line.flavour),weightKey(line.weight),usableThrough(order),quantity,line.id,usableThrough(order),quantity),
     query(db,'UPDATE finished_cake_lots SET reserved=reserved+? WHERE id=? AND changes()=1',quantity,data.lotId),
     query(db,'UPDATE orders SET version=version+1,updated_at=? WHERE id=? AND changes()=1',at,id),
     query(db,'INSERT INTO audit_events SELECT ?,?,?,?,?,?,?,? WHERE changes()=1',

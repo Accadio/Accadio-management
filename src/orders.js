@@ -1,3 +1,4 @@
+import { shopBrand, shopBrandSQL, shopName } from './shops.js';
 import { listFunds } from './funds.js';
 import { drafts } from './drafts.js';
 import { shifts } from './shifts.js';
@@ -16,7 +17,8 @@ const scoped = `(EXISTS (SELECT 1 FROM staff_scopes s WHERE s.staff_id=? AND s.b
     AND (json_extract(o.state,'$.type')<>'branch' OR NOT EXISTS(SELECT 1 FROM staff WHERE id=s.staff_id AND role='production')
       OR EXISTS(SELECT 1 FROM json_each(o.state,'$.lines') item
         WHERE coalesce(json_extract(item.value,'$.productionStaffId'),s.staff_id)=s.staff_id)))
-  AND (?='production' OR EXISTS (SELECT 1 FROM staff_scopes s WHERE s.staff_id=? AND s.brand_id=o.brand_id AND s.branch_id=o.booking_branch)))`;
+  AND (?='production' OR EXISTS (SELECT 1 FROM staff_scopes s WHERE s.staff_id=? AND s.branch_id=o.booking_branch AND s.brand_id=CASE WHEN json_extract(o.state,'$.shopDispatch')=1
+      THEN ${shopBrandSQL('o.booking_branch')} ELSE o.brand_id END)))`;
 
 function staffScope(db, id, brand, branch) {
   return query(db, 'SELECT 1 FROM staff_scopes WHERE staff_id=? AND brand_id=? AND branch_id=?', id, brand, branch).first();
@@ -159,6 +161,8 @@ export async function ezzuBranches(db,user,branchId) {
 }
 function presentOrder(order, user, payments, events = [], readyEvidence = []) {
   const { state, ...record } = order;
+  record.branch_name=shopName(record.branch_id,record.branch_name);
+  record.booking_name=shopName(record.booking_branch,record.booking_name);
   if (user.role === 'rider') {
     return {
       ...record, state: { type: state.type, recipient: state.recipient, contact: state.contact, address: state.address,
@@ -264,7 +268,7 @@ export async function workspace(db, user) {
         Date.now() - Date.parse(order.state.delivery.at) > 172_800_000) add('cash', 'Rider settlement is more than two days overdue');
     return presented;
   });
-  return { today, orders, funds:await listFunds(db,user), drafts:packing(user)?await drafts(db,user):[], shifts:await shifts(db,user), scopes: results[1].results, staff: results[2].results, alerts };
+  return { today, orders, funds:await listFunds(db,user), drafts:packing(user)?await drafts(db,user):[], shifts:await shifts(db,user), scopes: results[1].results.map(scope=>({...scope,branch:shopName(scope.branch_id,scope.branch)})), staff: results[2].results, alerts };
 }
 export async function detail(db, user, id) {
   const order = await findOrder(db, user, id);
@@ -293,11 +297,13 @@ function orderInput(data) {
   ensure(['delivery', 'pickup', 'branch'].includes(data.type), 'Choose an order type.');
   const dueAt = orderDueAt(data);
   ensure(Array.isArray(data.lines) && data.lines.length >= 1 && data.lines.length <= 12, 'Add between 1 and 12 cake lines.');
-  const transfer = data.type==='branch' && data.lines.some(line=>line.product || line.productionStaffId || line.unit);
+  const shopDispatch=data.type==='branch' && data.shopDispatch===true;
+  const transfer = data.type==='branch' && (shopDispatch || data.lines.some(line=>line.product || line.productionStaffId || line.unit));
   const lines = data.lines.map(line => ({
     id: crypto.randomUUID(),
     ...(transfer ? { product:textField(line.product,80,true), unit:textField(line.unit,35,true),
-      productionStaffId:textField(line.productionStaffId,80,true) } : {}),
+      ...(shopDispatch ? {section:textField(line.section,16,true), workVersion:0} :
+        {productionStaffId:textField(line.productionStaffId,80,true)}) } : {}),
     flavour: textField(transfer ? line.flavour || line.product : line.flavour, 80, true),
     weight: textField(line.weight, 35, !transfer),
     quantity: integer(line.quantity, 1, 500, 'quantity'), shape: textField(line.shape, 80), design: textField(line.design, 300),
@@ -306,10 +312,10 @@ function orderInput(data) {
   }));
   const customer = textField(data.customer, 120, !transfer);
   const state = {
-    type: data.type, customer, recipient: textField(data.recipient, 120) || customer, contact: textField(data.contact, 40),
+    type: data.type, ...(shopDispatch && {shopDispatch}), customer, recipient: textField(data.recipient, 120) || customer, contact: textField(data.contact, 40),
     address: textField(data.address, 350, data.type === 'delivery'), landmark: textField(data.landmark, 250), instructions: textField(data.instructions, 350),
     designOrder: data.designOrder === true, bulkOrder: data.bulkOrder === true, lines,
-    deliveryCharge: integer(data.deliveryCharge ?? 0, 0, 10_000_000, 'delivery charge'), discount: integer(data.discount ?? 0, 0, 50_000_000, 'discount'),
+    deliveryCharge: integer(shopDispatch?0:data.deliveryCharge ?? 0, 0, 10_000_000, 'delivery charge'), discount: integer(shopDispatch?0:data.discount ?? 0, 0, 50_000_000, 'discount'),
     acceptedBy: '', needsAck: false, check: null, dispatch: null, delivery: null, production: {}
   };
   ensure(orderTotal(state) >= 0, 'The discount exceeds the order amount.');
@@ -330,16 +336,31 @@ export async function createOrder(db, user, data) {
     return detail(db, user, previous.order_id);
   }
   const { state, dueAt } = orderInput(data);
-  const brand = textField(data.brand, 30, true);
   const branch = textField(data.branch, 30, true);
   const booking = textField(data.bookingBranch, 30, true);
-  ensure(await staffScope(db, user.id, brand, branch) && await staffScope(db, user.id, brand, booking), 'This branch or brand is outside your scope.', 403);
+  const brand=state.shopDispatch?shopBrand(branch):textField(data.brand,30,true);
+  const destinationBrand=state.shopDispatch?shopBrand(booking):brand;
+  ensure(brand && destinationBrand,'Choose two of the three shops.');
+  ensure(await staffScope(db, user.id, brand, branch) && await staffScope(db, user.id, destinationBrand, booking), 'This branch or brand is outside your scope.', 403);
   if(state.type==='branch')ensure(branch!==booking,'Select different supplying and receiving branches.');
+  if(state.shopDispatch) {
+    const teams={cake:'cake production',bake:'bake production'};
+    const sectionIds=new Map();
+    for(const section of new Set(state.lines.map(line=>line.section))) {
+      ensure(Object.hasOwn(teams,section),'Choose Cake Production or Bake Production.');
+      const {results}=await query(db,`SELECT staff.id FROM staff JOIN staff_scopes s ON s.staff_id=staff.id
+        WHERE staff.active=1 AND staff.demo=? AND staff.role='production' AND lower(staff.name)=?
+        AND s.brand_id=? AND s.branch_id=? LIMIT 2`,user.demo,teams[section],brand,branch).all();
+      ensure(results.length===1,'Ask Admin to assign '+teams[section]+' to the sending shop.',409);
+      sectionIds.set(section,results[0].id);
+    }
+    for(const line of state.lines)line.productionStaffId=sectionIds.get(line.section);
+  }
   const targeted=state.lines.some(line=>line.productionStaffId);
   if(targeted) {
     const receiving=await query(db,'SELECT name FROM branches WHERE id=?',booking).first();
-    state.customer=receiving.name;
-    state.recipient=receiving.name;
+    state.customer=shopName(booking,receiving.name);
+    state.recipient=state.customer;
     const assignments=new Map();
     for(const staffId of new Set(state.lines.map(line=>line.productionStaffId)))
       assignments.set(staffId,await staffMember(db,staffId,'production',{brand_id:brand,branch_id:branch,booking_branch:booking}));
@@ -363,12 +384,14 @@ export async function createOrder(db, user, data) {
       SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE (COALESCE((SELECT version FROM booking_drafts WHERE id=? AND actor=?),0)=?
       AND NOT EXISTS(SELECT 1 FROM booking_drafts WHERE id=? AND actor<>?) AND NOT EXISTS(SELECT 1 FROM retired_booking_requests WHERE id=?) AND NOT EXISTS(SELECT 1 FROM removal_log WHERE kind='draft' AND record_id=?))`, id, number, brand, branch, booking, submitted?'submitted':'draft', JSON.stringify(state), dueAt, user.id, at, at,
       data.requestId,user.id,data.draftVersion??0,data.requestId,user.id,data.requestId,data.requestId),
-    audit(db, data.requestId, id, user, 'create', 1, duplicate ? 'Order booked after confirming duplicate warning for ' + duplicate.number + '.' : 'Order booked.', at)
+    audit(db, data.requestId, id, user, 'create', 1, state.shopDispatch?'Shop dispatch created.':duplicate ? 'Order booked after confirming duplicate warning for ' + duplicate.number + '.' : 'Order booked.', at)
   ];
   if(submitted) {
     const eventId=crypto.randomUUID();
-    statements.push(audit(db,eventId,id,user,'submit',1,'Available in the Production queue.',at),
-      query(db,'INSERT INTO order_notifications VALUES(?,?,?,?,?,?,?)',eventId,id,'production','','submitted','Submitted · review the Production sheet.',at));
+    statements.push(audit(db,eventId,id,user,'submit',1,'Available in the Production queue.',at));
+    for(const recipient of state.shopDispatch ? new Set(state.lines.map(line=>line.productionStaffId)) : [''])
+      statements.push(query(db,'INSERT INTO order_notifications VALUES(?,?,?,?,?,?,?)',eventId,id,'production',recipient,
+        'submitted',state.shopDispatch?'New Shop Dispatch · review your assigned items.':'Submitted · review the Production sheet.',at));
   }
   const advance = integer(data.advance ?? 0, 0, orderTotal(state), 'advance');
   if (advance) {
@@ -406,7 +429,10 @@ function prepareLine(state, id) {
 function eventNotices(order,action,recipient){
   const notices=[];
   const add=(audience,type,message,to='')=>notices.push({audience,type,message,to});
-  if(action==='submit') add('production','submitted','Submitted · review the Production sheet.');
+  if(action==='submit') {
+    for(const assignee of order.state.shopDispatch?new Set(order.state.lines.map(line=>line.productionStaffId)):[''])
+      add('production','submitted',order.state.shopDispatch?'New Shop Dispatch · review your assigned items.':'Submitted · review the Production sheet.',assignee);
+  }
   if(action==='edit_booking' && order.status!=='draft') {
     add('production','revision','Order revised · check the new due time and instructions.');
     if(order.state.acceptedBy) add('packing','revision','Order revised · review the booking before dispatch.');
@@ -416,7 +442,9 @@ function eventNotices(order,action,recipient){
   if(action==='cancel_booking') add('admin','cancelled','Order cancelled · review the reason in the timeline.');
   if(action==='assign_maker') add('production','maker','Assigned cake · review your preparation work.',recipient);
   if(action==='revise') add('production','revision','Specifications changed · review the revision.');
-  if(action==='line_ready' && order.status==='ready') add('packing','ready','Ready for Packing · verify the cakes.');
+  if(action==='line_ready' && order.state.shopDispatch)
+    add('packing','ready','Shop Dispatch item ready · check the prepared quantity.');
+  if(action==='line_ready' && order.status==='ready' && !order.state.shopDispatch) add('packing','ready','Ready for Packing · verify the cakes.');
   if(action==='correct_preparation') add('packing','revision','Preparation details corrected · review the cake record.');
   if(['hold','release_hold','fail','return_pending','return'].includes(action))
     add('packing',action==='fail'||action==='return_pending'?'failed':action,'Order exception · review the timeline and coordinate handover.');
@@ -453,7 +481,7 @@ function updateOrder(db, order, user, action, requestId, note, at, extras = [], 
     ...extras
   ]);
 }
-export async function changeOrder(db, user, id, data) {
+export async function changeOrder(db, user, id, data, retry=true) {
   ensure(validId(data.requestId), 'Invalid request ID.');
   const order = await findOrder(db, user, id);
   const previous = await query(db, 'SELECT actor_id,order_id,action FROM audit_events WHERE id=?', data.requestId).first();
@@ -462,7 +490,14 @@ export async function changeOrder(db, user, id, data) {
     return detail(db, user, id);
   }
   ensure(order.status !== 'cancelled' || data.action==='archive_order', 'This order was cancelled.', 409);
-  ensure(data.version === order.version, 'Someone updated this order. Reopen it before continuing.', 409);
+  const shopLine=order.state.shopDispatch && ['accept','line_ready','shop_check','branch_send'].includes(data.action) &&
+    order.state.lines.find(line=>line.id===data.lineId);
+  const lineMatches=shopLine && Number.isInteger(data.workVersion) && data.workVersion===(shopLine.workVersion||0);
+  ensure(shopLine && data.workVersion!==undefined ? lineMatches : data.version===order.version,
+    'Someone updated this record. Reopen it before continuing.',409);
+  ensure(!order.state.shopDispatch || !['pack','verify','reset_packing','branch_receive','branch_resolve','assign','reassign',
+    'receipt','handover','verify_payment','edit_payment','refund','allocate','hold','release_hold','revise'].includes(data.action),
+    'Use the item actions on this shop dispatch.',409);
   const at = new Date().toISOString();
   const { state } = order;
   const action = data.action;
@@ -594,6 +629,15 @@ export async function changeOrder(db, user, id, data) {
       line.ingredients = textField(data.ingredients ?? line.ingredients, 500);
       line.makerId = user.id;
       line.makerName = user.name;
+      if (state.shopDispatch) {
+        const qty=integer(data.quantity,1,line.quantity-(line.preparedQuantity||0),'prepared quantity');
+        line.preparedQuantity=(line.preparedQuantity||0)+qty;
+        line.ready=line.preparedQuantity===line.quantity;
+        line.qualityReleasedAt=at;
+        if(state.lines.every(item=>item.ready))order.status='ready';
+        note='Prepared '+qty+' '+line.unit+' · '+line.product+'.';
+        break;
+      }
       line.ready = true;
       line.qualityReleasedAt = at;
       if (state.lines.every(item => item.ready)) order.status = 'ready';
@@ -735,13 +779,40 @@ export async function changeOrder(db, user, id, data) {
       order.status = 'arrived';
       note = 'Rider arrived at the delivery address.';
       break;
+    case 'shop_check': {
+      assertAction(packing,['preparing','ready'],user,order);
+      ensure(state.shopDispatch && !state.needsAck,'Choose a Shop Dispatch without a pending revision.');
+      const line=prepareLine(state,data.lineId);
+      const qty=integer(data.quantity,1,(line.preparedQuantity||0)-(line.checkedQuantity||0),'checked quantity');
+      ensure(data.checked===true,'Confirm the packing check.');
+      line.checkedQuantity=(line.checkedQuantity||0)+qty;
+      note='Checked '+qty+' '+line.unit+' · '+line.product+'.';
+      break;
+    }
+    case 'shop_complete':
+      assertAction(packing,['verified'],user,order);
+      ensure(state.shopDispatch && state.lines.every(line=>line.transfer?.sent===line.quantity),'Dispatch all requested quantities first.',409);
+      order.status='completed';
+      note='Shop dispatch completed.';
+      break;
     case 'branch_send':
     case 'branch_receive':
     case 'branch_resolve': {
-      assertAction(packing,['verified'],user,order);
+      assertAction(packing,state.shopDispatch?['preparing','ready']:['verified'],user,order);
       ensure(state.type==='branch','Choose a branch order.');
       const line=prepareLine(state,data.lineId);
       const movement=line.transfer ??= {sent:0,received:0,short:0};
+      if(state.shopDispatch) {
+        ensure(!state.needsAck,'Acknowledge the current revision first.',409);
+        const qty=integer(data.quantity,1,(line.checkedQuantity||0)-movement.sent,'dispatch quantity');
+        movement.sent+=qty;
+        if(state.lines.every(item=>item.transfer?.sent===item.quantity)){
+          order.status='verified';
+          state.shopDispatchedAt=at;
+        }
+        note='Dispatched '+qty+' '+line.unit+' · '+line.product+' to '+shopName(order.booking_branch,order.booking_name)+'.';
+        break;
+      }
       if(action==='branch_send'){
         const qty=integer(data.quantity,1,line.quantity-movement.sent,'dispatch quantity');
         movement.sent+=qty;note='Dispatched '+qty+' × '+(line.product || line.flavour)+' to '+order.booking_name;
@@ -846,7 +917,9 @@ export async function changeOrder(db, user, id, data) {
       ensure(false, 'Unknown order action.', 404);
   }
   if (order.status==='ready' && previousStatus!=='ready') state.readyForPackingAt = at;
+  if(shopLine)shopLine.workVersion=(shopLine.workVersion||0)+1;
   const results = await updateOrder(db, order, user, action, data.requestId, note, at, extras,shift,data.staffId);
+  if(!results[1].results[0] && retry && lineMatches)return changeOrder(db,user,id,data,false);
   ensure(results[1].results[0]?.id===data.requestId, 'Someone updated this order. Reopen it before continuing.', 409);
   return detail(db, user, id);
 }

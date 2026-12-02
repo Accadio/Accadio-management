@@ -24,8 +24,8 @@ const pages = {
   },
   dispatch:{packing:['Dispatch','Record the packing checks, then verify packing. Use Assign Rider, confirm customer and vehicle details, then Send to Delivery.']},
   branch:{
-    packing:['Branch Orders','Use + New Branch Order. Choose the supplying and receiving branches, add items and select the Production account for each item. Record dispatch, receipt and shortages against the same order.'],
-    production:['Branch Orders','Prepare lines assigned to the sending branch. Packing handles dispatch and receipt.']
+    packing:['Shop Dispatch','Use + New Shop Dispatch. Select the sending and destination shops, add items, then choose Cake Production or Bake Production for each item. Check and dispatch the prepared quantities.'],
+    production:['Shop Dispatch','Open your assigned items. Start preparation and enter the quantity actually prepared. Packing checks and dispatches it.']
   },
   shift:{
     admin:['Rider shifts','Review shift history and manage company phones and vehicles. Active assignments can prevent retiring an asset.'],
@@ -296,10 +296,10 @@ const handbook = {
     tips:['Reservations must match the branch, flavour and weight. The batch must still be valid on the order’s due date.']
   },
   branch: {
-    terms:['branch order','branch transfer','receiving branch','sending branch','receive cakes','short quantity','branch shortage'],
+    terms:['shop dispatch','branch order','branch transfer','receiving branch','sending branch','receive cakes','short quantity','branch shortage'],
     roles:{
-      packing:['Branch Orders → + New Branch Order. Select Supplying branch and Receiving branch, then choose the Production account for each item. Use Save Draft or Submit to Production.','Use Record receipt for what arrived. Enter Short quantity and Shortage reason for missing items. Use Resolve shortage when items arrive or the discrepancy is closed.'],
-      production:['Open Branch Orders or Production Sheet. Prepare the cake lines for the sending branch. Packing records dispatch, receiving and shortages.']
+      packing:['Shop Dispatch → + New Shop Dispatch. Select Sending shop and Destination shop, then choose the Production section for each item. Use Save Draft or Submit to Production.','Use Check items, Dispatch items, then Complete Dispatch after all requested quantities have been sent. Earlier branch records still show their existing receipt actions.'],
+      production:['Open Shop Dispatch or Production Sheet. Record each item’s actual prepared quantity. Packing records dispatch.']
     }
   },
   dispatch: {

@@ -716,7 +716,7 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     verify(await request('/api/ready-stock','packing',edit),403);
     verify(await request('/api/ready-stock','production',edit),403);
     verify(await request('/api/ready-stock','maker',edit));
-    const booked=verify(await request('/api/orders','packing',draft('Reservation check',{lines:[{flavour,weight:'1 kg',quantity:3,price:90000}]})),201);
+    const booked=verify(await request('/api/orders','packing',draft('Reservation check',{lines:[{flavour,weight:'1kg',quantity:3,price:90000}]})),201);
     const o=await act('packing',booked,'submit');
     const alerts=verify(await request('/api/workspace','production')).alerts;
     const alert=alerts.find(a=>a.orderId===o.id && a.type==='submitted');assert.ok(alert);
@@ -946,6 +946,59 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     assert.deepEqual((await queue('owner',id)).state.lines[0].transfer,o.state.lines[0].transfer);
     o=await act('owner',o,'branch_resolve',{lineId:buns.id,quantity:2,resolution:'closed',reason:'Receiving branch accepted shortage'});
     assert.deepEqual(o.state.lines[0].transfer,{sent:20,received:18,short:0,closed:2});
+  });
+  await t.test('Shop Dispatch routes across shop brands, prepares and dispatches partial quantities under one ID',async()=>{
+    const booking=draft('',{type:'branch',shopDispatch:true,brand:'accadio',branch:'central',bookingBranch:'lavanya',sendToProduction:true,lines:[
+      {product:'Shop cake',unit:'cakes',quantity:1,section:'cake'},
+      {product:'Burger buns',unit:'pieces',quantity:20,section:'bake'}]});
+    const saved=verify(await request('/api/drafts','packing',{id:booking.requestId,version:0,body:{
+      kind:'shop',customer:'Lavanya',brand:booking.brand,branch:booking.branch,bookingBranch:booking.bookingBranch,fields:[],lines:2
+    }}));
+    assert.equal(verify(await request('/api/drafts/'+booking.requestId,'packing')).body.bookingBranch,'lavanya');
+    const responses=await Promise.all(['packing','packing'].map(account=>request('/api/orders',account,{...booking,draftVersion:saved.version})));
+    let o=verify(responses[0],201);
+    assert.equal(verify(responses[1],201).id,o.id);
+    assert.equal(o.branch_name,'Accadio The Bake Cafe');
+    assert.equal(o.booking_name,'Lavanya');
+    const [cake,buns]=o.state.lines;
+    const queue=async account=>verify(await request('/api/workspace',account));
+    for(const [account,line] of [['production',cake],['maker',buns]]) {
+      const own=await queue(account);
+      assert.deepEqual(own.orders.find(row=>row.id===o.id).state.lines.map(i=>i.id),[line.id]);
+      assert.ok(own.alerts.some(a=>a.orderId===o.id && a.type==='submitted'));
+    }
+    verify(await action('production',o,'accept',{lineId:buns.id,workVersion:0}),403);
+    assert.equal((await queue('rider1')).orders.some(row=>row.id===o.id),false);
+    const started=await Promise.all([action('production',o,'accept',{lineId:cake.id,workVersion:0}),action('maker',o,'accept',{lineId:buns.id,workVersion:0})]);
+    started.forEach(result=>verify(result));
+    o=await read('packing',o.id);
+    const ready=await Promise.all([action('production',o,'line_ready',{lineId:cake.id,workVersion:1,quantity:1,qc:true}),
+      action('maker',o,'line_ready',{lineId:buns.id,workVersion:1,quantity:18,qc:true})]);
+    ready.forEach(result=>verify(result));
+    o=await read('packing',o.id);
+    assert.equal(o.status,'preparing');
+    assert.equal(o.state.lines[1].transfer,undefined);
+    assert.equal((await queue('packing')).alerts.filter(a=>a.orderId===o.id && a.type==='ready').length,2);
+    verify(await action('packing',o,'branch_send',{lineId:buns.id,quantity:18}),400);
+    o=await act('packing',o,'shop_check',{lineId:buns.id,quantity:18,checked:true});
+    const dispatch={lineId:buns.id,quantity:18,requestId:makeId()};
+    const snapshot=o;
+    o=await act('packing',snapshot,'branch_send',dispatch);
+    assert.equal((await act('packing',snapshot,'branch_send',dispatch)).state.lines[1].transfer.sent,18);
+    assert.equal((await read('owner',o.id)).state.lines[1].transfer.sent,18);
+    o=await act('maker',o,'line_ready',{lineId:buns.id,quantity:2,qc:true});
+    for(const [id,quantity] of [[buns.id,2],[cake.id,1]]) {
+      o=await act('packing',o,'shop_check',{lineId:id,quantity,checked:true});
+      o=await act('packing',o,'branch_send',{lineId:id,quantity});
+    }
+    assert.equal(o.status,'verified');
+    assert.equal(o.invoice_number,null);
+    assert.equal(o.money.due,0);
+    verify(await request('/api/invoices/'+o.id,'packing'),409);
+    o=await act('packing',o,'shop_complete');
+    assert.equal(o.status,'completed');
+    assert.equal(o.events.filter(e=>e.action==='branch_send').length,3);
+    assert.ok(o.events.find(e=>e.action==='branch_send'&&e.note.includes('18 pieces')&&e.actor_name==='Packing Controller'));
   });
   await t.test('H: TV branch scope, display allowlist, concurrent sessions and authenticated return', async () => {
     const draftId = makeId();

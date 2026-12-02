@@ -8,6 +8,7 @@ const notice = document.querySelector('#notice');
 const names = { admin: 'Admin', packing: 'Packing', production: 'Production', rider: 'Delivery Riders',controller:'Web Controller' };
 const eventLabels = {
   create:'Order created', submit:'Submitted to Production', accept:'Accepted by Production', line_ready:'Preparation recorded',
+  shop_check:'Items checked', branch_send:'Shop dispatch recorded', shop_complete:'Shop dispatch completed',
   pack:'Packing checked', verify:'Packing verified', ack_packing:'Packing handoff acknowledged',
   assign:'Dispatch confirmed by Packing', reassign:'Rider reassigned', accept_pickup:'Rider acknowledged pickup',
   out:'Delivery started', arrive:'Rider arrived', deliver:'Delivered', fail:'Delivery failed',
@@ -21,7 +22,7 @@ const statusNames = {
   out: 'Dispatched', arrived: 'Arrived', delivered: 'Delivered', completed: 'Completed', failed: 'Delivery Failed',
   return_pending: 'Return Pending', returned: 'Returned', cancelled: 'Cancelled'
 };
-const types = { delivery: 'Delivery', pickup: 'Counter Pickup', branch: 'Branch Order' };
+const types = { delivery: 'Delivery', pickup: 'Counter Pickup', branch: 'Shop Dispatch' };
 const glyphs = {
   search: '<circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/>',
   cake: '<path d="M3 17h18v4H3zM5 17v-5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v5M9 10V7m6 3V7m-6-3h.01m6 0h.01M5 14c2 2 4 2 7 0 3 2 5 2 7 0"/>',
@@ -56,17 +57,22 @@ const fmtDate = value => new Intl.DateTimeFormat('en-IN', { weekday: 'long', mon
 const fmtTime = value => new Intl.DateTimeFormat('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' }).format(new Date(value));
 const dateInIST = value => new Intl.DateTimeFormat('en-CA',{year:'numeric',month:'2-digit',day:'2-digit',timeZone:'Asia/Kolkata'}).format(value);
 const fmtStamp = value => value ? fmtDate(new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit', timeZone: 'Asia/Kolkata' }).format(new Date(value))) + ' · ' + fmtTime(value) : '—';
-const status = order => '<span class="status status-' + order.status + '">' + statusNames[order.status] + '</span>';
+const shopStages={draft:'Created',submitted:'Sent to Production',preparing:'Preparing',ready:'Ready for Packing',verified:'Dispatched',completed:'Completed'};
+const status = order => '<span class="status status-' + order.status + '">' +
+  (order.state.shopDispatch ? shopStages[order.status] || statusNames[order.status] : statusNames[order.status]) + '</span>';
 const payStatus = order => '<span class="status status-' + (order.money.due ? 'due">Pending Payment' : 'paid">Paid') + '</span>';
 const initials = str => str.split(' ').slice(0, 2).map(part => part[0]).join('');
 const menu = {
   controller: [['home','home','Control Centre'],['access','user','Users & Access'],['settings','gear','App Settings'],
     ['sync','board','Order Sync'],['operations','chart','Operations Overview'],['view-as','box','View as Workspace'],['bug-reports','alert','Problem Reports']],
-  admin: [['home','home','Overview'],['orders','board','Orders'],['branch','box','Branch Orders'],['stock','box','Ready Stock'],['delivery','truck','Delivery'],['shift','clock','Rider shifts'],['invoices','board','Invoice report'],['cash','money','Receivables & Cash'],['reports','chart','Reports & Analytics'],['exceptions','clock','Today’s Exceptions'],['settings','gear','Business Settings']],
-  packing: [['home','home','Packing Home'],['orders','board','Order Queue'],['dispatch','dispatch','Dispatch'],['branch','box','Branch Orders'],['stock','box','Ready Stock'],['invoices','board','Invoice report'],['reports','chart','Packing Reports'],['exceptions','clock','Today’s Exceptions']],
-  production: [['home','home','Production Home'],['orders','calendar','Production Sheet'],['branch','box','Branch Orders'],['stock','box','Ready Stock'],['reports','chart','Production Reports'],['exceptions','clock','Today’s Exceptions']],
+  admin: [['home','home','Overview'],['orders','board','Orders'],['branch','box','Shop Dispatch'],['stock','box','Ready Stock'],['delivery','truck','Delivery'],['shift','clock','Rider shifts'],['invoices','board','Invoice report'],['cash','money','Receivables & Cash'],['reports','chart','Reports & Analytics'],['exceptions','clock','Today’s Exceptions'],['settings','gear','Business Settings']],
+  packing: [['home','home','Packing Home'],['orders','board','Order Queue'],['dispatch','dispatch','Dispatch'],['branch','box','Shop Dispatch'],['stock','box','Ready Stock'],['invoices','board','Invoice report'],['reports','chart','Packing Reports'],['exceptions','clock','Today’s Exceptions']],
+  production: [['home','home','Production Home'],['orders','calendar','Production Sheet'],['branch','box','Shop Dispatch'],['stock','box','Ready Stock'],['reports','chart','Production Reports'],['exceptions','clock','Today’s Exceptions']],
   rider: [['home','home','Delivery Riders'],['delivery','truck','My Deliveries'],['shift','clock','My Shift'],['cash','money','Cash Settlements'],['reports','chart','Reports & Analytics'],['exceptions','clock','Today’s Exceptions']]
 };
+const dispatchShops=[['central','Accadio The Bake Cafe','accadio'],['caramello','Caramello Cakestry','caramello'],['lavanya','Lavanya','lavanya']];
+const shopBrand=id=>dispatchShops.find(shop=>shop[0]===id)?.[2];
+const authorisedShops=()=>dispatchShops.filter(([id,,brand])=>context.scopes.some(s=>s.branch_id===id&&s.brand_id===brand));
 const roleIcon = { admin: 'chart', packing: 'box', production: 'cake', rider: 'truck',controller:'gear' };
 const alertIcon = { ready: 'check', overdue: 'clock', design: 'calendar', revision: 'board', failed: 'alert', cash: 'money' };
 function destinationLabel(role,key){
@@ -346,14 +352,14 @@ function render({ preserve = false, slide = false } = {}) {
       <div class="context"><span class="context-date">${icon('calendar')}${fmtDate(context.today)} · IST</span>
         ${(user.role !== 'rider' || current==='reports') ? `<div class="context-tools">
           <select id="brand-filter" aria-label="Filter by brand"><option value="">All brands</option>${brands.map(item => `<option value="${esc(item.brand_id)}"${selectedBrand === item.brand_id ? ' selected' : ''}>${esc(item.brand)}</option>`).join('')}</select>
-          <select id="branch-filter" aria-label="Filter by fulfilment branch"><option value="">All branches</option>${branches.map(item => `<option value="${esc(item.branch_id)}"${selectedBranch === item.branch_id ? ' selected' : ''}>${esc(item.branch)}</option>`).join('')}</select>
+          <select id="branch-filter" aria-label="${current==='branch'?'Filter by sending shop':'Filter by fulfilment branch'}"><option value="">${current==='branch'?'All sending shops':'All branches'}</option>${branches.map(item => `<option value="${esc(item.branch_id)}"${selectedBranch === item.branch_id ? ' selected' : ''}>${esc(item.branch)}</option>`).join('')}</select>
         </div>` : ''}
       </div>
       ${current==='home' ? '<div class="line-actions workspace-preferences">'+button('Enable Notifications','notification-settings','secondary','bell')+'</div>' : ''}
       ${installOffer&&!installed()&&!readDevice('accadio-install-dismissed',false) ? '<aside class="panel panel-body install-prompt"><strong>Install ACCADIO for quick access?</strong><div class="line-actions">'+button('Install App','install-app','primary')+button('Not Now','install-dismiss','ghost')+'</div></aside>':''}
       ${view()}
       ${current==='orders' && user.role==='admin' && context.manageableDrafts?.length ? '<section class="panel panel-body"><h2>Manage unfinished drafts</h2>'+context.manageableDrafts.map(d=>'<div>'+esc(d.customer||'Untitled booking')+'<details><summary>More</summary>'+button('Delete draft','remove-draft:'+esc(d.id),'danger')+'</details></div>').join('')+'</section>':''}
-      ${canPack() && ['home','orders','branch'].includes(current) && context.drafts?.some(d=>current!=='branch'||d.kind==='branch') ? '<section class="panel"><div class="panel-head"><h2>My unfinished bookings</h2></div><div class="panel-body line-actions">'+context.drafts.filter(d=>current!=='branch'||d.kind==='branch').map(d=>button(esc(d.customer||'Untitled booking'),'resume-booking:'+esc(d.id))).join('')+'</div></section>':''}
+      ${canPack() && ['home','orders','branch'].includes(current) && context.drafts?.some(d=>current!=='branch'||['branch','shop'].includes(d.kind)) ? '<section class="panel"><div class="panel-head"><h2>My unfinished bookings</h2></div><div class="panel-body line-actions">'+context.drafts.filter(d=>current!=='branch'||['branch','shop'].includes(d.kind)).map(d=>button(esc(d.customer||'Untitled booking'),'resume-booking:'+esc(d.id))).join('')+'</div></section>':''}
     </main></div></div>`;
   if (saved) restoreView(saved);
   mountEzzu();
@@ -387,7 +393,9 @@ function home() {
   const active = today.filter(order => !['completed','delivered','returned'].includes(order.status));
   const preparing = active.filter(order => order.status === 'preparing');
   const byDue = (a,b) => a.due_at.localeCompare(b.due_at);
-  const ready = orders.filter(order => order.status === 'ready').sort(byDue);
+  const ready = orders.filter(order => !order.state.shopDispatch && order.status === 'ready').sort(byDue);
+  const shopReady=orders.filter(o=>o.state.shopDispatch && (['preparing','ready'].includes(o.status) &&
+    o.state.lines.some(line=>(line.preparedQuantity||0)>(line.transfer?.sent||0)) || o.status==='verified')).sort(byDue);
   const assigned = active.filter(order => ['assigned','picked_up','out','arrived'].includes(order.status));
   const due = orders.filter(order => ['completed','delivered'].includes(order.status) && order.money?.due);
   const studio = `<section class="panel fin-mini"><h2>Customer receivables</h2><strong>${money(explicitTotals(due))}</strong><span>${due.length} delivered order${due.length === 1 ? '' : 's'} with a balance due</span></section>`;
@@ -419,7 +427,7 @@ function home() {
       ${count('cake','Ready to Pack',ready,'Prepared by Production','filter:ready:all')}
       ${count('truck','In delivery',assigned,'With an assigned rider','nav:dispatch')}
       ${count('check','Completed',today.filter(order => order.status === 'completed'),'Operationally closed','filter:completed')}</div>
-      <div class="dashboard-grid"><div class="stack">${readyPanel}${listPart('Upcoming handovers', handovers.filter(order => order.status === 'assigned' || order.state.type !== 'delivery'), { extra: button('Open queue','nav:orders','ghost') })}</div><div class="stack">${dispatchPanel}${alertPanel}${studio}</div></div>`;
+      <div class="dashboard-grid"><div class="stack">${readyPanel}${shopReady.length?listPart('Shop Dispatch · ready to act',shopReady,{extra:button('Shop Dispatch','nav:branch','ghost')}):''}${listPart('Upcoming handovers', handovers.filter(order => order.status === 'assigned' || order.state.type !== 'delivery'), { extra: button('Open queue','nav:orders','ghost') })}</div><div class="stack">${dispatchPanel}${alertPanel}${studio}</div></div>`;
   }
   const weekday = new Intl.DateTimeFormat('en-IN', {weekday: 'short', timeZone: 'Asia/Kolkata'});
   const days = Array.from({length: 7}, (_, index) => {
@@ -473,25 +481,50 @@ function home() {
       <text class="ring-label" x="57" y="74" text-anchor="middle">Orders</text></svg>${legend}</div></section></div>`+
     listPart('Priorities',priorities,{extra:button('View all orders','nav:orders','ghost')});
 }
+function shopTotals(orders) {
+  const transfers=orders.filter(o=>o.state.type==='branch');
+  if(!transfers.length)return '';
+  return '<section class="panel panel-body"><h2>Shop Dispatch totals</h2>'+[
+    ['Sending shop','branch_id'],['Destination shop','booking_branch']
+  ].map(([label,key])=>'<section class="details-section"><h3>'+label+'</h3>'+
+    Object.entries(Object.groupBy(transfers,o=>o[key])).map(([id,rows])=>{
+      const units={};
+      for(const o of rows)for(const line of o.state.lines){
+        const unit=line.unit||'cakes';
+        units[unit]=(units[unit]||0)+(line.transfer?.sent||0);
+      }
+      const summary=Object.entries(units).map(([unit,count])=>count+' '+unit+' sent').join(' · ');
+      const name=dispatchShops.find(shop=>shop[0]===id)?.[1]||(label==='Sending shop'?rows[0].branch_name:rows[0].booking_name);
+      return '<details><summary>'+esc(name)+' · '+rows.length+' dispatch'+(rows.length===1?'':'es')+
+        (summary?' · '+esc(summary):'')+'</summary><div class="line-actions">'+rows.map(orderLink).join('')+'</div></details>';
+    }).join('')+'</section>').join('')+'</section>';
+}
 function orderTable(orders, options = {}) {
   if (!orders.length) return empty(options.empty ?? 'No orders match this view.');
   const prod = options.production;
+  const shop=current==='branch';
   function branchOutstanding(order) {
     if(order.state.type!=='branch' || ['draft','cancelled'].includes(order.status))return '';
-    const total=order.state.lines.reduce((n,line)=>n+line.quantity-(line.transfer?.received||0)-(line.transfer?.closed||0),0);
+    const total=order.state.lines.reduce((n,line)=>n+line.quantity-
+      (order.state.shopDispatch ? (line.transfer?.sent||0) : (line.transfer?.received||0)+(line.transfer?.closed||0)),0);
     const shortages=order.state.lines.reduce((n,line)=>n+(line.transfer?.short||0),0);
     return '<span class="row-secondary">'+total+' outstanding'+(shortages?' · '+shortages+' short':'')+'</span>';
   }
-  return `<div class="table-scroll mobile-records order-records"><table><thead><tr><th>Order</th><th>${prod ? 'Cake lines' : 'Customer / brand'}</th><th>Due</th><th>Status</th><th>${prod ? 'Maker' : 'Balance'}</th></tr></thead>
+  return `<div class="table-scroll mobile-records order-records"><table><thead><tr><th>Order</th><th>${prod ? 'Items' : shop?'Destination shop':'Customer / brand'}</th><th>Due</th><th>Status</th><th>${prod ? 'Maker' : shop?'Sending shop':'Balance'}</th></tr></thead>
     <tbody>${orders.map(order => `<tr data-order-row="${esc(order.id)}"><td data-label="Order">${orderLink(order)}${invoiceLink(order)}<span class="row-secondary">${types[order.state.type]}</span></td>
-    <td data-label="${prod ? 'Cake lines' : 'Customer / brand'}">${esc(prod ? order.state.lines.map(line => line.product ? line.quantity+' '+line.unit+' · '+line.product : line.flavour + ' · ' + line.weight + ' × ' + line.quantity).join(', ') : order.state.customer ?? order.state.recipient)}
+    <td data-label="${prod ? 'Items' : shop?'Destination shop':'Customer / brand'}">${esc(prod ? order.state.lines.map(line => line.product ? line.quantity+' '+line.unit+' · '+line.product : line.flavour + ' · ' + line.weight + ' × ' + line.quantity).join(', ') : shop?order.booking_name:order.state.customer ?? order.state.recipient)}
     <span class="row-secondary">${esc(prod ? order.branch_name : order.brand_name)}</span></td><td data-label="Due">${fmtTime(order.due_at)}${order.due_at.startsWith(context.today) ? '' : '<span class="row-secondary">' + esc(order.due_at.slice(0,10)) + '</span>'}</td>
     <td data-label="Status">${status(order)}<span class="row-secondary">${esc(nextAction(order))}</span>${branchOutstanding(order)}
-    ${options.readyActions ? button(order.state.type==='pickup'?'Verify for pickup':'Verify &amp; Dispatch','order:'+esc(order.id),'secondary') : ''}</td><td data-label="${prod ? 'Maker' : 'Balance'}">${prod ? esc(order.state.lines.map(line => line.makerName || line.assigneeName).filter(Boolean).join(', ') || 'Unassigned') :
-      order.status === 'cancelled' ? '—' : `<span class="${order.money.due ? 'due-amount' : ''}">${money(order.money.due)}</span>${['delivered','completed'].includes(order.status) ? '<span class="row-secondary">' + (order.money.due ? 'Pending Payment' : 'Paid') + '</span>' : ''}`}</td></tr>`).join('')}</tbody></table></div>`;
+    ${options.readyActions ? button(order.state.type==='pickup'?'Verify for pickup':'Verify &amp; Dispatch','order:'+esc(order.id),'secondary') : ''}</td><td data-label="${prod ? 'Maker' : shop?'Sending shop':'Balance'}">${prod ? esc(order.state.lines.map(line => line.makerName || line.assigneeName).filter(Boolean).join(', ') || 'Unassigned') :
+      shop ? esc(order.branch_name) : order.status === 'cancelled' ? '—' : `<span class="${order.money.due ? 'due-amount' : ''}">${money(order.money.due)}</span>${['delivered','completed'].includes(order.status) ? '<span class="row-secondary">' + (order.money.due ? 'Pending Payment' : 'Paid') + '</span>' : ''}`}</td></tr>`).join('')}</tbody></table></div>`;
 }
 function orderHandoff(order) {
   const {state,status} = order;
+  if(state.shopDispatch){
+    if(status==='verified')return ['Packing','Complete Dispatch',state.shopDispatchedAt];
+    if(['preparing','ready'].includes(status) && state.lines.some(l=>(l.checkedQuantity||0)>(l.transfer?.sent||0)))return ['Packing','Dispatch items'];
+    if(['preparing','ready'].includes(status) && state.lines.some(l=>(l.preparedQuantity||0)>(l.checkedQuantity||0)))return ['Packing','Check items'];
+  }
   const packingTime=state.readyForPackingAt;
   const actions = {
     draft:['Packing','Submit to Production',order.created_at],
@@ -542,8 +575,9 @@ function tableFilters(production, report = false) {
     ${text('Search','q','type="search" placeholder="'+(production?'Order or cake':'Order, invoice, phone or rider')+'" value="' + esc(filters.q) + '"')}
     ${text(report ? 'From date' : 'Due date','day','type="date" value="' + esc(filters.day) + '"')}
     ${report ? text('To date','until','type="date" value="' + esc(filters.until) + '"') : ''}
-    ${select('Status','state',[['','Any status'], ...Object.entries(statusNames)],filters.state)}
-    ${report ? select('Booking counter','counter',[['','All booking locations'],...uniqueBy(context.scopes,'branch_id').map(s=>[s.branch_id,s.branch])],filters.counter):''}
+    ${select('Status','state',[['','Any status'], ...Object.entries(current==='branch'?{...statusNames,...shopStages}:statusNames)],filters.state)}
+    ${report || current==='branch' ? select(current==='branch'?'Destination shop':'Booking counter','counter',
+      [['',current==='branch'?'All destination shops':'All booking locations'],...(current==='branch'?authorisedShops():uniqueBy(context.scopes,'branch_id').map(s=>[s.branch_id,s.branch]))],filters.counter):''}
     ${production ? text('Weight','weight','placeholder="e.g. 1 kg" value="' + esc(filters.weight) + '"') + text('Due by','time','type="time" value="' + esc(filters.time) + '"') : ''}
     ${!report && user.role==='admin'?check('Include archived orders','includeArchive',filters.includeArchive?'checked':''):''}
     <button class="btn primary" type="submit">Apply</button>${button('Clear', 'clear-filters', 'ghost')}
@@ -553,6 +587,7 @@ function applyFilters(orders, range = false) {
   return orders.filter(order => {
     const state = order.state;
     return (!filters.state || order.status === filters.state)
+      && (current!=='branch' || !filters.counter || order.booking_branch===filters.counter)
       && (!filters.day || (range ? order.due_at.slice(0, 10) >= filters.day : order.due_at.startsWith(filters.day)))
       && (!filters.until || order.due_at.slice(0, 10) <= filters.until)
       && (!filters.time || order.due_at.slice(11, 16) <= filters.time)
@@ -602,7 +637,7 @@ function analytics() {
   const selected=dates.flatMap(day=>groups[day]||[]);
   const breakdown=Object.entries(Object.groupBy(selected,o=>o.status)).map(([key,items])=>
     '<div class="status-line"><span class="status status-'+esc(key)+'">'+esc(statusNames[key])+'</span><strong>'+items.length+'</strong></div>').join('')||empty('No orders in the selected period.');
-  return title+controls+actions+'<div class="metrics analytics">'+cards+'</div><div class="operations-charts"><section class="panel panel-body trend"><h2>'+metrics[0][0]+'</h2><p>Emerald · selected period &nbsp; Orange · '+prior[0]+' to '+prior.at(-1)+'</p><svg viewBox="0 0 300 60" role="img" aria-label="Daily counts: '+a.join(', ')+'; previous: '+b.join(', ')+'"><polyline class="comparison" points="'+points(b,max)+'"/><polyline points="'+points(a,max)+'"/></svg></section><section class="panel panel-body"><h2>Status breakdown</h2>'+breakdown+'</section></div>';
+  return title+controls+actions+'<div class="metrics analytics">'+cards+'</div><div class="operations-charts"><section class="panel panel-body trend"><h2>'+metrics[0][0]+'</h2><p>Emerald · selected period &nbsp; Orange · '+prior[0]+' to '+prior.at(-1)+'</p><svg viewBox="0 0 300 60" role="img" aria-label="Daily counts: '+a.join(', ')+'; previous: '+b.join(', ')+'"><polyline class="comparison" points="'+points(b,max)+'"/><polyline points="'+points(a,max)+'"/></svg></section><section class="panel panel-body"><h2>Status breakdown</h2>'+breakdown+'</section></div>'+(user.role==='admin'?shopTotals(rows):'');
 }
 function exceptionView(orders) {
   const now = Date.now();
@@ -782,9 +817,12 @@ function view() {
   if (current === 'orders' || current === 'branch' || current === 'dispatch') {
     const rows = current === 'branch' ? orders.filter(order => order.state.type === 'branch') :
       current === 'dispatch' ? orders.filter(order => order.state.type === 'delivery' && ['verified','assigned','picked_up','out','arrived','delivered','completed','failed','return_pending','returned'].includes(order.status)) : orders;
-    const title = current === 'branch' ? 'Branch Orders' : current === 'dispatch' ? 'Dispatch' : menu[user.role][1][2];
-    return headings(title, prod ? 'Review cake lines, batches and maker assignments.' : 'Find orders by date, status or booking details.') +
-      (current==='branch'&&canPack()?button('+ New Branch Order','new-branch','primary'):'')+listPart('Order records', applyFilters(rows.filter(o=>!o.state.archive || filters.includeArchive || filters.q)), { production: prod, filters: tableFilters(prod) });
+    const title = current === 'branch' ? 'Shop Dispatch' : current === 'dispatch' ? 'Dispatch' : menu[user.role][1][2];
+    const visible=applyFilters(rows.filter(o=>!o.state.archive || filters.includeArchive || filters.q));
+    return headings(title,current==='branch'?'Track goods sent between shops.':prod?'Review cake lines, batches and maker assignments.':'Find customer orders by date, status or booking details.') +
+      (current==='branch'&&canPack()?button('+ New Shop Dispatch','new-branch','primary'):'')+
+      listPart(current==='branch'?'Dispatch records':'Order records',visible,{production:prod,filters:tableFilters(prod)})+
+      (current==='branch'&&user.role==='admin'?shopTotals(visible):'');
   }
   if (current === 'delivery') {
     if (user.role === 'rider') return headings('My Deliveries', 'Only your assigned deliveries appear here.') + riderCards(orders);
@@ -1075,7 +1113,24 @@ function getStaff(order, role) {
 function actionButton(label, action, id = '', style = 'secondary') {
   return button(label, 'action:' + action + ':' + esc(id), style);
 }
+function shopLineActions(order,line) {
+  const ready=line.preparedQuantity||0, checked=line.checkedQuantity||0, sent=line.transfer?.sent||0;
+  const stage=order.status==='cancelled'?'Cancelled':order.status==='completed'?'Completed':sent===line.quantity?'Dispatched':
+    sent?'Partly dispatched':ready>sent?'Ready for Packing':line.preparationStartedAt?'Preparing':
+    order.status==='draft'?'Created':'Sent to Production';
+  const controls=['<span class="row-secondary"><strong>'+stage+'</strong> · Requested '+line.quantity+
+    ' · Ready '+ready+' · Dispatched '+sent+' · Remaining '+(line.quantity-sent)+'</span>'];
+  if(user.role==='production' && ['submitted','preparing'].includes(order.status) && !order.state.needsAck && ready<line.quantity)
+    controls.push(actionButton(line.preparationStartedAt?'Record preparation':'Start preparation',
+      line.preparationStartedAt?'line_ready':'accept',line.id,'primary'));
+  if(canPack() && ['preparing','ready'].includes(order.status)){
+    if(ready>checked)controls.push(actionButton('Check items','shop_check',line.id,'primary'));
+    if(checked>sent)controls.push(actionButton('Dispatch items','branch_send',line.id,'primary'));
+  }
+  return controls.join('');
+}
 function lineActions(order, line, promotedLine) {
+  if(order.state.shopDispatch)return shopLineActions(order,line);
   const canMake = ['admin','production'].includes(user.role);
   const actions = [];
   const occasional = [];
@@ -1103,7 +1158,7 @@ function lineActions(order, line, promotedLine) {
   if (canMake && order.status === 'hold') actions.push(actionButton('Release for corrections','release_hold',line.id));
   if (canPack() && ['draft','submitted','preparing','ready','hold','verified'].includes(order.status))
     occasional.push(actionButton('Revise cake specifications','revise',line.id));
-  if (canPack() && !line.transfer?.sent && ['submitted','preparing','ready','verified','hold'].includes(order.status))
+  if (canPack() && (!line.transfer?.sent && order.reservations?.some(r=>r.line_id===line.id) || order.state.type!=='branch') && ['submitted','preparing','ready','verified','hold'].includes(order.status))
     if(stockLineMatchesProduct(line)) {
       const reserved=order.reservations?.some(r=>r.line_id===line.id);
       actions.push(button(reserved?'Release Reservation':'Ready stock', 'stock-allocate:' + esc(line.id)));
@@ -1125,7 +1180,11 @@ function orderActions(order) {
     if(style==='primary'&&!primary) primary={label,action};
     else (style==='danger'?occasional:actions).push(actionButton(label,action,'',style==='primary'?'secondary':style));
   }
-  if (canPack()) {
+  if(state.shopDispatch && canPack()){
+    if(status==='draft')add('Submit to Production','submit','primary');
+    if(status==='verified')add('Complete Dispatch','shop_complete','primary');
+  }
+  if (canPack() && !state.shopDispatch) {
     if (status === 'draft') add('Submit to Production','submit','primary');
     if (status === 'ready') {
       if (!state.needsAck && state.packingAcknowledged?.revision!==order.revision) add('Acknowledge Packing handoff','ack_packing');
@@ -1154,7 +1213,7 @@ function orderActions(order) {
     if (state.contact && /^\+?[\d\s()\-]{5,25}$/.test(state.contact)) actions.push(`<a class="btn secondary" href="tel:${esc(state.contact.replace(/[\s()]/g,''))}">Call recipient</a>`);
     if (state.address && !state.address.startsWith('Fictional')) actions.push(`<a class="btn secondary" href="https://www.google.com/maps/dir/?api=1&amp;destination=${encodeURIComponent(state.address + ' ' + state.landmark)}" target="_blank" rel="noopener">Open navigation</a>`);
   }
-  if (canPack() && ['draft','submitted'].includes(status)) {
+  if (canPack() && !state.shopDispatch && ['draft','submitted'].includes(status)) {
     actions.push(button('Attach design photo','upload-design','secondary'));
 
   }
@@ -1177,7 +1236,7 @@ function canVerifyPayment(payment){
 }
 function funds(order,promotedPayment) {
   const m = order.money;
-  if (!m || order.status === 'cancelled') return '';
+  if (!m || order.state.shopDispatch || order.status === 'cancelled') return '';
   const paymentNames = { upi:'UPI', cash:'Cash', bank:'Bank', card:'Card', prepaid:'Prepaid' };
   const buttons = [];
   if(user.role==='admin' && order.invoice_number && m.due>m.pending && eligibleFunds(order).length)buttons.push(actionButton('Allocate customer advance','allocate'));
@@ -1212,7 +1271,7 @@ function showOrder(order) {
   const rider = user.role === 'rider';
   const held = order.status === 'hold';
   const {primary,secondary,exceptions}=orderActions(order);
-  const promotedLine=user.role==='production' && order.status==='preparing' && !state.needsAck ?
+  const promotedLine=!state.shopDispatch && user.role==='production' && order.status==='preparing' && !state.needsAck ?
     state.lines.find(line=>!line.ready && line.assigneeId && (!line.productionStaffId||line.preparationStartedAt)) : null;
   const promotedPayment=user.role==='admin' && ['delivered','completed'].includes(order.status) ?
     order.payments?.find(canVerifyPayment) : null;
@@ -1223,7 +1282,7 @@ function showOrder(order) {
   const [team,task]=orderHandoff(order);
   openDialog(esc(order.number) + ' · ' + types[state.type], `
     <section class="next-step" aria-labelledby="next-step-title">
-      <div class="detail-top">${status(order)} ${order.money && order.status !== 'cancelled' ? payStatus(order) : ''}</div>
+      <div class="detail-top">${status(order)} ${!state.shopDispatch && order.money && order.status !== 'cancelled' ? payStatus(order) : ''}</div>
       <p class="next-step-due">${icon('clock')} Due ${esc(fmtStamp(order.due_at))} IST · ${esc(order.branch_name)}</p>
       <div class="next-step-main">
         <div><h3 id="next-step-title">Next step</h3>
@@ -1239,7 +1298,7 @@ function showOrder(order) {
     ${state.needsAck ? '<p class="feedback">Production must acknowledge the new revision before packing can continue.</p>' : ''}
     ${held ? '<p class="feedback">Packing is paused while Production corrects the held cake.</p>' : ''}
     <div class="detail-grid">
-      ${user.role === 'production' ? rowBox('Brand',order.brand_name) : rowBox(rider ? 'Recipient' : 'Customer', rider ? state.recipient : state.customer, order.brand_name)}
+      ${state.shopDispatch ? rowBox('Sending shop',order.branch_name)+rowBox('Destination shop',order.booking_name) : user.role === 'production' ? rowBox('Brand',order.brand_name) : rowBox(rider ? 'Recipient' : 'Customer', rider ? state.recipient : state.customer, order.brand_name)}
       ${rowBox('Revision',String(order.revision))}
       ${!rider ? rowBox('Booked by',order.creator_name,order.booking_name) : ''}
       ${state.acceptedBy ? rowBox('Production accepted by',state.acceptedBy,state.acceptedAt ? fmtStamp(state.acceptedAt) : '') : ''}
@@ -1251,7 +1310,7 @@ function showOrder(order) {
       ${state.delivery ? rowBox('Proof of handover',state.delivery.receiver,fmtStamp(state.delivery.at) + ' · ' + (state.delivery.method === 'photo' ? 'Photo' : 'Confirmation')) : ''}
     </div>
 
-    <section class="details-section"><h3>${state.type==='branch'?'Branch order items':'Cake lines'}</h3>${state.lines.map(line => `<div class="info-block">
+    <section class="details-section"><h3>${state.type==='branch'?'Shop dispatch items':'Cake lines'}</h3>${state.lines.map(line => `<div class="info-block">
       <strong>${line.product ? esc(line.product)+' · '+line.quantity+' '+esc(line.unit)+(line.weight?' · '+esc(line.weight):'') : esc(line.flavour)+' · '+esc(line.weight)+' × '+line.quantity}${line.shape ? ' · ' + esc(line.shape) : ''}</strong>
       ${rider ? '' : `<span>${line.ready ? 'Quality released' : 'Not released'}${line.batch ? ' · Batch ' + esc(line.batch) : ''} ${line.makerName ? ' · Prepared by ' + esc(line.makerName) : ''}</span>
       ${line.inscription ? '<span>Inscription · ' + esc(line.inscription) + '</span>' : ''}
@@ -1287,10 +1346,11 @@ function newLine(index) {
     ${text('Accessories','accessories','maxlength="180"')}${text('Packaging','packaging','maxlength="180"')}</div></details>
     ${index>1?button('Remove cake','remove-line','ghost'):''}</fieldset>`;
 }
-function branchLine(index) {
+function branchLine(index,shop=false) {
   return `<fieldset class="cake-line"><legend>Item ${index}</legend><div class="field-grid">
     ${text('Product','product','required maxlength="80"')}
-    ${select('Production account','productionStaffId',[['','Choose Production account']],'',true)}
+    ${shop?select('Production section','section',[['','Choose Production section'],['cake','Cake Production'],['bake','Bake Production']],'',true):
+    select('Production account','productionStaffId',[['','Choose Production account']],'',true)}
     ${text('Quantity','quantity','required type="number" min="1" max="500" value="1"')}
     ${select('Unit','unit',[['pieces','Pieces'],['cakes','Cakes'],['packs','Packs'],['trays','Trays'],['kg','kg']])}
     ${text('Flavour (if applicable)','flavour','maxlength="80"')}
@@ -1299,6 +1359,18 @@ function branchLine(index) {
     ${index>1?button('Remove item','remove-line','ghost'):''}</fieldset>`;
 }
 function updateBranchForm(form) {
+  if(form.dataset.kind==='shop'){
+    const source=form.elements.branch.value;
+    form.elements.brand.value=shopBrand(source)||'';
+    const destination=form.elements.bookingBranch;
+    const previous=destination.value;
+    if(destination.dataset.source===source)return;
+    destination.dataset.source=source;
+    destination.replaceChildren(new Option('Choose destination shop',''),...authorisedShops().filter(([id])=>id!==source)
+      .map(([id,label])=>new Option(label,id)));
+    destination.value=previous!==source&&[...destination.options].some(o=>o.value===previous)?previous:'';
+    return;
+  }
   const available=uniqueBy(context.staff.filter(s=>s.role==='production' && s.brand_id===form.elements.brand.value &&
     s.branch_id===form.elements.branch.value),'id');
   for(const field of form.querySelectorAll('[name=productionStaffId]')) {
@@ -1311,13 +1383,34 @@ function updateBranchForm(form) {
 }
 function newForm(kind) {
   const candidates=context.scopes.filter(s=>(!selectedBrand||s.brand_id===selectedBrand)&&(!selectedBranch||s.branch_id===selectedBranch));
-  const scope=candidates.find(s=>s.brand_id===context.defaults?.brand && s.branch_id===context.defaults?.branch)||candidates[0]||context.scopes[0];
+  const scope=candidates.find(s=>s.branch_id==='central' && s.brand_id==='accadio') || candidates.find(s=>s.brand_id===context.defaults?.brand && s.branch_id===context.defaults?.branch)||candidates[0]||context.scopes[0];
   if (!scope) return toast('Ask Admin to assign a brand and branch before booking.');
   const lead=context.defaults?.leadMinutes;
   const due=lead ? new Date(Date.now()+lead*60000) : null;
   const time=due ? new Intl.DateTimeFormat('en-GB',{hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZone:'Asia/Kolkata'}).format(due) : '';
   const brands=uniqueBy(context.scopes,'brand_id').map(s=>[s.brand_id,s.brand]);
   const branches=context.scopes.filter(s=>s.brand_id===scope.brand_id).map(s=>[s.branch_id,s.branch]);
+  if(kind==='shop'){
+    const locations=authorisedShops();
+    if(locations.length<2)return toast('Ask Admin to grant access to the sending and destination shops.');
+    const sending=locations.some(([id])=>id==='central')?'central':locations[0][0];
+    openDialog('New Shop Dispatch',`<form id="new-form" class="form" data-kind="shop" data-request="${crypto.randomUUID()}">
+      <input type="hidden" name="type" value="branch"><input type="hidden" name="brand" value="${esc(shopBrand(sending))}">
+      <div class="field-grid">
+        ${select('Sending shop','branch',locations,sending,true)}
+        ${select('Destination shop','bookingBranch',[['','Choose destination shop']],'',true)}
+        ${text('Required date','dueDate','type="date" required value="'+(due?dateInIST(due):context.today)+'"')}
+        ${text('Required time (IST)','dueTime','type="time" required value="'+time+'"')}
+      </div>
+      <div id="cake-lines" class="form">${branchLine(1,true)}</div>
+      ${button('Add item','add-line','secondary','plus')}
+      ${area('Notes (optional)','instructions','maxlength="350"')}
+      <p class="feedback" aria-live="polite" hidden></p>
+      <div class="line-actions"><button class="btn primary" type="submit">Submit to Production</button>
+      ${button('Save Draft','save-draft','secondary')}</div></form>`);
+    updateBranchForm(dialog.querySelector('form'));
+    return;
+  }
   if(kind==='branch') {
     openDialog('New Branch Order',`<form id="new-form" class="form" data-kind="branch" data-request="${crypto.randomUUID()}">
       <input type="hidden" name="type" value="branch">
@@ -1339,7 +1432,7 @@ function newForm(kind) {
   }
   openDialog('New cake order',`<form id="new-form" class="form" data-request="${crypto.randomUUID()}">
     <div class="field-grid">${text('Customer name','customer','required maxlength="120"')}${text('Contact number','contact','type="tel" maxlength="40"')}
-    ${select('Order type','type',[['','Choose delivery, pickup or branch transfer'],...Object.entries(types)],'',true)}${text('Due date','dueDate','type="date" required value="'+(due ? dateInIST(due) : context.today)+'"')}
+    ${select('Order type','type',[['','Choose delivery or pickup'],...Object.entries(types).filter(([key])=>key!=='branch')],'',true)}${text('Due date','dueDate','type="date" required value="'+(due ? dateInIST(due) : context.today)+'"')}
     ${text('Due time (IST)','dueTime','type="time" required value="'+time+'"')}<small>${esc(user.name)} · <span id="booking-scope"></span></small></div>
     <div id="delivery-fields" class="field-grid" hidden>${text('Delivery address','address','maxlength="350"')}${text('Recipient','recipient','maxlength="120"')}
     ${text('Landmark','landmark','maxlength="250"')}${text('Delivery charge (₹)','deliveryCharge','type="number" min="0" step=".01"')}</div>
@@ -1359,7 +1452,7 @@ function newForm(kind) {
   updateBooking(dialog.querySelector('form'));
 }
 function updateBooking(form) {
-  if(form.dataset.kind==='branch') return updateBranchForm(form);
+  if(form.dataset.kind) return updateBranchForm(form);
   const delivery=form.elements.type.value==='delivery';
   const branchOrder=form.elements.type.value==='branch';
   form.elements.bookingBranch.parentElement.firstChild.textContent=branchOrder?'Receiving branch':'Booking branch';
@@ -1380,12 +1473,14 @@ function updateBooking(form) {
 }
 async function saveBookingDraft() {
   const form=dialog.querySelector('#new-form');
-  if(form.dataset.kind==='branch' && (!form.elements.bookingBranch.value || form.elements.bookingBranch.value===form.elements.branch.value))
+  if(form.dataset.kind && (!form.elements.bookingBranch.value || form.elements.bookingBranch.value===form.elements.branch.value))
     return toast('Choose different supplying and receiving branches before saving.');
   if(form.elements.photo?.files.length) return toast('Attach the design photo when you save the order. Remove it to save this draft.');
   const {customer,brand,branch,bookingBranch}=Object.fromEntries(new FormData(form));
+  const destinationName=form.dataset.kind==='shop'?dispatchShops.find(([id])=>id===bookingBranch)?.[1]:
+    context.scopes.find(item=>item.brand_id===brand&&item.branch_id===bookingBranch)?.branch;
   const result=await api('/api/drafts',{data:{id:form.dataset.request,version:Number(form.dataset.draftVersion||0),
-    body:{customer:customer||context.scopes.find(item=>item.brand_id===brand&&item.branch_id===bookingBranch)?.branch,
+    body:{customer:customer||destinationName,
       kind:form.dataset.kind,brand,branch,bookingBranch,fields:controls(form),lines:form.querySelectorAll('.cake-line').length}}});
   form.dataset.draftVersion=result.version;
   dialog.close();await refresh();toast('Unfinished booking saved.');
@@ -1394,7 +1489,7 @@ async function resumeBooking(id) {
   const draft=await api('/api/drafts/'+encodeURIComponent(id));
   newForm(draft.body.kind);
   const form=dialog.querySelector('#new-form');
-  for(let i=2;i<=draft.body.lines;i++)form.querySelector('#cake-lines').insertAdjacentHTML('beforeend',draft.body.kind==='branch'?branchLine(i):newLine(i));
+  for(let i=2;i<=draft.body.lines;i++)form.querySelector('#cake-lines').insertAdjacentHTML('beforeend',draft.body.kind?branchLine(i,draft.body.kind==='shop'):newLine(i));
   fillControls(form,draft.body.fields);
   form.dataset.request=draft.id;form.dataset.draftVersion=draft.version;updateBooking(form);
 }
@@ -1407,6 +1502,8 @@ const actions = {
   edit_payment: ['Edit payment','Admin will verify the corrected submission.'],
   archive_order: ['Archive order','Hides this order from the default orders list. Invoices, balances, reports and order history remain available.'],
   cancel_booking: ['Cancel booking','The order and reason will remain in order history. Any unused stock reservations will be released.'],
+  shop_check:['Check items','Confirm the actual quantity checked by Packing.'],
+  shop_complete:['Complete Dispatch','Confirm all requested items have been sent.'],
   branch_send:['Dispatch items','Record the actual quantity leaving the fulfilment branch.'],
   branch_receive:['Record receipt','Confirm actual quantities at the receiving branch.'],
   branch_resolve:['Resolve shortage','Record late arrivals or close the outstanding shortage with a reason.'],
@@ -1481,9 +1578,15 @@ function actionForm(action, itemId) {
     'type="number" min="'+(action==='branch_receive'?0:1)+'" required');
   if(action==='branch_resolve')fields+=select('Resolution','resolution',[['received','Items arrived'],['closed','Close shortage without receipt']])+area('Reason','reason','required maxlength="250"');
   if(action==='branch_receive')fields+=text('Short quantity','short','type="number" min="0" value="0"')+area('Shortage reason','reason','maxlength="250"');
+  if(order.state.shopDispatch && action==='branch_send')fields=text('Quantity dispatched','quantity','type="number" min="1" max="'+
+    ((line.checkedQuantity||0)-(line.transfer?.sent||0))+'" required');
+  if(action==='shop_check')fields=text('Quantity checked','quantity','type="number" min="1" max="'+
+    ((line.preparedQuantity||0)-(line.checkedQuantity||0))+'" required')+check('I checked these items for dispatch','checked','required');
   if (action === 'line_ready') fields=check('Cake and batch passed the quality check','qc','required')+
     '<details><summary>Optional preparation details</summary>'+text('Batch reference','batch','maxlength="90" value="'+esc(line.batch||'')+'"')+
     '<label>Ingredient lots / actual use<textarea name="ingredients" maxlength="500">'+esc(line.ingredients||'')+'</textarea></label></details>';
+  if(order.state.shopDispatch && action==='line_ready')fields=text('Quantity prepared','quantity','type="number" min="1" max="'+
+    (line.quantity-(line.preparedQuantity||0))+'" required')+fields;
   if (action === 'correct_preparation') fields += text('Batch reference','batch','maxlength="90" value="'+esc(line.batch)+'"')+
     '<label>Ingredient lots / actual use<textarea name="ingredients" maxlength="500">'+esc(line.ingredients)+'</textarea></label>';
   if (action === 'pack' || action === 'verify') fields += check('I checked the current revision, flavour, weight, quantity, inscription, design, accessories, packaging, batch and quality release','checked','required');
@@ -1509,7 +1612,7 @@ function actionForm(action, itemId) {
   if (['receipt','handover'].includes(action)) fields += text('Amount (₹)','amount','required type="number" min=".01" step=".01"') +
     (action === 'receipt' ? select('Payment method','method',user.role==='rider'?paymentOptions.slice(0,2):paymentOptions) : '') +
     text(action === 'receipt' ? 'Payment reference (required for non-cash)' : 'Handover reference (optional)','reference','maxlength="120"');
-  openDialog(label,`<form id="action-form" class="form" data-action="${action}" data-item="${esc(itemId)}" data-version="${order.version}" data-request="${crypto.randomUUID()}">
+  openDialog(label,`<form id="action-form" class="form" data-action="${action}" data-item="${esc(itemId)}" data-version="${order.version}" data-work-version="${order.state.shopDispatch && line ? line.workVersion||0 : ''}" data-request="${crypto.randomUUID()}">
     ${intro ? '<p>' + intro + '</p>' : ''}${fields}<p class="feedback" aria-live="polite" hidden></p>
     <div class="line-actions"><button type="submit" class="btn primary">${action==='assign'?'Send to Delivery':action==='verify'&&order.state.type==='delivery'?'Verify and choose rider':label}</button>${action==='verify'&&order.state.type==='delivery'?'<button class="btn secondary" type="submit" name="verifyOnly">Verify only</button>':''}${button('Back to order','back-order','ghost')}</div>
     </form>`,'order');
@@ -1581,6 +1684,7 @@ async function submitOrder(form) {
   data.draftVersion=Number(form.dataset.draftVersion||0);
   data.requestId = form.dataset.request;
   data.sendToProduction = true;
+  if(form.dataset.kind==='shop')data.shopDispatch=true;
   try {
     const order = await api('/api/orders',{data});
     showOrder(order);
@@ -1601,7 +1705,7 @@ async function upload(file, kind) {
   return api('/api/orders/' + detailOrder.id + '/evidence?kind=' + kind,{file});
 }
 async function submitAction(form, submitter) {
-  const { action, item, request, version } = form.dataset;
+  const { action, item, request, version, workVersion } = form.dataset;
   const data = Object.fromEntries(new FormData(form));
   for (const key of ['checked','confirmed','checks','qc']) data[key] = data[key] === 'on';
   for(const k of ['quantity','short'])if(k in data)data[k]=Number(data[k]);
@@ -1611,12 +1715,12 @@ async function submitAction(form, submitter) {
     data.evidenceId = form.dataset.uploaded;
   }
   delete data.photo;
-  const order = await api('/api/orders/' + detailOrder.id + '/actions',{data:{ ...data, action, lineId:item, paymentId:item, requestId:request, version:Number(version) }});
+  const order = await api('/api/orders/' + detailOrder.id + '/actions',{data:{ ...data, action, lineId:item, paymentId:item, requestId:request, version:Number(version), ...(workVersion && {workVersion:Number(workVersion)}) }});
   showOrder(order);
   await refresh();
   if (action === 'assign' || action === 'reassign') toast('Sent to '+order.rider_name+' · My Deliveries');
   else if (action === 'submit') toast(order.number+' · Sent to Production.');
-  else if (action === 'line_ready' && order.status==='ready') toast(order.number+' · Ready in Packing.');
+  else if (action === 'line_ready' && (order.status==='ready' || order.state.shopDispatch)) toast(order.number+' · Ready in Packing.');
   else if (action === 'verify' && order.state.type === 'delivery') {
     if(submitter?.name!=='verifyOnly') actionForm('assign','');
     toast('Packing verified. Choose a rider, then select Send to Delivery.');
@@ -1841,7 +1945,7 @@ document.addEventListener('click', async event => {
       case 'fund-verify': await api('/api/customer-funds',{data:{action:'verify',id:params[0]}});await refresh();break;
       case 'asset': case 'shift': shiftForm(params[0],params[1]);break;
       case 'invoice': await openInvoice(params[0],control);break;
-      case 'new-branch': newForm('branch'); break;
+      case 'new-branch': newForm('shop'); break;
       case 'new': newForm(); break;
       case 'stock-new': stockLotForm(); break;
       case 'stock-edit': stockLotForm(params[0]); break;
@@ -1869,7 +1973,7 @@ document.addEventListener('click', async event => {
         const lines = document.querySelector('#cake-lines');
         if (lines.children.length >= 12) return toast('An order can contain up to 12 items.');
         const form=lines.closest('form');
-        const itemTemplate=form.dataset.kind==='branch'?branchLine:newLine;
+        const itemTemplate=form.dataset.kind?index=>branchLine(index,form.dataset.kind==='shop'):newLine;
         lines.insertAdjacentHTML('beforeend',itemTemplate(lines.children.length + 1));
         updateBooking(form);
         lines.lastElementChild.querySelector('input').focus();
@@ -1878,7 +1982,7 @@ document.addEventListener('click', async event => {
       case 'remove-line':
         control.closest('fieldset').remove();
         updateBooking(dialog.querySelector('form'));
-        Array.from(document.querySelectorAll('#cake-lines legend')).forEach((legend,index) => { legend.textContent = (legend.closest('form').dataset.kind==='branch'?'Item ':'Cake ')+(index+1); });
+        Array.from(document.querySelectorAll('#cake-lines legend')).forEach((legend,index) => { legend.textContent = (legend.closest('form').dataset.kind?'Item ':'Cake ')+(index+1); });
         break;
       case 'ack':
         await api('/api/alerts/ack',{data:{alertId:params.join(':')}});
@@ -1913,7 +2017,7 @@ document.addEventListener('change', event => {
     const options = context.scopes.filter(item => item.brand_id === field.value);
     field.form.elements.branchId.replaceChildren(...options.map(item => new Option(item.branch,item.branch_id)));
   }
-  if (field.form?.id === 'new-form' && field.name === 'brand') {
+  if (field.form?.id === 'new-form' && field.form.dataset.kind!=='shop' && field.name === 'brand') {
     const options = context.scopes.filter(item => item.brand_id === field.value);
     for (const key of ['bookingBranch','branch']) field.form.elements[key].replaceChildren(
       ...(field.form.dataset.kind==='branch' && key==='bookingBranch'?[new Option('Choose receiving branch','')]:[]),
@@ -2190,19 +2294,20 @@ const stockLineMatchesProduct=line=>!line.product || (/^(?:custom |design )?cake
   /^(?:cake|cakes|piece|pieces|pcs?)$/i.test(line.unit) && Boolean(line.weight));
 function lotChoices(lot) {
   const key = s => s.normalize('NFC').trim().replace(/\s+/g,' ').toLowerCase();
+  const weightKey=s=>key(s).replaceAll(' ','');
   const choices = [];
   for (const o of allOrders()) {
-    if (!['submitted','preparing','ready','verified'].includes(o.status) || o.state.needsAck ||
+    if (o.state.type==='branch' || !['submitted','preparing','ready','verified'].includes(o.status) || o.state.needsAck ||
         o.brand_id !== lot.brand_id || o.branch_id !== lot.branch_id) continue;
     const through = [context.today,o.due_at.slice(0,10)].sort()[1];
     if (lot.expires_on < through || lot.available<=0) continue;
     for (const line of o.state.lines) {
-      if (!stockLineMatchesProduct(line) || line.transfer?.sent || key(line.flavour)!==key(lot.flavour) || key(line.weight)!==key(lot.weight) ||
+      if (!stockLineMatchesProduct(line) || line.transfer?.sent || key(line.flavour)!==key(lot.flavour) || weightKey(line.weight)!==weightKey(lot.weight) ||
           stock.reservations.some(r=>r.order_id===o.id && r.line_id===line.id)) continue;
       // Keep the existing first-expiring-batch policy for the selected quantity.
       const earlier = stock.lots.slice(0,stock.lots.indexOf(lot)).filter(l =>
         l.brand_id===lot.brand_id && l.branch_id===lot.branch_id && l.expires_on>=through &&
-        key(l.flavour)===key(line.flavour) && key(l.weight)===key(line.weight));
+        key(l.flavour)===key(line.flavour) && weightKey(l.weight)===weightKey(line.weight));
       const min=1+Math.max(0,...earlier.map(l=>l.available));
       const max=Math.min(line.quantity,lot.available);
       if(min<=max) choices.push({o,line,min,max});
@@ -2283,11 +2388,11 @@ function stockLotForm(lotId) {
   const lot = lotId && stock?.lots.find(item=>item.id===lotId && item.editable);
   if (user.role!=='production' || (lotId && !lot)) return;
   const brands = uniqueBy(context.scopes,'brand_id').map(item => [item.brand_id,item.brand]);
-  const brand = lot?.brand_id || selectedBrand || brands[0]?.[0];
+  const brand = lot?.brand_id || selectedBrand || (brands.some(([id])=>id==='accadio')?'accadio':brands[0]?.[0]);
   const branches = context.scopes.filter(item => item.brand_id === brand).map(item => [item.branch_id,item.branch]);
   const expiry = context.defaults?.expiryDays ? dateInIST(new Date(Date.now()+context.defaults.expiryDays*86400000)) : '';
   openDialog(lot ? 'Edit batch' : '+ Add Ready Stock',`<form id="stock-lot-form" class="form" data-request="${crypto.randomUUID()}" data-lot="${esc(lot?.id)}" data-version="${esc(lot?.version)}"><div class="field-grid">
-    ${lot ? rowBox('Brand and branch',lot.brand,lot.branch) : select('Brand','brandId',brands,brand)+select('Branch','branchId',branches,selectedBranch)}
+    ${lot ? rowBox('Brand and branch',lot.brand,lot.branch) : select('Brand','brandId',brands,brand)+select('Shop','branchId',branches,selectedBranch||'central')}
     ${text('Batch reference','batch','required maxlength="90"')}${text('Flavour','flavour','required maxlength="80"')}
     ${text('Weight','weight','required maxlength="35" placeholder="e.g. 1 kg"')}${text('Quantity released','quantity','required type="number" min="1" max="500"')}
     ${text('Expiry date (IST)','expiry','required type="date" min="' + esc(context.today) + '" value="'+expiry+'"')}
@@ -2425,7 +2530,7 @@ function snapshotDraft() {
   const form = dialog.querySelector('form');
   if (!dialog.open || !['new-form','action-form','upload-form','stock-allocation-form'].includes(form?.id)) return null;
   return {
-    form:form.id, kind:form.dataset.kind, fields:controls(form), version:Number(form.dataset.version) || null,
+    form:form.id, kind:form.dataset.kind, workVersion:form.dataset.workVersion, fields:controls(form), version:Number(form.dataset.version) || null,
     draftVersion:form.dataset.draftVersion, request:form.dataset.request, uploaded:form.dataset.uploaded,
     allocation:form.dataset.allocation, release:form.dataset.release,
     lines:form.querySelectorAll('.cake-line').length, action:form.dataset.action, item:form.dataset.item,
@@ -2453,7 +2558,7 @@ async function restoreDraft() {
     if (draft.form === 'new-form') {
       newForm(draft.kind);
       const lines = dialog.querySelector('#cake-lines');
-      for (let index = 2; index <= Math.min(12, draft.lines); index++) lines.insertAdjacentHTML('beforeend',draft.kind==='branch'?branchLine(index):newLine(index));
+      for (let index = 2; index <= Math.min(12, draft.lines); index++) lines.insertAdjacentHTML('beforeend',draft.kind?branchLine(index,draft.kind==='shop'):newLine(index));
     } else if (draft.orderId) {
       await openOrder(draft.orderId);
       if (!detailOrder || tv.isActive()) return;
@@ -2474,6 +2579,7 @@ async function restoreDraft() {
     if (draft.request) form.dataset.request = draft.request;
     if (draft.uploaded) form.dataset.uploaded = draft.uploaded;
     if (draft.version) form.dataset.version = draft.version;
+    if(draft.workVersion)form.dataset.workVersion=draft.workVersion;
     if (draft.duplicate) form.querySelector('#duplicate-confirm').hidden = false;
     if (photo && form.elements.photo) {
       const transfer = new DataTransfer();

@@ -1,3 +1,4 @@
+import { shopBrandSQL } from './shops.js';
 import { askProvider, providerConfig } from './ezzu-provider.js';
 import { body, ensure, output, query, textField } from './shared.js';
 
@@ -6,7 +7,8 @@ export const controlAudit=(db,user,action,target)=>query(db,'INSERT INTO control
 
 const scope=`creator.demo=? AND
   EXISTS(SELECT 1 FROM staff_scopes s WHERE s.staff_id=? AND s.brand_id=o.brand_id AND s.branch_id=o.branch_id)
-  AND EXISTS(SELECT 1 FROM staff_scopes s WHERE s.staff_id=? AND s.brand_id=o.brand_id AND s.branch_id=o.booking_branch)`;
+  AND EXISTS(SELECT 1 FROM staff_scopes s WHERE s.staff_id=? AND s.branch_id=o.booking_branch AND s.brand_id=CASE WHEN json_extract(o.state,'$.shopDispatch')=1
+    THEN ${shopBrandSQL('o.booking_branch')} ELSE o.brand_id END)`;
 const next = {
   draft:['Packing','Submit order'],submitted:['Production','Accept order'],preparing:['Production','Finish preparation'],
   hold:['Production','Resolve packing hold'],ready:['Packing','Check or verify packing'],verified:['Packing','Arrange handover'],
