@@ -80,3 +80,10 @@ The designated account enters **Control Centre** at `/control`. The designation 
 **Control Centre → Users & Access** manages scoped accounts and opens the activity log. **View as Workspace** uses the Controller’s own scopes and opens a read-only queue, with an explicit Exit action. **Order Sync** shows the saved event history. **Operations Overview** links to read-only order summaries. Routine payment verification remains in Admin. Sync and operations show the latest 200 scoped active records. Website Health checks connectivity and identifies recorded pending handoffs. End-to-end sync delivery remains **Not checked** without external monitoring.
 
 Each role can open **Home → Enable Notifications** or **My Settings**. Device notifications use the app's existing live updates while a signed-in page is running. There is no background push subscription. Notification previews show only a generic reminder. The Home bell works independently of device permission. Install prompts and notification permission are separate. **My Settings → Install ACCADIO** shows a manual browser path where the native install prompt is unavailable.
+
+
+### Printing orders
+
+Set **Business Settings → Thermal Printing** to the roll width, usable width and margin your printer supports. Save, then open a document preview and use **Test Print**. In the print dialog use the matching roll, actual size and printer scaling, and turn off browser headers and footers.
+
+Submitting a customer order issues its invoice number immediately. The same order contains the production and packing documents. Use **Print** or **Download PDF** for the saved thermal width. The customer invoice also offers A4. Print and PDF requests appear in **Order History**. Older invoice revisions remain available there. A changed order or rider must be reopened before printing an already-open preview.

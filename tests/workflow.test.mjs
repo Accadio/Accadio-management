@@ -127,7 +127,7 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     assert.ok(rider.orders.length > 0 && rider.orders.every(item => item.rider_id === users.rider1.id));
     assert.equal(JSON.stringify(verify(await request('/api/workspace','packing'))).includes('coordinates'), false);
     verify(await request('/api/orders/demo-1046','rider2'), 404);
-    verify(await request('/print/demo-1046/packing','rider1'), 403);
+    assert.match(verify(await request('/print/demo-1046/packing','rider1')),/Packing &amp; Delivery Slip/);
     verify(await request('/api/orders','production',draft('Forbidden')), 403);
     verify(await request('/api/sign-in','',{username:'packing.demo',password:demoPassword},'application/json','https://unrelated.example'),403);
     verify(await request('/api/orders','packing',draft('Outside scope',{brand:'accadio',bookingBranch:'lavanya'})),403);
@@ -529,7 +529,7 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     assert.deepEqual(packingCopy.document,adminCopy.document);
     assert.equal(packingCopy.document.invoice_number,order.invoice_number);
     assert.ok(printPacking.includes(order.packing_number) && printPacking.includes('Happy birthday!') && printPacking.includes('TEST-BATCH'));
-    assert.ok(!printInvoice.includes('TEST-BATCH') && !printInvoice.includes('Happy birthday!') && !printInvoice.includes('Staff handover QR code'));
+    assert.ok(!printInvoice.includes('TEST-BATCH') && printInvoice.includes('Happy birthday!') && !printInvoice.includes('Staff handover QR code'));
     assert.ok(printPacking.includes('Staff handover QR code'));
     verify(await request('/api/orders/'+order.id,'rider2'),404);
     const lot=verify(await request('/api/ready-stock','maker',{requestId:makeId(),brandId:order.brand_id,branchId:order.branch_id,
@@ -833,6 +833,12 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     const issued=verify(await request('/api/invoices/'+configured.id,'owner')).document;
     assert.equal(issued.issuer.logoId,custom.id);
     assert.equal(issued.issuer.paymentDetails,settings.paymentDetails);
+    const shopLogo=verify(await request('/api/business-logo?shop=caramello','owner',png,'image/png'));
+    const direct=verify(await request('/api/orders','packing',draft('Counter logo on submission',{sendToProduction:true})),201);
+    const directInvoice=verify(await request('/api/invoices/'+direct.id,'owner'));
+    assert.equal(directInvoice.currentDocument.issuer.logoId,shopLogo.id);
+    assert.match(verify(await request('/print/'+direct.id+'/invoice','owner')),new RegExp(shopLogo.id));
+
     const pdf=await runtime.dispatchFetch('http://localhost/api/invoices/'+configured.id+'.pdf',{headers:{cookie:cookies.owner}});
     assert.equal(pdf.status,200);
     assert.equal(Buffer.from(await pdf.arrayBuffer()).subarray(0,4).toString(),'%PDF');
@@ -1285,6 +1291,74 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     } finally {
       await db.prepare(view.sql).run();
     }
+  });
+  await t.test('Thermal documents issue on submission, preserve revisions and scope each production slip',async()=>{
+    const inscription='ജന്മദിനാശംസകൾ പ്രിയപ്പെട്ട കൂട്ടുകാരാ '.repeat(4).trim();
+    const booking=draft('Thermal workshop customer',{sendToProduction:true,address:'Long practice delivery address '.repeat(9),advance:50000,
+      advanceMethod:'cash',lines:[
+        {section:'cake',product:'Celebration Cake',flavour:'Vanilla',weight:'1 kg',shape:'Round',quantity:1,price:100000,
+          inscription,design:'White buttercream border',accessories:'Gold topper'},
+        {section:'bake',product:'Chocolate cookies',quantity:2,price:10000}
+      ]});
+    let o=verify(await request('/api/orders','packing',booking),201);
+    const id=o.id,number=o.invoice_number,[cake,bake]=o.state.lines,docPath='/print/'+id+'/';
+    const downloadPdf=async(kind,format,actor)=>{
+      const r=await runtime.dispatchFetch('http://localhost/api/order-documents/'+id+'/'+kind+'.pdf?format='+format,{headers:{cookie:cookies[actor]}});
+      assert.equal(r.status,200);
+      return PDFDocument.load(await r.arrayBuffer());
+    };
+    assert.ok(number);
+    const submitted=verify(await request('/api/invoices/'+id,'owner'));
+    assert.equal(submitted.current.pending,50000);
+    assert.equal(submitted.current.due,120000);
+    assert.match(verify(await request(docPath+'production','production')),/Celebration Cake/);
+    const baker=verify(await request(docPath+'production','maker'));
+    assert.match(baker,/Chocolate cookies/);
+    assert.doesNotMatch(baker,/Celebration Cake|Thermal workshop customer|Balance due/);
+    const cook=verify(await request(docPath+'production','production'));
+    assert.ok(cook.includes(inscription));
+    const previewVersion=/data-log-copy="([^"]+)"/.exec(cook)[1];
+    const copy=async(account,kind,version)=>runtime.dispatchFetch('http://localhost'+docPath+kind,{
+      method:'POST',headers:{cookie:cookies[account],'X-Document-Version':version}});
+    assert.deepEqual(await (await copy('production','production',previewVersion)).json(),{reprint:false});
+    o=await act('admin',o,'verify_payment',{paymentId:o.payments[0].id});
+    const revised='പിറന്നാൾ ആശംസകൾ പ്രിയപ്പെട്ട അനിയത്തി';
+    o=await act('packing',o,'revise',{lineId:cake.id,inscription:revised,reason:'Correct the Malayalam message'});
+    const current=verify(await request('/api/invoices/'+id,'owner'));
+    assert.equal(current.document.invoice_number,number);
+    assert.equal(current.current.verified,50000);
+    assert.equal(current.current.due,70000);
+    assert.equal(current.currentDocument.state.lines[0].inscription,revised);
+    const original=verify(await request('/api/invoices/'+id+'?revision=1','owner'));
+    assert.equal(original.currentDocument.state.lines[0].inscription,inscription);
+    assert.equal(original.current.total,120000);
+    assert.equal((await copy('production','production',previewVersion)).status,409);
+    const next=verify(await request(docPath+'production','production'));
+    assert.ok(next.includes('Revision changes')&&next.includes(revised)&&next.includes('Reprint'));
+    verify(await request('/api/printing','packing',{paper:58,usable:50,margin:3}),403);
+    verify(await request('/api/printing','owner',{paper:58,usable:55,margin:4}),400);
+    verify(await request('/api/printing','owner',{paper:58,usable:50,margin:3}));
+    assert.equal(verify(await request('/api/workspace','owner')).printing.paper,58);
+    for(const [kind,format,actor,width] of [['invoice','58','owner',58],['invoice','80','owner',80],
+      ['invoice','a4','owner',210],['production','58','production',58]]) {
+      const pdf=await downloadPdf(kind,format,actor);
+      assert.equal(pdf.getPageCount(),1);
+      assert.ok(Math.abs(pdf.getPage(0).getWidth()-width*72/25.4)<.1);
+    }
+    for(const [account,line] of [['production',cake],['maker',bake]]) {
+      o=await act(account,o,'accept',{lineId:line.id});
+      o=await act(account,o,'line_ready',{lineId:line.id,qc:true});
+    }
+    o=await act('packing',o,'pack',{checked:true});
+    o=await act('packing',o,'verify',{checked:true});
+    const params={confirmed:true,checks:true,vehicle:'Thermal verification',collectionMethod:'cash'};
+    o=await act('packing',o,'assign',{...params,staffId:'rider-1'});
+    assert.match(verify(await request(docPath+'packing','rider1')),/Delivery CA29/);
+    await downloadPdf('packing','80','packing');
+    o=await act('packing',o,'reassign',{...params,staffId:'rider-2',reason:'Change rider before pickup'});
+    verify(await request(docPath+'packing','rider1'),404);
+    const handoff=verify(await request(docPath+'packing','rider2'));
+    assert.match(handoff,/Delivery AC69/);assert.match(handoff,/Reprint/);assert.match(handoff,/Still to collect/);
   });
   await t.test('Session revocation and a disabled demo mode', async () => {
     const loggedOut = verify(await request('/api/sign-out','packing',{}));

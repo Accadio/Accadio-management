@@ -7,6 +7,8 @@ const dialog = document.querySelector('#dialog');
 const notice = document.querySelector('#notice');
 const names = { admin: 'Admin', packing: 'Packing', production: 'Production', rider: 'Delivery Riders',controller:'Web Controller' };
 const eventLabels = {
+  invoice_version:'Invoice version saved',document_invoice:'Customer Invoice copy',
+  document_production:'Production Slip copy',document_packing:'Packing & Delivery Slip copy',
   create:'Order created', submit:'Submitted to Production', accept:'Accepted by Production', line_ready:'Preparation recorded',
   shop_check:'Items checked', branch_send:'Shop dispatch recorded', shop_complete:'Shop dispatch completed',
   pack:'Packing checked', verify:'Packing verified', ack_packing:'Packing handoff acknowledged',
@@ -22,6 +24,7 @@ const statusNames = {
   out: 'Dispatched', arrived: 'Arrived', delivered: 'Delivered', completed: 'Completed', failed: 'Delivery Failed',
   return_pending: 'Return Pending', returned: 'Returned', cancelled: 'Cancelled'
 };
+const documentTitles={invoice:'Customer Invoice',production:'Production Slip',packing:'Packing & Delivery Slip'};
 const types = { delivery: 'Delivery', pickup: 'Counter Pickup', branch: 'Shop Dispatch' };
 const glyphs = {
   search: '<circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/>',
@@ -511,7 +514,8 @@ function orderTable(orders, options = {}) {
     return '<span class="row-secondary">'+total+' outstanding'+(shortages?' · '+shortages+' short':'')+'</span>';
   }
   return `<div class="table-scroll mobile-records order-records"><table><thead><tr><th>Order</th><th>${prod ? 'Items' : shop?'Destination shop':'Customer / brand'}</th><th>Due</th><th>Status</th><th>${prod ? 'Maker' : shop?'Sending shop':'Balance'}</th></tr></thead>
-    <tbody>${orders.map(order => `<tr data-order-row="${esc(order.id)}"><td data-label="Order">${orderLink(order)}${invoiceLink(order)}<span class="row-secondary">${types[order.state.type]}</span></td>
+    <tbody>${orders.map(order => `<tr data-order-row="${esc(order.id)}"><td data-label="Order">${orderLink(order)}${invoiceLink(order)}<span class="row-secondary">${types[order.state.type]}</span>
+    ${prod && !['draft','cancelled'].includes(order.status)?'<div class="line-actions">'+documentLinks(order,'production',true)+'</div>':''}</td>
     <td data-label="${prod ? 'Items' : shop?'Destination shop':'Customer / brand'}">${esc(prod ? order.state.lines.map(line => line.product ? line.quantity+' '+line.unit+' · '+line.product : line.flavour + ' · ' + line.weight + ' × ' + line.quantity).join(', ') : shop?order.booking_name:order.state.customer ?? order.state.recipient)}
     <span class="row-secondary">${esc(prod ? order.branch_name : order.brand_name)}</span></td><td data-label="Due">${fmtTime(order.due_at)}${order.due_at.startsWith(context.today) ? '' : '<span class="row-secondary">' + esc(order.due_at.slice(0,10)) + '</span>'}</td>
     <td data-label="Status">${status(order)}<span class="row-secondary">${esc(nextAction(order))}</span>${branchOutstanding(order)}
@@ -750,9 +754,19 @@ async function loadControl(target,force=false){
     toast(error.message);
   }
 }
+function printingPanel(){
+  const {paper=80,margin=3,usable=72}=context.printing||{};
+  const sampleLinks=Object.entries(documentTitles).map(([kind,label])=>
+    '<a class="btn secondary" target="_blank" rel="noopener" href="/print/test-page/'+kind+'">'+esc(label)+' preview / test print</a>').join('');
+  return '<section class="panel panel-body"><form id="thermal-settings" class="form"><h2>Thermal Printing</h2>'+
+    select('Paper width','paper',[[58,'58 mm'],[80,'80 mm']],paper)+
+    text('Usable print width (mm)','usable','type="number" min="35" step=".1" required value="'+usable+'"')+
+    text('Margin on each side (mm)','margin','type="number" min="2" max="8" step=".1" required value="'+margin+'"')+
+    '<p class="feedback" hidden></p><button class="btn primary" type="submit">Save printing settings</button></form>'+
+    '<div class="line-actions">'+sampleLinks+'</div></section>';
+}
 function controlSettings(){
   const saved=context.settings;
-  const print=saved?.printer_width==='76mm'?'?format=thermal':'';
   return headings('App Settings','Manage the workspace appearance and app-wide defaults.')+
     '<form id="business-settings" class="panel form panel-body">'+
     '<h2>Business profile and printing</h2>'+
@@ -762,10 +776,10 @@ function controlSettings(){
     text('Opening hours','openingHours','maxlength="160" value="'+esc(saved?.opening_hours)+'"')+
     text('Payment details on new invoices','paymentDetails','maxlength="220" value="'+esc(saved?.payment_details)+'"')+
     '<input type="hidden" name="leadMinutes" value="'+esc(saved?.lead_minutes??0)+'"><input type="hidden" name="expiryDays" value="'+esc(saved?.expiry_days??0)+'">'+
-    select('Printer width','width',[['A4','A4 · 210 mm'],['76mm','Thermal · 76 mm']],saved?.printer_width||'A4')+
+    '<input type="hidden" name="width" value="'+esc(saved?.printer_width||'A4')+'">'+
     select('Default report and export period','reportDays',[['7','Last 7 days'],['14','Last 14 days'],['30','Last 30 days']],String(saved?.report_days??7))+
     settingsFeedback+'<button class="btn primary">Save settings</button><div class="line-actions">'+
-      ['invoice','packing'].map(kind=>'<a class="btn secondary" target="_blank" rel="noopener" href="/print/test-page/'+kind+print+'">'+(kind==='invoice'?'Test invoice print':'Test packing slip print')+'</a>').join('')+
+      ''+
     '</div></form>'+
     '<form id="business-logo-form" class="panel form panel-body"><h2>Business logo</h2>'+
     text('PNG logo up to 256 KB','logo','type="file" accept="image/png" required')+settingsFeedback+'<button class="btn primary">Save logo</button></form>'+
@@ -778,7 +792,7 @@ function controlSettings(){
     settingsFeedback+'<button class="btn primary">Save deadline alert</button></form>'+
     '<form id="assistant-settings" class="panel form panel-body"><h2>AI Assistant</h2>'+
     text('Display name','displayName','required maxlength="40" value="'+esc(context.assistantName)+'"')+
-    settingsFeedback+'<button class="btn primary">Save name</button>'+button('Integration status','ezzu-support')+'</form>';
+    settingsFeedback+'<button class="btn primary">Save name</button>'+button('Integration status','ezzu-support')+'</form>'+printingPanel();
 }
 function controllerView(){
   if(current==='settings')return controlSettings();
@@ -870,7 +884,6 @@ function businessSettings(){
   const saved=context.settings;
   const scopeOptions=context.scopes.map(s=>[JSON.stringify([s.brand_id,s.branch_id]),s.brand+' · '+s.branch]);
   const missing=[!saved?.business_name && 'business name',!saved?.contact && 'contact details',!saved?.opening_hours && 'opening hours',!context.scopes.length && 'authorised location'].filter(Boolean);
-  const suffix=saved?.printer_width==='76mm'?'?format=thermal':'';
   return headings('Business Settings','')+
     '<nav class="line-actions settings-index" aria-label="Settings sections">'+
     [['settings-profile','Business profile'],['settings-access','Users & Roles'],['settings-locations','Brands, branches & counters'],['settings-print','Printing'],['location-defaults','Notifications'],['settings-delivery','Delivery'],['assistant-settings','AI Assistant']]
@@ -890,12 +903,13 @@ function businessSettings(){
     select('Default analytics period','reportDays',[[7,'Last 7 days'],[14,'Last 14 days'],[30,'Last 30 days']],saved?.report_days ?? 7)+
     '<h2 id="settings-print">Payments, Invoices &amp; Printing</h2>'+
     text('Payment details for new invoices','paymentDetails','maxlength="220" value="'+esc(saved?.payment_details)+'"')+
-    select('Printer width','width',[['A4','A4 · 210 mm'],['76mm','Thermal · 76 mm']],saved?.printer_width||'A4')+
+    '<input type="hidden" name="width" value="'+esc(saved?.printer_width||'A4')+'">'+
     '<p class="feedback" hidden></p><button class="btn primary">Save settings</button></form>'+
     '<form id="business-logo-form" class="panel form panel-body"><h2>Business Logo</h2>'+
-    brand()+text('PNG logo up to 256 KB','logo','type="file" accept="image/png" required')+
+    brand()+select('Logo applies to','shop',[['','Default business logo'],...authorisedShops()])+
+    text('PNG logo up to 256 KB','logo','type="file" accept="image/png" required')+
     '<p class="feedback" hidden></p><button class="btn primary">Save logo</button></form>'+
-    ('<div class="line-actions">'+['invoice','packing'].map((type,i)=>'<a class="btn secondary" target="_blank" rel="noopener" href="/print/test-page/'+type+suffix+'">'+(i?'Packing slip':'Invoice')+' preview / test print</a>').join('')+'</div>')+
+    printingPanel()+
     '<section id="settings-locations" class="panel panel-body"><h2>Brands, Branches &amp; Counters</h2><form class="form" id="create-location" data-request="'+crypto.randomUUID()+'">'+
     select('Add','kind',[['brand','Brand'],['branch','Branch'],['counter','Booking counter']])+select('Existing brand and location','anchor',scopeOptions,'',true)+
     text('Name','name','required maxlength="100"')+settingsFeedback+'<button class="btn primary">Add to directory</button></form></section>'+
@@ -1134,7 +1148,7 @@ function lineActions(order, line, promotedLine) {
   const canMake = ['admin','production'].includes(user.role);
   const actions = [];
   const occasional = [];
-  const routedBranch=order.state.type==='branch' && line.productionStaffId;
+  const routedBranch=Boolean(line.productionStaffId);
   if(order.state.type==='branch'){
     const t=line.transfer||{sent:0,received:0,short:0};
     const outstanding=line.quantity-t.received-(t.closed||0);
@@ -1148,9 +1162,9 @@ function lineActions(order, line, promotedLine) {
       if(t.sent>t.received+t.short+(t.closed||0))actions.push(actionButton('Record receipt','branch_receive',line.id));
       if(t.short)actions.push(actionButton('Resolve shortage','branch_resolve',line.id));
     }
-    if(routedBranch && user.role==='production' && ['submitted','preparing'].includes(order.status) && !line.preparationStartedAt && !line.ready)
-      actions.push(actionButton('Start preparation','accept',line.id,'primary'));
   }
+  if(routedBranch && user.role==='production' && ['submitted','preparing'].includes(order.status) && !line.preparationStartedAt && !line.ready)
+    actions.push(actionButton('Start preparation','accept',line.id,'primary'));
   if (canMake && order.status === 'preparing' && !order.state.needsAck && !line.ready) {
     if(!routedBranch) actions.push(actionButton(line.assigneeId ? 'Change maker' : 'Assign maker','assign_maker', line.id));
     if (line.assigneeId && (!routedBranch||line.preparationStartedAt) && user.role === 'production' && line.id!==promotedLine) actions.push(actionButton('Record preparation','line_ready',line.id));
@@ -1223,7 +1237,7 @@ function orderActions(order) {
   if(user.role==='admin'){
     if(status==='draft' && !order.payments.length && !order.evidence.length && order.events.every(e=>e.action==='create'))
       occasional.push(button('Delete draft','remove-order','danger'));
-    if(['draft','submitted','preparing','hold','ready'].includes(status) && !order.invoice_number && !order.payments.length)
+    if(['draft','submitted','preparing','hold','ready'].includes(status) && !order.payments.length)
       occasional.push(actionButton('Cancel booking','cancel_booking','','danger'));
     if(!state.archive && ['completed','delivered','returned','cancelled'].includes(status))
       occasional.push(actionButton('Archive order','archive_order','','danger'));
@@ -1254,14 +1268,26 @@ function funds(order,promotedPayment) {
       <td>${payment.kind==='receipt'&&payment.verified_at&&user.role==='admin'&&order.invoice_number?actionButton('Report refund','refund',payment.id):''}${payment.kind==='receipt'&&!payment.verified_at&&user.role==='rider'&&payment.reported_by===user.id?actionButton('Edit payment','edit_payment',payment.id):''}${esc(payment.reporter_name)}${payment.verifier_name ? '<span class="row-secondary">Verified by ' + esc(payment.verifier_name) + '</span>' : ''}</td></tr>`).join('')}
       </tbody></table></div>` : ''}</section>`;
 }
+function documentLinks(order,kind,onlyThermal=false,revision='') {
+  const id=encodeURIComponent(order.id), base='/print/'+id+'/'+kind, pdf='/api/order-documents/'+id+'/'+kind+'.pdf';
+  const args=revision?'revision='+encodeURIComponent(revision)+'&amp;':'';
+  const printLabel=kind==='production'?'Print Production Slip':kind==='packing'?'Print Packing & Delivery Slip':'Print';
+  return '<a class="btn secondary" href="'+base+'?'+args+'format=thermal" target="_blank" rel="noopener">'+esc(printLabel)+'</a>'+
+    '<a class="btn secondary" href="'+pdf+'?'+args+'format=thermal" download>Download PDF</a>'+
+    (onlyThermal?'':'<a class="btn secondary" href="'+base+'?'+args+'format=a4" target="_blank" rel="noopener">Print A4</a>'+
+      '<a class="btn secondary" href="'+pdf+'?'+args+'format=a4" download>Download A4 PDF</a>');
+}
 function documents(order) {
-  const invoice=invoiceLink(order);
-  if(!invoice)return '';
-  const base = '/print/' + encodeURIComponent(order.id) + '/';
-  return `<section class="details-section"><h3>Documents</h3><div class="line-actions">
-    ${invoice}${(canPack() && order.state.check?.verifier?[['packing','Packing Slip']]:[]).map(([key,title]) =>
-      `<a class="btn secondary" href="${base + key}?format=a4" target="_blank" rel="noopener">${icon('print')}${title} · A4</a><a class="btn secondary" href="${base + key}?format=thermal" target="_blank" rel="noopener">${title} · Thermal</a>`).join('')}
-    </div></section>`;
+  const invoice=order.state.type!=='branch'&&invoiceLink(order);
+  const production=['production','packing','admin'].includes(user.role) && !['draft','cancelled'].includes(order.status);
+  const packing=(canPack()||user.role==='rider') && (['ready','verified','assigned','picked_up','out','arrived','delivered','completed','failed','returned','return_pending'].includes(order.status) ||
+    order.state.shopDispatch&&order.state.lines.some(line=>line.preparedQuantity>0));
+  const sections=[
+    invoice?'<div><h4>Customer Invoice</h4><div class="line-actions">'+invoice+documentLinks(order,'invoice')+'</div></div>':'',
+    production?'<div><h4>Production Slip</h4><div class="line-actions">'+documentLinks(order,'production',true)+'</div></div>':'',
+    packing?'<div><h4>Packing &amp; Delivery Slip</h4><div class="line-actions">'+documentLinks(order,'packing',true)+'</div></div>':''
+  ].join('');
+  return sections?'<section class="details-section"><h3>Documents</h3>'+sections+'</section>':'';
 }
 function showOrder(order) {
   if (tv.isActive() || tvPending) return;
@@ -1326,8 +1352,13 @@ function showOrder(order) {
     <details><summary>Order History</summary>${order.events?.length ? `<ul class="event-list">
       ${order.events.map(event => `${event.action==='line_ready' && event.note.endsWith('All lines ready for Packing.') ?
         '<li><strong>Ready to Pack · Automatic</strong><br><small>'+fmtStamp(event.at)+' IST</small></li>' : ''}
-        <li><strong>${esc(eventLabels[event.action] || event.action.replaceAll('_',' '))}</strong><br>${esc(event.note)}<br>
-        <small>${[esc(event.actor_name),names[event.actor_role],event.at && fmtStamp(event.at)+' IST','Revision '+event.revision].filter(Boolean).join(' · ')}</small></li>`).join('')}
+        <li><strong>${event.action==='document_production' && event.revision<order.revision?'Superseded · ':''}${esc(eventLabels[event.action] || event.action.replaceAll('_',' '))}</strong><br>${esc(event.note)}<br>
+        <small>${[esc(event.actor_name),names[event.actor_role],event.at && fmtStamp(event.at)+' IST','Revision '+event.revision].filter(Boolean).join(' · ')}</small>
+        ${event.action==='invoice_version' && canPack() ? '<div class="line-actions">'+documentLinks(order,'invoice',true,String(event.revision))+'</div>':
+          event.action==='document_production' && user.role!=='rider' && !['draft','cancelled'].includes(order.status) ?
+            '<div class="line-actions">'+documentLinks(order,'production',true)+'</div>':
+          event.action==='document_packing' && canPack() && ['ready','verified','assigned','picked_up','out','arrived','delivered','completed','failed','returned','return_pending'].includes(order.status) ?
+            '<div class="line-actions">'+documentLinks(order,'packing',true)+'</div>':''}</li>`).join('')}
       </ul>` : empty('No history is available for your workspace.')}</details>`,'order');
 }
 async function openOrder(id) {
@@ -1337,6 +1368,8 @@ async function openOrder(id) {
 }
 function newLine(index) {
   return `<fieldset class="cake-line"><legend>Cake ${index}</legend><div class="quick-grid">
+    ${select('Production section','section',[['cake','Cake Production'],['bake','Bake Production']],'cake')}
+    ${text('Product name (optional for cake)','product','maxlength="80"')}
     ${text('Flavour','flavour','required maxlength="80"')}${text('Weight','weight','required maxlength="35"')}
     ${text('Quantity','quantity','required type="number" min="1" max="500" value="1"')}
     ${text('Unit price (₹)','price','required type="number" min="0" max="1000000" step=".01"')}</div>
@@ -1453,6 +1486,12 @@ function newForm(kind) {
 }
 function updateBooking(form) {
   if(form.dataset.kind) return updateBranchForm(form);
+  for(const line of form.querySelectorAll('.cake-line')){
+    const bake=line.querySelector('[name=section]')?.value==='bake';
+    for(const name of ['flavour','weight'])line.querySelector('[name='+name+']').required=!bake;
+    const product=line.querySelector('[name=product]');
+    if(product)product.required=bake;
+  }
   const delivery=form.elements.type.value==='delivery';
   const branchOrder=form.elements.type.value==='branch';
   form.elements.bookingBranch.parentElement.firstChild.textContent=branchOrder?'Receiving branch':'Booking branch';
@@ -1595,6 +1634,7 @@ function actionForm(action, itemId) {
   if (action === 'assign' || action === 'reassign') fields +=
     rowBox('Delivery details',order.state.address,[fmtStamp(order.due_at),order.state.contact].filter(Boolean).join(' · ')) +
     rowBox('Amount to collect',money(order.money.due),'Confirm the payment method with the customer.') +
+    select('Collection method (if agreed)','collectionMethod',[['','Not specified'],['cash','Cash'],['upi','Company UPI']],order.state.dispatch?.collectionMethod)+
     text('Vehicle / day log','vehicle','required maxlength="100"') +
     check('Confirmed time, place, availability, outstanding balance, payment method and delivery charge','confirmed','required') +
     check('Checked clean delivery box, fuel and vehicle condition','checks','required');
@@ -2023,10 +2063,12 @@ document.addEventListener('change', event => {
       ...(field.form.dataset.kind==='branch' && key==='bookingBranch'?[new Option('Choose receiving branch','')]:[]),
       ...options.map(item => new Option(item.branch,item.branch_id)));
   }
+  if(field.form?.id==='thermal-settings' && field.name==='paper')
+    field.form.elements.usable.value=Number(field.value)-8;
   if(field.form?.id==='new-form') updateBooking(field.form);
   if (field.form?.id === 'action-form' && field.name === 'photo') delete field.form.dataset.uploaded;
 });
-document.addEventListener('input',event=>{if(event.target.form?.matches('#business-settings,#assistant-settings,#location-defaults,#create-location,.directory-form'))event.target.form.dataset.editing='true';if(event.target.form?.id==='new-form')updateBooking(event.target.form);});
+document.addEventListener('input',event=>{if(event.target.form?.matches('#business-settings,#thermal-settings,#assistant-settings,#location-defaults,#create-location,.directory-form'))event.target.form.dataset.editing='true';if(event.target.form?.id==='new-form')updateBooking(event.target.form);});
 document.addEventListener('submit', event => {
   const form = event.target;
   if(form.id==='fund-form'){event.preventDefault();return runForm(form,async()=>{
@@ -2106,11 +2148,16 @@ document.addEventListener('submit', event => {
     const displayName=event.submitter?.name==='restore'?'Ezzu AI':form.elements.displayName.value;
     await api('/api/assistant-name',{data:{displayName}});delete form.dataset.editing;await refresh();toast('Display name saved.');
   });
+  if(form.id==='thermal-settings') return runForm(form,async()=>{
+    await api('/api/printing',{data:Object.fromEntries(new FormData(form))});
+    await refresh();toast('Printing settings saved.');
+  });
   if(form.id==='business-settings') return runForm(form,async()=>{
     await api('/api/business-settings',{data:Object.fromEntries(new FormData(form))}); delete form.dataset.editing;await refresh();toast('Settings saved.');
   });
   if(form.id==='business-logo-form') return runForm(form,async()=>{
-    await api('/api/business-logo',{file:form.elements.logo.files[0]});
+    const shop=form.elements.shop?.value;
+    await api('/api/business-logo'+(shop?'?shop='+encodeURIComponent(shop):''),{file:form.elements.logo.files[0]});
     await refresh();
     toast('Business logo saved.');
   });
@@ -2245,18 +2292,20 @@ async function openInvoice(id,trigger,previousPanel=null) {
   const fromOrder=dialog.open && (dialog.querySelector('.detail-top') || dialog.dataset.returnOrder);
   const data=await api('/api/invoices/'+encodeURIComponent(id));
   if(tvPending||tv.isActive()||(previousPanel && (!dialog.open || !previousPanel.isConnected)))return;
-  const d=data.document,m=data.current;
-  openDialog(esc(d.invoice_number),`<section class="details-section" data-invoice="${esc(id)}">${brand(d.issuer?.logoId ?? null)}<h3>Customer Invoice</h3>
+  const d=data.currentDocument||data.document,m=data.current;
+  openDialog(esc(d.invoice_number),`<section class="details-section" data-invoice="${esc(id)}">${d.issuer?.logoId||!d.branch_id||d.branch_id==='central'?brand(d.issuer?.logoId??null):''}<h3>Customer Invoice</h3>
     ${d.issuer ? [d.issuer.name,d.issuer.address,d.issuer.contact,d.issuer.paymentDetails].filter(Boolean).map(value=>'<p>'+esc(value)+'</p>').join('') : ''}
     <p>${esc(d.state.customer)} · ${esc(d.brand_name)}</p>
-    <p class="row-secondary">${esc(d.number)} · ${esc(d.booking_name)} · ${fmtStamp(data.issuedAt)}</p>
-    <table><thead><tr><th>Cake</th><th>Qty</th><th>Unit price</th><th>Amount</th></tr></thead><tbody>${d.state.lines.map(l=>`<tr><td>${esc(l.flavour)} · ${esc(l.weight)}</td><td>${l.quantity}</td><td>${money(l.price)}</td><td>${money(l.price*l.quantity)}</td></tr>`).join('')}</tbody></table>
-    <div class="detail-grid">${rowBox('Delivery charge',money(d.state.deliveryCharge))}${rowBox('Discount',money(d.state.discount))}${rowBox('Invoice amount',money(m.total))}${rowBox('Current balance',money(m.due))}${rowBox('Verified receipts',money(m.verified))}${rowBox('Pending verification',money(m.pending))}</div>
+    <p class="row-secondary">${esc(d.number)} · ${esc(d.booking_name)} · Booked ${fmtStamp(d.created_at||data.issuedAt)} · Due ${fmtStamp(d.due_at)}</p>
+    <table><thead><tr><th>Cake</th><th>Qty</th><th>Unit price</th><th>Amount</th></tr></thead><tbody>${d.state.lines.map(l=>`<tr><td><strong>${esc(l.product||l.flavour)}</strong><span class="row-secondary">${[l.product&&l.flavour!==l.product?l.flavour:'',l.weight,l.shape].filter(Boolean).map(esc).join(' · ')}</span>
+    ${[l.inscription&&'Cake message · '+l.inscription,l.design,l.accessories&&'Add-ons · '+l.accessories].filter(Boolean).map(x=>'<span class="row-secondary">'+esc(x)+'</span>').join('')}</td><td>${l.quantity}</td><td>${money(l.price)}</td><td>${money(l.price*l.quantity)}</td></tr>`).join('')}</tbody></table>
+    <div class="detail-grid">${rowBox('Delivery charge',money(d.state.deliveryCharge))}${rowBox('Discount',money(d.state.discount))}${rowBox('Invoice amount',money(m.total))}${rowBox('Balance due',money(m.due))}${rowBox('Verified receipts',money(m.verified))}${rowBox('Pending verification',money(m.pending))}</div>
     ${data.entries.map(p=>`<div class="info-block"><strong>${p.kind==='handover'?'Cash handover':p.kind==='refund'?'Company refund':esc(p.method.toUpperCase())+' receipt'} · ${money(p.amount)}</strong><span>${p.verified_at?'Verified':'Pending'} · ${esc(p.reference)}</span></div>`).join('')}
-    <div class="line-actions"><a class="btn primary" href="/api/invoices/${encodeURIComponent(id)}.pdf" download>Download PDF</a>
-    <a class="btn secondary" href="/print/${encodeURIComponent(id)}/invoice?format=a4" target="_blank" rel="noopener">Print A4</a>
-    <a class="btn secondary" href="/print/${encodeURIComponent(id)}/invoice?format=thermal" target="_blank" rel="noopener">Print thermal</a>
-    ${button('View order','order:'+esc(id))}</div></section>`);
+    <h4>${m.due<=0?'Paid':m.verified>0?'Part Paid':'Balance Due'} · Revision ${data.revision}</h4>
+    <div class="line-actions">${documentLinks({id},'invoice')}
+    ${button('View order','order:'+esc(id))}</div>
+    ${data.versions?.length>1?'<details><summary>Invoice versions</summary>'+data.versions.map(v=>'<div class="info-block"><strong>Revision '+v.revision+'</strong><span>'+esc(v.reason)+'</span>'+
+      '<div class="line-actions">'+documentLinks({id},'invoice',true,String(v.revision))+'</div></div>').join('')+'</details>':''}</section>`);
   dialog.classList.add('invoice-drawer');dialog.scrollTop=0;
   dialog.dataset.returnOrder=fromOrder?id:'';
   if(trigger && !matchMedia('(prefers-reduced-motion: reduce)').matches) {

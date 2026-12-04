@@ -1,3 +1,4 @@
+import { shopBrand } from './shops.js';
 import { controlAudit, controlRoute } from './control.js';
 import { providerConfig } from './ezzu-provider.js';
 import analyticsModelSource from './analytics-model.js' with {type:'text'};
@@ -13,7 +14,7 @@ import epilogue from '../public/fonts/epilogue.woff2';
 import manrope from '../public/fonts/manrope.woff2';
 import { changeFund } from './funds.js';
 import { drafts, saveDraft } from './drafts.js';
-import { invoice, invoicePdf, invoiceReport, reportBytes } from './invoices.js';
+import { invoice, invoiceReport, reportBytes } from './invoices.js';
 import { changeShift } from './shifts.js';
 import page from '../public/index.html';
 import styles from '../public/app.css';
@@ -21,14 +22,17 @@ import script from '../public/app.js';
 import ezzuScript from '../public/ezzu-chat.js';
 import tvScript from '../public/tv.js';
 import printGuard from '../public/print-guard.js';
-import { currentUser, identity, signIn, signOut, unlockTv } from './auth.js';
+import { currentUser, digest, identity, signIn, signOut, unlockTv } from './auth.js';
 import { accountProfile, changePassword, changeStaff, controllerInvitationAvailable, redeemPasswordLink, staffDirectory } from './accounts.js';
 import { demoPassword, demoUsers } from './demo.js';
 import { changeOrder, createOrder, detail, findOrder, reportOrders, workspace } from './orders.js';
 import { bugScreenshot, createBugReport, listBugReports, updateBugStatus } from './bug-reports.js';
 import { askEzzu } from './ezzu.js';
 import { ezzuSupport } from './ezzu-support.js';
-import { printOrder } from './print.js';
+import { documentHtml, documentModel, getDocument, recordCopy } from './order-documents.js';
+import { documentPdf } from './document-pdf.js';
+import { printDimensions, printFormat, printSettings } from './printing-settings.js';
+import printMalayalam from './fonts/NotoSansMalayalam-Regular.ttf';
 import { enterTv, readTv, restoreTvDraft, tvLocked } from './tv.js';
 import { availableForLine, listReadyStock, recordCakeLot, releaseCake, reserveCake } from './stock.js';
 import { body, businessDate, ensure, HttpError, limitedBytes, output, query, textField } from './shared.js';
@@ -45,6 +49,7 @@ const assets = new Map([
   ['/epilogue.woff2',[epilogue,'font/woff2']],
   ['/inter.woff2',[inter,'font/woff2']],
   ['/manrope.woff2',[manrope,'font/woff2']],
+  ['/print-ml.ttf',[printMalayalam,'font/ttf']],
   ['/', [page, 'text/html; charset=utf-8']],
   ['/app.css', [styles, 'text/css; charset=utf-8']],
   ['/app.js', [script, 'application/javascript; charset=utf-8']],
@@ -114,9 +119,9 @@ async function handle(request, env) {
   if(path.startsWith('/api/control/'))return controlRoute(request,env,user,path);
   if(user.role==='controller') {
     const shared=['/api/me','/api/workspace','/api/account/password','/api/staff-access','/api/business-settings',
-      '/api/assistant-name','/api/business-logo','/api/location-defaults','/api/ezzu','/api/ezzu/feedback','/api/ezzu/support','/api/bug-reports','/api/alerts/ack'];
+      '/api/assistant-name','/api/printing','/api/business-logo','/api/location-defaults','/api/ezzu','/api/ezzu/feedback','/api/ezzu/support','/api/bug-reports','/api/alerts/ack'];
     ensure(shared.includes(path) || /^\/api\/bug-reports\/[a-f0-9-]{36}\/(?:status|screenshot)$/.test(path)
-      || /^\/print\/test-page\/(?:invoice|packing)$/.test(path),'This action is outside Control Centre.',403);
+      || /^\/print\/test-page\/(?:invoice|production|packing)$/.test(path),'This action is outside Control Centre.',403);
   }
   if (path==='/api/ezzu' && method==='POST') return askEzzu(request,env,user,validImage);
   if (path==='/api/ezzu/support' && ['GET','POST'].includes(method) || path==='/api/ezzu/feedback' && method==='POST')
@@ -151,16 +156,24 @@ async function handle(request, env) {
     return download(await analyticsExport(env.DB,user,params),format,'analytics-'+params.get('from')+'-'+params.get('until'));
   }
   if(path==='/api/report-orders' && method==='GET') return output(await reportOrders(env.DB,user,url.searchParams.get('from'),url.searchParams.get('until')));
-  const testPrint=/^\/print\/test-page\/(invoice|packing)$/.exec(path);
+  if(path==='/api/printing' && method==='POST'){
+    ensure(['admin','controller'].includes(user.role),'Admin access required.',403);
+    const prefs=printDimensions(await body(request));
+    await controlAudit(env.DB,user,'Thermal printing settings',JSON.stringify(prefs)).run();
+    return output(prefs);
+  }
+  const testPrint=/^\/print\/test-page\/(invoice|production|packing)$/.exec(path);
   if(testPrint && ['GET','HEAD'].includes(method)){
     ensure(['admin','controller'].includes(user.role),'Admin access required.',403);
+    if(method==='HEAD')return new Response(null,{headers:securityHeaders});
     const settings=await query(env.DB,'SELECT * FROM business_settings WHERE demo=?',user.demo).first();
-    const sample={id:'test-page',number:'PRINT TEST',invoice_number:'TEST',packing_number:'TEST',brand_name:settings?.business_name||'ACCADIO',
-      issuer:settings && {address:settings.address,contact:settings.contact,paymentDetails:settings.payment_details,logoId:settings.logo_id},
-      booking_name:'Printer test',due_at:new Date().toISOString(),creator_name:user.name,revision:1,money:{total:10000,verified:0,due:10000},
-      state:{customer:'Sample customer',recipient:'Sample recipient',check:{packer:'Sample',verifier:'Sample'},deliveryCharge:0,discount:0,
-        lines:[{flavour:'Sample cake',weight:'1 kg',quantity:1,price:10000,batch:'Sample batch'}]}};
-    return new Response(method==='HEAD'?null:printOrder(sample,testPrint[1],url.searchParams.get('format'),url.origin,true),{headers:{...securityHeaders,'Content-Type':'text/html; charset=utf-8'}});
+    const sample={id:'test-page',number:'PRINT TEST',invoice_number:'TEST',brand_name:settings?.business_name||'ACCADIO',
+      booking_name:'Printer test',due_at:new Date().toISOString(),created_at:new Date().toISOString(),revision:1,
+      state:{type:'delivery',customer:'Sample customer',recipient:'Sample recipient',address:'Sample delivery address',deliveryCharge:0,discount:0,
+        lines:[{product:'Sample cake',flavour:'Vanilla',weight:'1 kg',quantity:1,price:10000,inscription:'ജന്മദിനാശംസകൾ'}]}};
+    const issuer=settings && {address:settings.address,contact:settings.contact,paymentDetails:settings.payment_details,logoId:settings.logo_id};
+    const doc=documentModel(sample,testPrint[1],{issuer,payment:{total:10000,verified:0,due:10000},sample:true});
+    return thermalHtml(doc,printFormat(await printSettings(env.DB,user),url.searchParams.get('format')),url.origin,true);
   }
   if (path === '/api/ready-stock' && method === 'GET') return listReadyStock(env.DB,user);
   if (path === '/api/ready-stock' && method === 'POST') return recordCakeLot(request,env.DB,user);
@@ -245,7 +258,15 @@ async function handle(request, env) {
       try { await (await PDFDocument.create()).embedPng(bytes); }
       catch { throw new HttpError(400,'The PNG could not be opened. Export it again and retry.'); }
     } catch(error) { error.field='logo'; throw error; }
-    const id=crypto.randomUUID();
+    const id=crypto.randomUUID(), shop=url.searchParams.get('shop');
+    if(shop) {
+      const brand=shopBrand(shop);
+      ensure(brand && await query(env.DB,'SELECT 1 FROM staff_scopes WHERE staff_id=? AND brand_id=? AND branch_id=?',
+        user.id,brand,shop).first(),'This shop is outside your scope.',403);
+      await env.DB.batch([query(env.DB,'INSERT INTO business_logos VALUES(?,?,?)',id,user.demo,bytes),
+        controlAudit(env.DB,user,'Invoice logo · '+shop,id)]);
+      return output({id});
+    }
     await env.DB.batch([
       query(env.DB,'INSERT INTO business_logos VALUES(?,?,?)',id,user.demo,bytes),
       query(env.DB,`INSERT INTO business_settings(demo,business_name,printer_width,logo_id) VALUES(?,'ACCADIO','A4',?)
@@ -270,6 +291,7 @@ async function handle(request, env) {
     result.ezzuImages=assistant.configured && assistant.images;
     const settings=await query(env.DB,'SELECT * FROM business_settings WHERE demo=?',user.demo).first();
     result.deviceNotifications=settings?.device_notifications!==0;
+    if(['admin','controller'].includes(user.role)) result.printing=await printSettings(env.DB,user);
     if(user.role==='controller')result.settings=settings;
     if(user.role==='admin'){
       result.settings=settings;
@@ -304,12 +326,10 @@ async function handle(request, env) {
   const draftPath=/^\/api\/drafts\/([\w-]+)$/.exec(path);
   if(draftPath && method==='GET') return output(await drafts(env.DB,user,draftPath[1]));
   const docPath=/^\/api\/invoices\/([\w-]+?)(\.pdf)?$/.exec(path);
-  if(method==='GET' && docPath) {
-    const data=await invoice(env.DB,user,docPath[1]);
-    if (!docPath[2]) return output(data);
-    const customLogo=data.document.issuer?.logoId &&
-      await query(env.DB,'SELECT png FROM business_logos WHERE id=? AND demo=?',data.document.issuer.logoId,user.demo).first();
-    return download(await invoicePdf(data,customLogo ? new Uint8Array(customLogo.png) : undefined),'pdf',data.document.invoice_number);
+  if(method==='GET' && docPath && !docPath[2])return output(await invoice(env.DB,user,docPath[1],url.searchParams.get('revision')));
+  const pdfRoute=/^\/api\/order-documents\/([\w-]+)\/(invoice|production|packing)\.pdf$/.exec(path);
+  if(method==='GET' && (pdfRoute || docPath?.[2])){
+    return await serveOrderDocument(request,env,user,url,pdfRoute?.[1]||docPath[1],pdfRoute?.[2]||'invoice',true);
   }
   if(method==='GET' && path==='/api/invoice-report') {
     const report=await invoiceReport(env.DB,user,url.searchParams);
@@ -317,24 +337,39 @@ async function handle(request, env) {
     if (['xlsx','pdf'].includes(format)) return download(await reportBytes(report,format),format,'invoices-'+report.generatedAt.replace(/[:.]/g,'-'));
     return output(report);
   }
-  const print = /^\/print\/([\w-]+)\/(invoice|packing)$/.exec(path);
-  if ((method === 'GET' || method === 'HEAD') && print) {
-    const preferred=await query(env.DB,'SELECT printer_width FROM business_settings WHERE demo=?',user.demo).first();
-    const format=url.searchParams.get('format') ?? (preferred?.printer_width==='76mm' ? 'thermal' : 'a4');
-    if(print[2]==='invoice') {
-      const {document,current}=await invoice(env.DB,user,print[1]);
-      document.money=current;
-      return new Response(method==='HEAD'?null:printOrder(document,'invoice',format,url.origin,true),
-        {headers:{'Content-Type':'text/html; charset=utf-8',...securityHeaders}});
-    }
-    ensure(['admin', 'packing'].includes(user.role), 'Packing access is required.', 403);
-    const order = await detail(env.DB, user, print[1]);
-    ensure(order.state.check?.verifier && order.invoice_number && order.packing_number, 'Verify packing for the current revision first.', 409);
-    return new Response(method === 'HEAD' ? null : printOrder(order, print[2], format, url.origin, user.role === 'admin'), {
-      headers: { 'Content-Type': 'text/html; charset=utf-8', ...securityHeaders }
-    });
-  }
+  const print=/^\/print\/([\w-]+)\/(invoice|production|packing)$/.exec(path);
+  if(print && ['GET','HEAD','POST'].includes(method))
+    return await serveOrderDocument(request,env,user,url,print[1],print[2],false);
   throw new HttpError(404, 'Page not found.');
+}
+function thermalHtml(doc,dimensions,origin,test=false) {
+  const nonce=crypto.randomUUID();
+  return new Response(documentHtml(doc,dimensions,nonce,origin,test),{headers:{
+    ...securityHeaders,'Content-Type':'text/html; charset=utf-8',
+    'Content-Security-Policy':securityHeaders['Content-Security-Policy'].replace("style-src 'self'","style-src 'self' 'nonce-"+nonce+"'")
+  }});
+}
+async function serveOrderDocument(request,env,user,url,id,kind,pdf) {
+  const format=url.searchParams.get('format'),revision=url.searchParams.get('revision');
+  const doc=await getDocument(env.DB,user,id,kind,revision);
+  if(request.method==='HEAD')return new Response(null,{headers:securityHeaders});
+  const dim=printFormat(await printSettings(env.DB,user),format);
+  const version=await digest(JSON.stringify([doc.blocks,doc.logoId,doc.issuerName,dim]));
+  const label=dim.a4?'A4':dim.paper+' mm';
+  if(request.method==='POST'){
+    ensure(request.headers.get('X-Document-Version')===version,'This document changed. Reopen the updated preview.',409);
+    return output({reprint:await recordCopy(env.DB,user,doc,label,'Print')});
+  }
+  if(pdf){
+    const image=doc.logoId&&await query(env.DB,'SELECT png FROM business_logos WHERE id=? AND demo=?',doc.logoId,user.demo).first();
+    doc.reprint=await recordCopy(env.DB,user,doc,label,'PDF');
+    return download(await documentPdf(doc,dim,{logo:image?new Uint8Array(image.png):undefined,origin:url.origin}),
+      'pdf',doc.heading+'-'+kind+'-'+(dim.a4?'A4':dim.paper+'mm'));
+  }
+  doc.version=version;
+  const queryString=url.searchParams.toString();
+  doc.download='/api/order-documents/'+encodeURIComponent(id)+'/'+kind+'.pdf'+(queryString?'?'+queryString:'');
+  return thermalHtml(doc,dim,url.origin);
 }
 function download(bytes,format,name) {
   const mime=format==='pdf'?'application/pdf':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';

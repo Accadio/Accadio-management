@@ -1,5 +1,4 @@
-import logo from '../public/accadio.png';
-import { PDFDocument, rgb } from 'pdf-lib';
+import { PDFDocument } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
 import latin from './fonts/NotoSans-Regular.ttf';
 import malayalam from './fonts/NotoSansMalayalam-Regular.ttf';
@@ -26,67 +25,6 @@ export function workbook(rows) {
     }).join('')}</row>`).join('')}</sheetData></worksheet>`
   };
   return zipSync(Object.fromEntries(Object.entries(files).map(([name,data])=>[name,strToU8(data)])));
-}
-
-export async function customerInvoicePdf(data, image = logo) {
-  const pdf=await PDFDocument.create();
-  const d=data.document;
-  const mark=await pdf.embedPng(image);
-  pdf.setTitle('Customer Invoice '+d.invoice_number);
-  pdf.registerFontkit(fontkit);
-  const [en,ml]=await Promise.all([pdf.embedFont(latin,{subset:true}),pdf.embedFont(malayalam,{subset:true})]);
-  const green=rgb(.075,.25,.18), muted=rgb(.27,.36,.31), rule=rgb(.77,.82,.78);
-  const amount=n=>'INR '+(n/100).toFixed(2);
-  let page,y;
-  function words(value,x,top,width,size=10,color=green) {
-    let left=x;
-    for(const part of String(value).match(/[\u0d00-\u0d7f\u200c\u200d]+|\s+|[^\s\u0d00-\u0d7f\u200c\u200d]+/gu)||[]) {
-      const font=/[\u0d00-\u0d7f]/.test(part)?ml:en;
-      const chunks=font.widthOfTextAtSize(part,size)>width?Array.from(part):[part];
-      for(const chunk of chunks){
-        const w=font.widthOfTextAtSize(chunk,size);
-        if(left+w>x+width){top-=size+4;left=x;}
-        if(chunk.trim())page.drawText(chunk,{x:left,y:top,size,font,color});
-        left+=w;
-      }
-    }
-    return top;
-  }
-  function start(){
-    page=pdf.addPage([595,842]);
-    // Show the white artwork against ink while preserving its transparent square canvas.
-    page.drawRectangle({x:40,y:755,width:136,height:68,color:rgb(.118,.290,.212)});
-    const size=mark.scaleToFit(123,123);
-    page.drawImage(mark,{x:108-size.width/2,y:789-size.height/2,...size});
-    words('CUSTOMER INVOICE',375,789,177,12);words(d.invoice_number,375,766,177,14);
-    page.drawLine({start:{x:40,y:747},end:{x:555,y:747},color:green,thickness:1.2});y=721;
-  }
-  function headings(){
-    page.drawRectangle({x:40,y:y-7,width:515,height:23,color:rgb(.93,.95,.92)});
-    ['Cake / weight','Qty','Unit price','Amount'].forEach((v,i)=>words(v,[46,318,367,468][i],y,95));y-=30;
-  }
-  start();y=words(d.brand_name+' · '+d.booking_name,40,y,515)-24;
-  if(d.issuer?.name) y=words(d.issuer.name,40,y,515,12)-18;
-  if(d.issuer?.address) y=words(d.issuer.address,40,y,515)-16;
-  if(d.issuer?.contact) y=words(d.issuer.contact,40,y,515)-16;
-  y=words('Billed to '+d.state.customer,40,y,515,13)-22;
-  y=words('Order '+d.number+'   ·   Issued '+data.issuedAt.slice(0,10),40,y,515,10,muted)-35;
-  headings();
-  for(const l of d.state.lines){
-    if(y<140){start();headings();}
-    const bottom=words(l.flavour+' · '+l.weight,46,y,255);
-    words(l.quantity,318,y,45);words(amount(l.price),367,y,94);words(amount(l.price*l.quantity),468,y,86);
-    y=bottom-12;page.drawLine({start:{x:40,y},end:{x:555,y},color:rule,thickness:.5});y-=17;
-  }
-  if(y<175)start();
-  for(const [label,n] of [['Delivery',d.state.deliveryCharge],['Discount',d.state.discount],['Total',data.current.total],['Verified payments',data.current.verified],['Balance due',data.current.due]]){
-    words(label,265,y,155,11);words(amount(n),421,y,134,11);y-=23;
-  }
-  if(d.issuer?.paymentDetails) {
-    if(y<120) start();
-    words('Payment details · '+d.issuer.paymentDetails,40,y-14,515,10,muted);
-  }
-  return pdf.save();
 }
 
 // A4 landscape. Repeat column labels after every page break.

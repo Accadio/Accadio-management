@@ -2,25 +2,42 @@ import { ensure, orderTotal, query } from './shared.js';
 import { findOrder } from './orders.js';
 import { pdfTable, workbook } from './exports.js';
 
-export async function invoice(db,user,id) {
+export async function invoice(db,user,id,requestedRevision) {
   ensure(['packing','admin','rider'].includes(user.role),'Invoice access is required.',403);
   const order=await findOrder(db,user,id);
   const row=await query(db,'SELECT * FROM issued_invoices WHERE order_id=?',id).first();
   ensure(row,'This order does not have an issued invoice.',409);
+  ensure(!order.state.shopDispatch,'Shop Dispatch uses the internal slip.',409);
   const document=JSON.parse(row.document);
+  const {results:history}=await query(db,`SELECT revision,at,actor_name, note FROM audit_events WHERE order_id=?
+    AND action='invoice_version' ORDER BY revision ASC,at ASC`,id).all();
+  const versions=history.map(event=>{
+    const {due,reason,state,issuer}=JSON.parse(event.note);
+    return {...event,reason,due,state,issuer};
+  });
+  if(!versions.some(v=>v.revision===row.revision))
+    versions.unshift({revision:row.revision,at:row.issued_at,reason:'Original invoice',due:document.due_at,state:document.state});
+  const latest=versions.at(-1);
+  const chosen=requestedRevision===null||requestedRevision===undefined?latest:versions.find(v=>String(v.revision)===requestedRevision);
+  ensure(chosen,'Invoice version not found.',404);
+  const currentDocument={...document,due_at:chosen.due,created_at:order.created_at,state:chosen.state,
+    branch_id:order.booking_branch,revision:chosen.revision,issuer:chosen.issuer||document.issuer};
   const total=orderTotal(document.state);
   document.money={total,verified:document.verified,due:total-document.verified};
   const receipts=await query(db,`SELECT id,method,kind,amount,verified_at,reference,reported_at,rider_id,reported_by
     FROM customer_ledger WHERE order_id=? ORDER BY reported_at,id`,id).all();
-  const collected=receipts.results.filter(p=>p.kind==='receipt');
+  const entries=receipts.results.filter(p=>!requestedRevision||p.reported_at<=chosen.at)
+    .map(p=>requestedRevision&&p.verified_at>chosen.at?{...p,verified_at:null}:p);
+  const collected=entries.filter(p=>p.kind==='receipt');
   const sum=list=>list.reduce((n,p)=>n+p.amount,0);
-  const paid=sum(collected.filter(p=>p.verified_at))-sum(receipts.results.filter(p=>p.kind==='refund'&&p.verified_at));
-  return {document,issuedAt:row.issued_at,origin:row.origin,revision:row.revision,
-    current:{total,verified:paid,due:total-paid,pending:sum(collected.filter(p=>!p.verified_at))},
-    entries:receipts.results.filter(p=>user.role!=='rider'||p.rider_id===user.id||p.reported_by===user.id)
+  const paid=sum(collected.filter(p=>p.verified_at))-sum(entries.filter(p=>p.kind==='refund'&&p.verified_at));
+  const currentTotal=orderTotal(chosen.state);
+  return {document,currentDocument,issuedAt:row.issued_at,origin:row.origin,revision:chosen.revision,
+    cancelled:order.status==='cancelled',latestRevision:latest.revision, versions:versions.map(({revision,at,reason,actor_name})=>({revision,at,reason,actor_name})),
+    current:{total:currentTotal,verified:paid,due:Math.max(0,currentTotal-paid),pending:sum(collected.filter(p=>!p.verified_at))},
+    entries:entries.filter(p=>user.role!=='rider'||p.rider_id===user.id||p.reported_by===user.id)
       .map(({rider_id,reported_by,...entry})=>entry)};
 }
-export { customerInvoicePdf as invoicePdf } from './exports.js';
 
 export async function invoiceReport(db,user,params) {
   ensure(['packing','admin'].includes(user.role),'Invoice report access is required.',403);
