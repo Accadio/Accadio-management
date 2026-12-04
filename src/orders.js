@@ -2,7 +2,7 @@ import { saveInvoiceSnapshot } from './invoice-snapshot.js';
 import { shopBrand, shopBrandSQL, shopName } from './shops.js';
 import { listFunds } from './funds.js';
 import { drafts } from './drafts.js';
-import { shifts } from './shifts.js';
+import { shifts, shiftSopComplete, pickupChecks } from './shifts.js';
 import { addBusinessDays, businessDate, ensure, integer, ledger, orderTotal, query, rolesIn, textField } from './shared.js';
 
 const packing = rolesIn('packing', 'admin');
@@ -169,7 +169,7 @@ function presentOrder(order, user, payments, events = [], readyEvidence = []) {
       ...record, state: { type: state.type, recipient: state.recipient, contact: state.contact, address: state.address,
         landmark: state.landmark, instructions: state.instructions, dispatch: state.dispatch, delivery: state.delivery,
         deliveryFailure: state.deliveryFailure,
-        lines: state.lines.map(({ id, product, flavour, weight, quantity, shape,unit }) => ({ id,product,flavour,weight,quantity,shape,unit })) },
+        lines: state.lines.map(({ id, product, flavour, weight, quantity, shape,unit,packaging }) => ({ id,product,flavour,weight,quantity,shape,unit,packaging })) },
       money: {...ledger(payments, orderTotal(state), user.id),advance:payments.filter(p=>p.kind==='receipt'&&p.verified_at&&p.is_advance).reduce((sum,p)=>sum+p.amount,0)},
       payments: payments.filter(payment => payment.rider_id === user.id || payment.reported_by === user.id),
       events: events.filter(event => ['assign', 'reassign', 'accept_pickup', 'out', 'arrive', 'deliver', 'fail', 'return_pending', 'return', 'complete'].includes(event.action)),
@@ -200,6 +200,32 @@ export async function reportOrders(db,user,from,until){
     query(db,"SELECT p.* FROM customer_ledger p JOIN active_orders o ON o.id=p.order_id WHERE "+where+" AND ?<>'production'",...args,user.role)]);
   const byOrder=Object.groupBy(payments.results,p=>p.order_id);
   return orders.results.map(o=>presentOrder({...o,state:JSON.parse(o.state)},user,byOrder[o.id]||[]));
+}
+export async function ownerDailyLedger(db,user,day,{brand,branch,counter}) {
+  ensure(user.role==='admin','Admin access is required.',403);
+  const {results}=await query(db,`WITH allowed AS (
+    SELECT o.* FROM active_orders o WHERE ${scoped}
+      AND (?='' OR o.brand_id=?) AND (?='' OR o.branch_id=?) AND (?='' OR o.booking_branch=?)
+      AND coalesce(json_extract(o.state,'$.shopDispatch'),0)=0
+  ), balances AS (
+    SELECT o.id,
+      sum(CASE WHEN p.verified_at IS NOT NULL THEN (CASE p.kind WHEN 'receipt' THEN p.amount WHEN 'refund' THEN -p.amount ELSE 0 END) ELSE 0 END) AS paid,
+      sum(CASE WHEN date(p.verified_at,'+330 minutes')=? THEN (CASE p.kind WHEN 'receipt' THEN p.amount WHEN 'refund' THEN -p.amount ELSE 0 END) ELSE 0 END) AS collected,
+      sum(CASE WHEN p.verified_at IS NOT NULL AND p.method='cash' AND p.rider_id IS NOT NULL
+        THEN (CASE p.kind WHEN 'receipt' THEN p.amount WHEN 'handover' THEN -p.amount ELSE 0 END) ELSE 0 END) AS riderCash
+    FROM allowed o LEFT JOIN customer_ledger p ON p.order_id=o.id GROUP BY o.id
+  )
+  SELECT o.booking_branch AS shop,o.brand_id,b.name,
+    sum(EXISTS(SELECT 1 FROM audit_events a WHERE a.order_id=o.id AND a.action='deliver' AND date(a.at,'+330 minutes')=?)) AS deliveries,
+    sum(EXISTS(SELECT 1 FROM audit_events a WHERE a.order_id=o.id AND a.action='return' AND date(a.at,'+330 minutes')=?)) AS returned,
+    sum(p.collected) AS collections,sum(p.riderCash) AS riderCash,
+    sum(CASE WHEN o.invoice_number IS NOT NULL AND o.status NOT IN ('draft','cancelled')
+      THEN max(0,coalesce((SELECT sum(json_extract(value,'$.price')*json_extract(value,'$.quantity')) FROM json_each(o.state,'$.lines')),0)
+        +coalesce(json_extract(o.state,'$.deliveryCharge'),0)-coalesce(json_extract(o.state,'$.discount'),0)-p.paid) ELSE 0 END) AS outstanding
+    FROM allowed o JOIN branches b ON b.id=o.booking_branch JOIN balances p ON p.id=o.id
+    GROUP BY o.booking_branch,o.brand_id,b.name ORDER BY b.name`,
+    user.id,user.role,user.id,brand,brand,branch,branch,counter,counter,day,day,day).all();
+  return results.map(row=>({...row,name:shopName(row.shop,row.name)}));
 }
 export async function workspace(db, user) {
   const today = businessDate();
@@ -707,9 +733,10 @@ export async function changeOrder(db, user, id, data, retry=true) {
       break;
     case 'pack':
       assertAction(packing, ['ready'], user, order);
-      ensure(data.checked === true && !state.needsAck && state.lines.every(line => line.ready), 'Confirm the cake, packaging and released batch checks.');
+      ensure((data.checked === true || ['packingItems','packingMaterials','packingHandover'].every(key=>data[key]===true)) && !state.needsAck && state.lines.every(line => line.ready), 'Confirm the cake, packaging and released batch checks.');
       ensure(!state.check?.packerId, 'Packing checks are already recorded.', 409);
-      state.check = { packer: user.name, packerId: user.id, revision: order.revision, packedAt: at };
+      state.check = { packer: user.name, packerId: user.id, revision: order.revision, packedAt: at,
+        checklist:{items:data.packingItems===true,materials:data.packingMaterials===true,handover:data.packingHandover===true} };
       note = 'Cake and packaging checked against revision ' + order.revision + '.';
       break;
     case 'ack_packing':
@@ -777,6 +804,9 @@ export async function changeOrder(db, user, id, data, retry=true) {
       shift=await query(db,`SELECT s.id,s.version,s.phone_id,s.vehicle_id,v.label AS vehicle FROM rider_shifts s
         JOIN shift_assets v ON v.id=s.vehicle_id WHERE s.rider_id=? AND s.branch_id=? AND s.ended_at IS NULL`,user.id,order.branch_id).first();
       ensure(shift,'Start a shift at '+order.branch_name+' with the company phone and vehicle before accepting pickup.',409);
+      ensure(await shiftSopComplete(db,shift.id),'Complete the checklist under My Shift before accepting pickup.',409);
+      ensure(pickupChecks.every(key=>data[key]===true),'Confirm each pickup check for this order.');
+      state.dispatch.pickupChecklist=Object.fromEntries(pickupChecks.map(key=>[key,true]));
       Object.assign(state.dispatch,{shiftId:shift.id,phoneId:shift.phone_id,vehicleId:shift.vehicle_id,actualVehicle:shift.vehicle});
       state.dispatch.pickedUpAt = at;
       state.dispatch.pickedUpBy = user.name;

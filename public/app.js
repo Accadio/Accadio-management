@@ -8,7 +8,7 @@ const notice = document.querySelector('#notice');
 const names = { admin: 'Admin', packing: 'Packing', production: 'Production', rider: 'Delivery Riders',controller:'Web Controller' };
 const eventLabels = {
   invoice_version:'Invoice version saved',document_invoice:'Customer Invoice copy',
-  document_production:'Production Slip copy',document_packing:'Packing & Delivery Slip copy',
+  document_production:'Production Slip copy',document_packing:'Packing Slip copy',document_delivery:'Delivery Slip copy',
   create:'Order created', submit:'Submitted to Production', accept:'Accepted by Production', line_ready:'Preparation recorded',
   shop_check:'Items checked', branch_send:'Shop dispatch recorded', shop_complete:'Shop dispatch completed',
   pack:'Packing checked', verify:'Packing verified', ack_packing:'Packing handoff acknowledged',
@@ -24,7 +24,7 @@ const statusNames = {
   out: 'Dispatched', arrived: 'Arrived', delivered: 'Delivered', completed: 'Completed', failed: 'Delivery Failed',
   return_pending: 'Return Pending', returned: 'Returned', cancelled: 'Cancelled'
 };
-const documentTitles={invoice:'Customer Invoice',production:'Production Slip',packing:'Packing & Delivery Slip'};
+const documentTitles={invoice:'Customer Invoice',production:'Production Slip',packing:'Packing Slip',delivery:'Delivery Slip'};
 const types = { delivery: 'Delivery', pickup: 'Counter Pickup', branch: 'Shop Dispatch' };
 const glyphs = {
   search: '<circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/>',
@@ -515,7 +515,7 @@ function orderTable(orders, options = {}) {
   }
   return `<div class="table-scroll mobile-records order-records"><table><thead><tr><th>Order</th><th>${prod ? 'Items' : shop?'Destination shop':'Customer / brand'}</th><th>Due</th><th>Status</th><th>${prod ? 'Maker' : shop?'Sending shop':'Balance'}</th></tr></thead>
     <tbody>${orders.map(order => `<tr data-order-row="${esc(order.id)}"><td data-label="Order">${orderLink(order)}${invoiceLink(order)}<span class="row-secondary">${types[order.state.type]}</span>
-    ${prod && !['draft','cancelled'].includes(order.status)?'<div class="line-actions">'+documentLinks(order,'production',true)+'</div>':''}</td>
+    ${prod && !['draft','cancelled'].includes(order.status)?'<div class="line-actions document-actions" aria-label="Production Slip"><span>Production Slip</span>'+documentLinks(order,'production',true)+'</div>':''}</td>
     <td data-label="${prod ? 'Items' : shop?'Destination shop':'Customer / brand'}">${esc(prod ? order.state.lines.map(line => line.product ? line.quantity+' '+line.unit+' · '+line.product : line.flavour + ' · ' + line.weight + ' × ' + line.quantity).join(', ') : shop?order.booking_name:order.state.customer ?? order.state.recipient)}
     <span class="row-secondary">${esc(prod ? order.branch_name : order.brand_name)}</span></td><td data-label="Due">${fmtTime(order.due_at)}${order.due_at.startsWith(context.today) ? '' : '<span class="row-secondary">' + esc(order.due_at.slice(0,10)) + '</span>'}</td>
     <td data-label="Status">${status(order)}<span class="row-secondary">${esc(nextAction(order))}</span>${branchOutstanding(order)}
@@ -631,7 +631,7 @@ function analytics() {
   const values=(days,measure)=>days.map(d=>(groups[d]||[]).reduce((n,o)=>n+Number(measure(o)),0));
   const points=(v,max)=> (v.length===1?[v[0],v[0]]:v).map((n,i,a)=> (3+294*i/(a.length-1))+','+(54-48*n/max)).join(' ');
   const title=headings('Reports & Analytics','Current totals grouped by order due date · '+dates[0]+' to '+dates.at(-1));
-  const actions='<div class="line-actions report-actions">'+exports+(user.role==='admin'?button('Save report file','save-report'):'')+savedReports+'</div>';
+  const actions='<div class="line-actions report-actions">'+exports+(user.role==='admin'?button('Save report file','save-report')+orderPdfLink(true):'')+savedReports+'</div>';
   if(![...dates,...prior].some(d=>groups[d]))return title+controls+actions+empty('No matching orders in either period.');
   const cards=metrics.map(([name,measure,currency])=>{
     const v=values(dates,measure),total=v.reduce((a,b)=>a+b,0);
@@ -755,11 +755,11 @@ async function loadControl(target,force=false){
   }
 }
 function printingPanel(){
-  const {paper=80,margin=3,usable=72}=context.printing||{};
+  const {paper=76,margin=3,usable=68}=context.printing||{};
   const sampleLinks=Object.entries(documentTitles).map(([kind,label])=>
     '<a class="btn secondary" target="_blank" rel="noopener" href="/print/test-page/'+kind+'">'+esc(label)+' preview / test print</a>').join('');
   return '<section class="panel panel-body"><form id="thermal-settings" class="form"><h2>Thermal Printing</h2>'+
-    select('Paper width','paper',[[58,'58 mm'],[80,'80 mm']],paper)+
+    select('Paper width','paper',[[58,'58 mm'],[76,'76 mm'],[80,'80 mm']],paper)+
     text('Usable print width (mm)','usable','type="number" min="35" step=".1" required value="'+usable+'"')+
     text('Margin on each side (mm)','margin','type="number" min="2" max="8" step=".1" required value="'+margin+'"')+
     '<p class="feedback" hidden></p><button class="btn primary" type="submit">Save printing settings</button></form>'+
@@ -821,6 +821,12 @@ function controllerView(){
     button('Test Ezzu connection','control-ezzu')+'</section><section class="panel panel-body"><h2>Needs attention</h2>'+items+'</section>';
 }
 
+function orderPdfLink(owner=false) {
+  const params=new URLSearchParams({day:filters.day||context.today,brand:selectedBrand||'',branch:selectedBranch||'',counter:filters.counter||'',
+    ...(!owner&&{status:filters.state||'',q:filters.q||'',time:filters.time||'',weight:filters.weight||''})});
+  return '<a class="btn secondary" href="/api/'+(owner?'daily-owner':'todays-orders')+'.pdf?'+esc(params.toString())+'">'+
+    (owner?'Download Daily Owner PDF':'Download Today’s Orders PDF')+'</a>';
+}
 function view() {
   if(controller())return controllerView();
   const orders = allOrders();
@@ -835,7 +841,7 @@ function view() {
     const visible=applyFilters(rows.filter(o=>!o.state.archive || filters.includeArchive || filters.q));
     return headings(title,current==='branch'?'Track goods sent between shops.':prod?'Review cake lines, batches and maker assignments.':'Find customer orders by date, status or booking details.') +
       (current==='branch'&&canPack()?button('+ New Shop Dispatch','new-branch','primary'):'')+
-      listPart(current==='branch'?'Dispatch records':'Order records',visible,{production:prod,filters:tableFilters(prod)})+
+      listPart(current==='branch'?'Dispatch records':'Order records',visible,{production:prod,filters:tableFilters(prod),extra:current==='orders'?orderPdfLink():''})+
       (current==='branch'&&user.role==='admin'?shopTotals(visible):'');
   }
   if (current === 'delivery') {
@@ -1271,7 +1277,7 @@ function funds(order,promotedPayment) {
 function documentLinks(order,kind,onlyThermal=false,revision='') {
   const id=encodeURIComponent(order.id), base='/print/'+id+'/'+kind, pdf='/api/order-documents/'+id+'/'+kind+'.pdf';
   const args=revision?'revision='+encodeURIComponent(revision)+'&amp;':'';
-  const printLabel=kind==='production'?'Print Production Slip':kind==='packing'?'Print Packing & Delivery Slip':'Print';
+  const printLabel='Print Thermal';
   return '<a class="btn secondary" href="'+base+'?'+args+'format=thermal" target="_blank" rel="noopener">'+esc(printLabel)+'</a>'+
     '<a class="btn secondary" href="'+pdf+'?'+args+'format=thermal" download>Download PDF</a>'+
     (onlyThermal?'':'<a class="btn secondary" href="'+base+'?'+args+'format=a4" target="_blank" rel="noopener">Print A4</a>'+
@@ -1280,12 +1286,14 @@ function documentLinks(order,kind,onlyThermal=false,revision='') {
 function documents(order) {
   const invoice=order.state.type!=='branch'&&invoiceLink(order);
   const production=['production','packing','admin'].includes(user.role) && !['draft','cancelled'].includes(order.status);
-  const packing=(canPack()||user.role==='rider') && (['ready','verified','assigned','picked_up','out','arrived','delivered','completed','failed','returned','return_pending'].includes(order.status) ||
+  const delivery=(canPack()||user.role==='rider')&&order.state.type==='delivery'&&order.rider_id&&order.state.dispatch?.assignedAt;
+  const packing=canPack() && (['ready','hold','verified','assigned','picked_up','out','arrived','delivered','completed','failed','returned','return_pending'].includes(order.status) ||
     order.state.shopDispatch&&order.state.lines.some(line=>line.preparedQuantity>0));
   const sections=[
-    invoice?'<div><h4>Customer Invoice</h4><div class="line-actions">'+invoice+documentLinks(order,'invoice')+'</div></div>':'',
-    production?'<div><h4>Production Slip</h4><div class="line-actions">'+documentLinks(order,'production',true)+'</div></div>':'',
-    packing?'<div><h4>Packing &amp; Delivery Slip</h4><div class="line-actions">'+documentLinks(order,'packing',true)+'</div></div>':''
+    invoice?'<div><h4>Customer Invoice</h4><div class="line-actions document-actions">'+invoice+documentLinks(order,'invoice')+'</div></div>':'',
+    production?'<div><h4>Production Slip</h4><div class="line-actions document-actions">'+documentLinks(order,'production',true)+'</div></div>':'',
+    packing?'<div><h4>Packing Slip</h4><div class="line-actions document-actions">'+documentLinks(order,'packing',true)+'</div></div>':'',
+    delivery?'<div><h4>Delivery Slip</h4><div class="line-actions document-actions">'+documentLinks(order,'delivery',true)+'</div></div>':''
   ].join('');
   return sections?'<section class="details-section"><h3>Documents</h3>'+sections+'</section>':'';
 }
@@ -1357,14 +1365,22 @@ function showOrder(order) {
         ${event.action==='invoice_version' && canPack() ? '<div class="line-actions">'+documentLinks(order,'invoice',true,String(event.revision))+'</div>':
           event.action==='document_production' && user.role!=='rider' && !['draft','cancelled'].includes(order.status) ?
             '<div class="line-actions">'+documentLinks(order,'production',true)+'</div>':
+          event.action==='document_delivery' && (canPack() || user.role==='rider') ? '<div class="line-actions">'+documentLinks(order,'delivery',true)+'</div>':
           event.action==='document_packing' && canPack() && ['ready','verified','assigned','picked_up','out','arrived','delivered','completed','failed','returned','return_pending'].includes(order.status) ?
             '<div class="line-actions">'+documentLinks(order,'packing',true)+'</div>':''}</li>`).join('')}
       </ul>` : empty('No history is available for your workspace.')}</details>`,'order');
 }
 async function openOrder(id) {
-  openDialog('Order', '<p>Loading order…</p>');
-  try { showOrder(await api('/api/orders/' + encodeURIComponent(id))); }
-  catch (error) { if (!tv.isActive() && !tvPending && error.name !== 'AbortError') openDialog('Order', `<p class="feedback">${esc(error.message)}</p>`); }
+  openDialog('Order', '<p data-opening-order="'+esc(id)+'" role="status">Loading order…</p>');
+  const placeholder=dialog.querySelector('[data-opening-order]');
+  try {
+    const order=await api('/api/orders/'+encodeURIComponent(id),{signal:AbortSignal.timeout(12000)});
+    if(dialog.open&&placeholder.isConnected)showOrder(order);
+  } catch(error) {
+    if(dialog.open&&placeholder.isConnected&&!tv.isActive()&&!tvPending&&error.name!=='AbortError')
+      openDialog('Order','<p class="feedback">'+esc(error.name==='TimeoutError'?'The order took too long to load.':error.message)+'</p>'+
+        (error.status!==404?button('Retry','order:'+esc(id),'secondary'):''));
+  }
 }
 function newLine(index) {
   return `<fieldset class="cake-line"><legend>Cake ${index}</legend><div class="quick-grid">
@@ -1594,6 +1610,7 @@ function actionForm(action, itemId) {
     }
     fields += select(role === 'production' ? 'Production employee' : 'Delivery rider','staffId',options,line?.assigneeId,true);
   }
+  if (action === 'accept_pickup') fields += pickupFields.map(([key,label])=>check(label,key,'required')).join('');
   if (action === 'edit_booking') {
     const state = order.state;
     fields += text('Due date','dueDate','type="date" required value="'+esc(order.due_at.slice(0,10))+'"') +
@@ -1628,7 +1645,9 @@ function actionForm(action, itemId) {
     (line.quantity-(line.preparedQuantity||0))+'" required')+fields;
   if (action === 'correct_preparation') fields += text('Batch reference','batch','maxlength="90" value="'+esc(line.batch)+'"')+
     '<label>Ingredient lots / actual use<textarea name="ingredients" maxlength="500">'+esc(line.ingredients)+'</textarea></label>';
-  if (action === 'pack' || action === 'verify') fields += check('I checked the current revision, flavour, weight, quantity, inscription, design, accessories, packaging, batch and quality release','checked','required');
+  if(action==='pack') fields+=check('Item count, flavour, weight and inscription verified','packingItems','required')+
+    check('Packaging and accessories checked','packingMaterials','required')+check('Batch, quality release and handover readiness checked','packingHandover','required');
+  if (action === 'verify') fields += check('I checked the current revision, flavour, weight, quantity, inscription, design, accessories, packaging, batch and quality release','checked','required');
   if (action === 'fail') fields += select('Failure category','failureType',
     ['No answer','Wrong address','Customer refused','Damage','Other'].map(label=>[label,label]));
   if (action === 'assign' || action === 'reassign') fields +=
@@ -1747,7 +1766,7 @@ async function upload(file, kind) {
 async function submitAction(form, submitter) {
   const { action, item, request, version, workVersion } = form.dataset;
   const data = Object.fromEntries(new FormData(form));
-  for (const key of ['checked','confirmed','checks','qc']) data[key] = data[key] === 'on';
+  for (const key of ['checked','confirmed','checks','qc','packingItems','packingMaterials','packingHandover',...pickupFields.map(([key])=>key)]) data[key] = data[key] === 'on';
   for(const k of ['quantity','short'])if(k in data)data[k]=Number(data[k]);
   if (data.amount) data.amount = paise(data.amount);
   if (data.photo?.size) {
@@ -1786,7 +1805,7 @@ async function refresh(quiet = false) {
     if(controller() && ['home','alerts','sync','operations'].includes(current) && Date.now()-lastControlRefresh>30000)
       void loadControl(current,true);
     document.querySelector('#sync-warning')?.remove();
-    if(current==='invoices')void loadInvoices();
+    if(current==='invoices')void loadInvoices(false,next.orders);
     if(current==='stock'&&!dialog.open)void loadStock();
     if (quiet && JSON.stringify(next) === JSON.stringify(context)) {
       if (renderQueued && !dialog.open) { renderQueued = false; render({ preserve:true }); }
@@ -1873,7 +1892,7 @@ function nav(target) {
     render({ slide:true });
     revealWorkspace();
     if(controller())void loadControl(target);
-    if(target==='invoices')void loadInvoices();
+    if(target==='invoices')void loadInvoices(true);
     if (target === 'stock') void loadStock();
     document.querySelector('#content h1')?.setAttribute('tabindex','-1');
     document.querySelector('#content h1')?.focus();
@@ -1958,6 +1977,7 @@ document.addEventListener('click', async event => {
       case 'reserve-lot': reserveLot(params[0]); break;
       case 'nav': nav(params[0]); break;
       case 'filter': nav('orders'); filters = { state: params[0], day: params[1] === 'all' ? '' : context.today }; render(); break;
+      case 'invoice-retry': await loadInvoices(true);break;
       case 'clear-filters': filters = {}; render(); if(current==='invoices')void loadInvoices();break;
       case 'dispatch-order': {
         const order = await api('/api/orders/'+encodeURIComponent(params[0]));
@@ -2004,7 +2024,7 @@ document.addEventListener('click', async event => {
         render({preserve:true});
         app.querySelector(menuOpen ? '.mobile-nav-close' : '.menu-button')?.focus({preventScroll:true});
         break;
-      case 'refresh': await refresh(); if(controller())await loadControl(current,true); if (current === 'stock') await loadStock(); break;
+      case 'refresh': await refresh(); if(controller())await loadControl(current,true); if (current === 'stock') await loadStock(); if (current==='invoices')await loadInvoices(true); break;
       case 'signout':
         await api('/api/sign-out',{data:{}});
         await signedOut();
@@ -2227,6 +2247,11 @@ function newFund() {
     ${select('Receipt method','method',paymentOptions)}${text('Company receipt reference','reference','required maxlength="120"')}
     <p class="feedback" hidden></p><button class="btn primary" type="submit">Record advance</button></form>`);
 }
+const sopFields=[['phoneUsable','Company phone selected and usable'],['vehicleSelected','Vehicle selected'],
+  ['boxClean','Delivery box clean'],['vehicleFuelChecked','Vehicle condition and fuel checked'],
+  ['handoversReviewed','Pending deliveries and cash handovers reviewed']];
+const pickupFields=[['pickupSlip','Delivery slip matches this order'],['pickupItems','Items and accessories match the slip'],
+  ['pickupAddress','Address and recipient match the slip'],['pickupAmount','Collection amount matches the slip']];
 function shiftView() {
   const s=context.shifts;
   const rows=s.records.filter(r=>!selectedBranch || r.branch_id===selectedBranch);
@@ -2243,7 +2268,7 @@ function shiftView() {
   const delivered=context.orders.filter(o=>o.state.delivery?.at && new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata'}).format(new Date(o.state.delivery.at))===context.today).length;
   return headings('My Shift',active?esc(active.phone)+' · '+esc(active.vehicle):'Choose your company phone and vehicle before starting.')+
     `<section class="panel"><div class="panel-head"><div><h2>${active?'On shift':'Off shift'}</h2>${active?'<p>Started '+fmtTime(active.started_at)+' IST · <span data-elapsed="'+esc(active.started_at)+'"></span></p>':''}</div>
-    <div class="line-actions">${active?button('Swap assets','shift:swap')+button('End shift','shift:end','primary'):button('Start shift','shift:start','primary')}</div></div>
+    <div class="line-actions">${active?button(sopFields.every(([key])=>active.sop?.[key])?'Review shift checklist':'Complete shift checklist','shift:sop','secondary')+button('Swap assets','shift:swap')+button('End shift','shift:end','primary'):button('Start shift','shift:start','primary')}</div></div>
     <div class="panel-body detail-grid">${rowBox('Open deliveries',String(outstanding))}${rowBox('Delivered today',String(delivered))}${rowBox('Cash to hand over',money(held))}</div></section>
     ${current==='shift'?'<section class="panel"><div class="panel-head"><h2>Shift history</h2></div>'+table+'</section>':''}`;
 }
@@ -2251,15 +2276,18 @@ function shiftForm(action,assetId) {
   const s=context.shifts, asset=s.assets.find(a=>a.id===assetId), active=s.records.find(r=>!r.ended_at);
   const branchList=uniqueBy(context.scopes,'branch_id').map(x=>[x.branch_id,x.branch]);
   const admin=user.role==='admin', branchId=asset?.branch_id||(!admin&&active?.branch_id)||selectedBranch||'';
-  const title={start:'Start shift',swap:'Swap assets',end:'End shift',add:'Add asset',retire:'Retire asset',rename:'Rename asset'}[action];
+  const title={start:'Start shift',sop:'Save shift checklist',swap:'Swap assets',end:'End shift',add:'Add asset',retire:'Retire asset',rename:'Rename asset'}[action];
   let fields=select('Branch','branchId',[['','Choose branch'],...branchList],branchId);
   if(admin) {
     if(action==='add')fields+=select('Asset type','kind',[['phone','Company phone'],['vehicle','Vehicle']]);
     if(action!=='retire')fields+=text('Asset label / registration','label','required maxlength="100" value="'+esc(asset?.label||'')+'"');
     else fields+='<p>Retire '+esc(asset.label)+' from future shifts?</p>';
   } else {
-    if(action!=='end')fields+=select('Company phone','phoneId',[])+select('Vehicle','vehicleId',[]);
-    if(action!=='start')fields+=area(action==='swap'?'Reason for swap':'Handover for open deliveries','reason',action==='swap'?'required maxlength="400"':'maxlength="400"');
+    if(['start','swap'].includes(action))fields+=select('Company phone','phoneId',[])+select('Vehicle','vehicleId',[]);
+    if(['swap','end'].includes(action))fields+=area(action==='swap'?'Reason for swap':'Handover for open deliveries','reason',action==='swap'?'required maxlength="400"':'maxlength="400"');
+    if(['start','sop'].includes(action))fields+='<fieldset class="form"><legend>Shift checklist</legend>'+sopFields.map(([key,label])=>check(label,key,active?.sop?.[key]?'checked':'')).join('')+
+      '<label>Issue to report (optional)<textarea name="issue" maxlength="400">'+esc(active?.sop?.issue||'')+'</textarea></label></fieldset>'+
+      (active?.sop?.checkedAt?'<p>Last saved by '+esc(active.sop.checkedBy)+' · '+fmtStamp(active.sop.checkedAt)+'</p>':'');
     fields+='<p>'+s.orders.reduce((n,r)=>n+r.outstanding,0)+' open deliveries · '+money(s.cash.reduce((n,r)=>n+r.held,0))+' cash to hand over</p>';
   }
   openDialog(title,`<form id="shift-form" data-request="${crypto.randomUUID()}" data-action="${action}" data-asset="${esc(assetId||'')}" data-shift="${esc(active?.id||'')}" data-version="${active?.version||0}" class="form">${fields}
@@ -2281,6 +2309,7 @@ function shiftOptions(form) {
 }
 async function submitShift(form) {
   const data=Object.fromEntries(new FormData(form));
+  for(const [key] of sopFields)data[key]=data[key]==='on';
   await api('/api/shifts',{data:{...data,branchId:form.elements.branchId.value,requestId:form.dataset.request,
     action:form.dataset.action,assetId:form.dataset.asset,shiftId:form.dataset.shift,version:Number(form.dataset.version)}});
   dialog.close();await refresh();toast('Saved.');
@@ -2292,18 +2321,13 @@ async function openInvoice(id,trigger,previousPanel=null) {
   const fromOrder=dialog.open && (dialog.querySelector('.detail-top') || dialog.dataset.returnOrder);
   const data=await api('/api/invoices/'+encodeURIComponent(id));
   if(tvPending||tv.isActive()||(previousPanel && (!dialog.open || !previousPanel.isConnected)))return;
-  const d=data.currentDocument||data.document,m=data.current;
-  openDialog(esc(d.invoice_number),`<section class="details-section" data-invoice="${esc(id)}">${d.issuer?.logoId||!d.branch_id||d.branch_id==='central'?brand(d.issuer?.logoId??null):''}<h3>Customer Invoice</h3>
-    ${d.issuer ? [d.issuer.name,d.issuer.address,d.issuer.contact,d.issuer.paymentDetails].filter(Boolean).map(value=>'<p>'+esc(value)+'</p>').join('') : ''}
-    <p>${esc(d.state.customer)} · ${esc(d.brand_name)}</p>
-    <p class="row-secondary">${esc(d.number)} · ${esc(d.booking_name)} · Booked ${fmtStamp(d.created_at||data.issuedAt)} · Due ${fmtStamp(d.due_at)}</p>
-    <table><thead><tr><th>Cake</th><th>Qty</th><th>Unit price</th><th>Amount</th></tr></thead><tbody>${d.state.lines.map(l=>`<tr><td><strong>${esc(l.product||l.flavour)}</strong><span class="row-secondary">${[l.product&&l.flavour!==l.product?l.flavour:'',l.weight,l.shape].filter(Boolean).map(esc).join(' · ')}</span>
-    ${[l.inscription&&'Cake message · '+l.inscription,l.design,l.accessories&&'Add-ons · '+l.accessories].filter(Boolean).map(x=>'<span class="row-secondary">'+esc(x)+'</span>').join('')}</td><td>${l.quantity}</td><td>${money(l.price)}</td><td>${money(l.price*l.quantity)}</td></tr>`).join('')}</tbody></table>
-    <div class="detail-grid">${rowBox('Delivery charge',money(d.state.deliveryCharge))}${rowBox('Discount',money(d.state.discount))}${rowBox('Invoice amount',money(m.total))}${rowBox('Balance due',money(m.due))}${rowBox('Verified receipts',money(m.verified))}${rowBox('Pending verification',money(m.pending))}</div>
+  const d=data.currentDocument||data.document;
+  openDialog(esc(d.invoice_number),`<section class="details-section" data-invoice="${esc(id)}">
+    <div class="line-actions">${documentLinks({id},'invoice')}${button('View order','order:'+esc(id))}</div>
+    ${data.previewHtml}
+    <details><summary>Payment entries</summary>
     ${data.entries.map(p=>`<div class="info-block"><strong>${p.kind==='handover'?'Cash handover':p.kind==='refund'?'Company refund':esc(p.method.toUpperCase())+' receipt'} · ${money(p.amount)}</strong><span>${p.verified_at?'Verified':'Pending'} · ${esc(p.reference)}</span></div>`).join('')}
-    <h4>${m.due<=0?'Paid':m.verified>0?'Part Paid':'Balance Due'} · Revision ${data.revision}</h4>
-    <div class="line-actions">${documentLinks({id},'invoice')}
-    ${button('View order','order:'+esc(id))}</div>
+    </details>
     ${data.versions?.length>1?'<details><summary>Invoice versions</summary>'+data.versions.map(v=>'<div class="info-block"><strong>Revision '+v.revision+'</strong><span>'+esc(v.reason)+'</span>'+
       '<div class="line-actions">'+documentLinks({id},'invoice',true,String(v.revision))+'</div></div>').join('')+'</details>':''}</section>`);
   dialog.classList.add('invoice-drawer');dialog.scrollTop=0;
@@ -2313,30 +2337,42 @@ async function openInvoice(id,trigger,previousPanel=null) {
     dialog.animate([{transform:'translateX(32px)',clipPath:'inset('+Math.max(0,Math.min(innerHeight*.85,r.y))+'px 0 0 0)',opacity:.45},{transform:'none',clipPath:'inset(0)',opacity:1}],motion.drawer);
   }
 }
-let reportData=null,reportKey='',reportRequest=0;
+let reportData=null,reportKey='',invoiceRefresh=null,invoiceLoadError='';
 function reportQuery() {return new URLSearchParams({...filters,branch:selectedBranch,brand:selectedBrand}).toString();}
-async function loadInvoices() {
-  const key=reportQuery(),request=++reportRequest;
+async function loadInvoices(force=false,orders=context.orders) {
+  const key=reportQuery();
+  const token=JSON.stringify([user.id,key,orders.map(order=>[order.id,order.version])]);
+  if(!force&&invoiceRefresh?.token===token)return;
+  invoiceRefresh?.controller.abort();
+  const controller=new AbortController(), refresh={token,controller};
+  invoiceRefresh=refresh;
+  const timer=setTimeout(()=>controller.abort(),12000);
   try {
-    const result=await api('/api/invoice-report?'+key);
-    if(request===reportRequest&&current==='invoices'&&key===reportQuery()){
-      const changed=JSON.stringify(result.rows)!==JSON.stringify(reportData?.rows)||key!==reportKey;
-      reportKey=key;reportData=result;if(changed)render({preserve:true});
+    const result=await api('/api/invoice-report?'+key,{signal:controller.signal});
+    if(invoiceRefresh===refresh&&current==='invoices'&&key===reportQuery()){
+      const changed=JSON.stringify(result.rows)!==JSON.stringify(reportData?.rows)||key!==reportKey||invoiceLoadError;
+      reportKey=key;reportData=result;invoiceLoadError='';if(changed)render({preserve:true});
     }
-  } catch(error){if(error.name!=='AbortError'&&!tv.isActive())toast(error.message);}
+  } catch(error) {
+    if(invoiceRefresh===refresh&&current==='invoices'&&key===reportQuery()&&!tv.isActive()){
+      invoiceLoadError=error.name==='AbortError'?'The invoice report took too long.':error.message;
+      render({preserve:true});
+    }
+  } finally {clearTimeout(timer);}
 }
 function invoiceView() {
   const fields=`<form id="filter-form" class="filters">${text('From','from','type="date" value="'+esc(filters.from)+'"')}${text('Until','until','type="date" value="'+esc(filters.until)+'"')}
     ${select('Payment status','status',[['','All'],['due','Due'],['paid','Paid'],['pending','Pending verification']],filters.status)}
-    ${select('Receipt method','method',[['','All methods'],...paymentOptions],filters.method)}${text('Invoice / reference','ref','value="'+esc(filters.ref)+'"')}
+    ${select('Receipt method','method',[['','All methods'],...paymentOptions],filters.method)}${text('Invoice, order, customer or receipt','ref','value="'+esc(filters.ref)+'"')}
     ${select('Booking counter','counter',[['','All booking locations'],...uniqueBy(context.scopes,'branch_id').map(s=>[s.branch_id,s.branch])],filters.counter)}
     <button class="btn primary" type="submit">Apply</button>${button('Clear','clear-filters','ghost')}</form>`;
   const r=reportKey===reportQuery()?reportData:null;
   const exports=r?'<div class="line-actions report-actions">'+['pdf','xlsx'].map(f=>'<a class="btn secondary" href="/api/invoice-report?'+esc(reportQuery())+'&amp;format='+f+'">'+(f==='pdf'?'Export PDF':'Export Excel (.xlsx)')+'</a>').join('')+'</div>':'';
-  return headings('Invoice report','Issued documents and current verified balances.')+fields+exports+(r?
+  return headings('Invoice report','Issued documents and current verified balances.')+fields+exports+
+    (invoiceLoadError?'<div class="line-actions" role="status">'+esc(invoiceLoadError)+button('Retry','invoice-retry')+'</div>':'')+(r?
     `<div class="metrics">${Object.entries({total:'Billed',paid:'Verified paid',pending:'Pending verification',due:'Due'}).map(([k,label])=>metric('money',label,money(r.totals[k]),'')).join('')}</div>
     <section class="panel"><div class="panel-head"><h2>${r.rows.length} invoice${r.rows.length===1?'':'s'}</h2></div>
-    ${r.rows.length?'<div class="table-scroll mobile-records"><table><thead><tr><th>Invoice</th><th>Order</th><th>Issued</th><th>Paid</th><th>Due</th></tr></thead><tbody>'+r.rows.map(o=>'<tr><td data-label="Invoice">'+invoiceLink({id:o.order_id,invoice_number:o.number})+'</td><td data-label="Order">'+esc(o.reference)+'</td><td data-label="Issued">'+fmtStamp(o.issued_at)+'</td><td data-label="Paid">'+money(o.paid)+'</td><td data-label="Due">'+money(o.due)+'</td></tr>').join('')+'</tbody></table></div>':empty('No matching invoices.')}</section>`:empty('Loading invoices…'));
+    ${r.rows.length?'<div class="table-scroll mobile-records"><table><thead><tr><th>Invoice</th><th>Order</th><th>Issued</th><th>Paid</th><th>Due</th></tr></thead><tbody>'+r.rows.map(o=>'<tr><td data-label="Invoice">'+invoiceLink({id:o.order_id,invoice_number:o.number})+'</td><td data-label="Order">'+esc(o.reference)+'</td><td data-label="Issued">'+fmtStamp(o.issued_at)+'</td><td data-label="Paid">'+money(o.paid)+'</td><td data-label="Due">'+money(o.due)+'</td></tr>').join('')+'</tbody></table></div>':empty('No matching invoices.')}</section>`:invoiceLoadError?'':empty('Loading invoices…'));
 }
 
 const stockLineMatchesProduct=line=>!line.product || (/^(?:custom |design )?cake$/i.test(line.product) &&
@@ -2423,15 +2459,25 @@ function stockView() {
           <td data-label="Actions">${actions || '—'}</td></tr>`;
       }).join('')}</tbody></table></div>`}</section>`;
 }
+let stockLoad;
 async function loadStock() {
-  try { const next=await api('/api/ready-stock');if(JSON.stringify(stock)===JSON.stringify(next))return;stock=next; }
-  catch (error) {
-    if (error.status === 423 || error.name === 'AbortError') return;
-    stock = { lots:[],reservations:[],error:true };
-  }
-  if (current === 'stock') {
-    if(dialog.open) renderQueued=true; else render({preserve:true});
-  }
+  if(stockLoad)return stockLoad;
+  const epoch=accessEpoch;
+  const request=(async()=>{
+    let next;
+    try {next=await api('/api/ready-stock',{signal:AbortSignal.timeout(12000)});}
+    catch(error) {
+      if(error.status===423||error.name==='AbortError')return;
+      next={lots:[],reservations:[],error:true};
+    }
+    if(epoch!==accessEpoch||JSON.stringify(stock)===JSON.stringify(next))return;
+    stock=next;
+    if(current==='stock'){
+      if(dialog.open)renderQueued=true; else render({preserve:true});
+    }
+  })();
+  stockLoad=request;
+  try {await request;} finally {if(stockLoad===request)stockLoad=null;}
 }
 function stockLotForm(lotId) {
   const lot = lotId && stock?.lots.find(item=>item.id===lotId && item.editable);
@@ -2659,10 +2705,11 @@ function clearWorkspace() {
   controllerHealth=null;controllerOrders=[];lastControlRefresh=0;browserAlertFailure=false;controlPreviewOpen=false;
   if(location.pathname==='/control')history.replaceState(null,'','/');
   ezzu.clear();
-  reportData=null;reportKey='';reportRequest++;
+  reportData=null;reportKey='';invoiceLoadError='';invoiceRefresh?.controller.abort();invoiceRefresh=null;
   user = null;
   context = null;
   stock = null;
+  stockLoad=null;
   demo = null;
   detailOrder = null;
   selectedBrand = '';

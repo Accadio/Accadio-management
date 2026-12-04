@@ -1,0 +1,66 @@
+@font-face{font-family:Invoice Malayalam;src:url('/print-ml.ttf') format('truetype');font-display:swap}
+.invoice-paper{
+  --invoice-forest:#0d3a2b;--invoice-emerald:#16714b;--invoice-leaf:#387b42;
+  --invoice-ink:#172d24;--invoice-muted:#435c51;--invoice-line:#d1e2d7;--invoice-pale:#edf6ef;
+  background:#fff;color:var(--invoice-ink);font:10pt/1.43 Arial,"Invoice Malayalam",sans-serif;
+  font-variant-numeric:tabular-nums;margin:0;width:100%;overflow-wrap:anywhere
+}
+.invoice-paper *, .invoice-paper *::before, .invoice-paper *::after{box-sizing:border-box}
+.invoice-paper h1,.invoice-paper h2,.invoice-paper p,.invoice-paper dl,.invoice-paper dd{margin:0}
+.invoice-paper .invoice-banner{display:grid;grid-template-columns:1fr 1fr;gap:16pt;align-items:end;padding:18pt 19pt;color:#fff;
+  background:linear-gradient(90deg,var(--invoice-forest),var(--invoice-emerald) 68%,var(--invoice-leaf));break-inside:avoid}
+.invoice-paper .invoice-banner>div:last-child{text-align:right}
+.invoice-paper .invoice-banner h1{font:700 20pt/1.12 Arial,sans-serif;margin-bottom:6pt;color:#fff}
+.invoice-paper .invoice-issuer{font-size:10pt;font-weight:700}
+.invoice-paper .invoice-mark{max-width:34mm;width:auto;height:12mm;object-fit:contain;display:block;margin:0 0 6pt}
+.invoice-paper .invoice-mark.custom{background:#fff;padding:3pt}
+.invoice-paper .invoice-number{font-size:13pt;font-weight:700;letter-spacing:.04em}
+.invoice-paper .print-copy{font-size:8pt}
+.invoice-paper h2{font:700 9pt/1.18 Arial,sans-serif;letter-spacing:.075em;text-transform:uppercase;margin-bottom:7pt;color:var(--invoice-muted)}
+.invoice-overview{display:grid;grid-template-columns:1.08fr .92fr;gap:18pt;margin:18pt 0 0;break-inside:avoid}
+.invoice-overview section{padding:12pt 13pt;border:1px solid var(--invoice-line)}
+.invoice-overview .invoice-meta{background:var(--invoice-pale);border-color:transparent}
+.invoice-paper .invoice-customer{font-weight:700;font-size:13pt;margin:0 0 5pt}
+.invoice-overview p + p{margin-top:3pt}
+.invoice-overview p strong{font-size:8.5pt;color:var(--invoice-muted)}
+.invoice-paper dl>div{display:flex;justify-content:space-between;gap:12pt;margin-top:4pt}
+.invoice-paper dt{color:var(--invoice-muted)}
+.invoice-paper dd{text-align:right;font-weight:700}
+.invoice-items{margin-top:20pt}
+.invoice-items table{width:100%;border-collapse:collapse;table-layout:fixed}
+.invoice-items th,.invoice-items td{padding:9pt 10pt;text-align:right;vertical-align:top;border-bottom:1px solid var(--invoice-line)}
+.invoice-items th{background:var(--invoice-pale);color:var(--invoice-muted);font-size:9pt}
+.invoice-items th:first-child,.invoice-items td:first-child{width:55%;text-align:left}
+.invoice-items th:nth-child(2){width:9%}
+.invoice-items th:nth-child(3),.invoice-items th:nth-child(4){width:18%}
+.invoice-items td:first-child{background:#f7faf7;border-left:2pt solid var(--invoice-line)}
+.invoice-items td:first-child strong{font-size:12pt;color:var(--invoice-forest)}
+.invoice-items td:first-child p{font-size:9pt;color:var(--invoice-muted);margin-top:3pt;white-space:pre-wrap}
+.invoice-items td:first-child p span{font-weight:700}
+.invoice-items td:first-child .invoice-message{color:var(--invoice-ink);font-size:10pt}
+.invoice-items td:last-child{font-weight:700}
+.invoice-items tr,.invoice-totals{break-inside:avoid}
+.invoice-totals{width:62%;margin:18pt 0 0 auto;padding:12pt 13pt 0;border-top:1px solid var(--invoice-line)}
+.invoice-paper .invoice-balance{display:flex;justify-content:space-between;align-items:center;gap:8pt;
+  margin:10pt -13pt 0;padding:10pt 13pt;background:var(--invoice-forest);color:#fff}
+.invoice-balance strong{display:block;font-size:18pt}
+.invoice-balance span{font-size:9pt}
+.invoice-balance .invoice-payment-status{font-weight:700;text-align:right}
+.invoice-footer{margin-top:15pt;border-top:1px solid var(--invoice-line);padding-top:8pt;font-size:9pt;color:var(--invoice-muted)}
+@media screen and (max-width:550px){
+  .invoice-paper .invoice-banner{padding:11pt;gap:7pt}
+  .invoice-paper .invoice-banner h1{font-size:14pt}
+  .invoice-paper .invoice-number{font-size:10pt;letter-spacing:0}
+  .invoice-overview{grid-template-columns:1fr;gap:8pt}
+  .invoice-items thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+  .invoice-items tbody,.invoice-items table{display:block}
+  .invoice-items tr{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));margin:0 0 8pt}
+  .invoice-items td,.invoice-items td:first-child{width:auto;text-align:left;padding:6pt}
+  .invoice-items td:first-child{grid-column:1/-1}
+  .invoice-items td[data-label]::before{content:attr(data-label);display:block;font-size:8pt;color:var(--invoice-muted)}
+  .invoice-totals{width:auto}
+}
+@media print{
+  .invoice-paper,.invoice-paper *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .invoice-items thead{display:table-header-group}
+}

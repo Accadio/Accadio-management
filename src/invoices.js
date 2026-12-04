@@ -47,22 +47,25 @@ export async function invoiceReport(db,user,params) {
     if(arg(k)){filter.push(column+op+'?');args.push(arg(k));}
   }
   if(arg('ref')) {
-    filter.push("(instr(lower(i.number||' '||o.number),lower(?))>0 OR EXISTS(SELECT 1 FROM customer_ledger p WHERE p.order_id=o.id AND instr(lower(p.reference),lower(?))>0))");
+    filter.push("(instr(lower(i.number||' '||o.number||' '||coalesce(json_extract(o.state,'$.customer'),'')),lower(?))>0 OR EXISTS(SELECT 1 FROM customer_ledger p WHERE p.order_id=o.id AND instr(lower(p.reference),lower(?))>0))");
     args.push(arg('ref'),arg('ref'));
   }
   if(arg('method')){
     filter.push("EXISTS(SELECT 1 FROM customer_ledger p WHERE p.order_id=o.id AND p.kind='receipt' AND p.method=?)");args.push(arg('method'));
   }
   const results=await query(db,`SELECT i.order_id,i.number,i.issued_at,i.document,o.number AS reference,
+    (SELECT json_extract(a.note,'$.state') FROM audit_events a WHERE a.order_id=o.id AND a.action='invoice_version' ORDER BY a.revision DESC,a.at DESC LIMIT 1) AS revised,
     coalesce(sum(CASE WHEN p.kind='refund' AND p.verified_at IS NOT NULL THEN -p.amount WHEN p.kind='receipt' AND p.verified_at IS NOT NULL THEN p.amount END),0) AS paid,
     coalesce(sum(CASE WHEN p.kind='receipt' AND p.verified_at IS NULL THEN p.amount END),0) AS pending
     FROM issued_invoices i JOIN active_orders o ON o.id=i.order_id LEFT JOIN customer_ledger p ON p.order_id=o.id
     WHERE EXISTS(SELECT 1 FROM staff_scopes x WHERE x.staff_id=? AND x.brand_id=o.brand_id AND x.branch_id=o.branch_id)
     AND EXISTS(SELECT 1 FROM staff_scopes x WHERE x.staff_id=? AND x.brand_id=o.brand_id AND x.branch_id=o.booking_branch)
     ${filter.length?'AND '+filter.join(' AND '):''} GROUP BY i.order_id ORDER BY i.issued_at DESC,i.number`,...args).all();
-  const rows=results.results.map(({document,...row})=>{
-    const total=orderTotal(JSON.parse(document).state);
-    return {...row,total,due:total-row.paid};
+  const rows=results.results.map(({document,revised,...row})=>{
+    const state=revised?JSON.parse(revised):JSON.parse(document).state;
+    const total=orderTotal(state);
+    const items=state.lines.map(line=>line.quantity+' × '+(line.product||line.flavour)).join(', ');
+    return {...row,items,total,due:Math.max(0,total-row.paid)};
   }).filter(row=>!arg('status') || (arg('status')==='paid'?row.due===0:arg('status')==='pending'?row.pending>0:row.due>0));
   const totals=Object.fromEntries(['total','paid','pending','due'].map(k=>[k,rows.reduce((n,r)=>n+r[k],0)]));
   return {rows,totals,criteria:Object.fromEntries(['from','until','brand','branch','counter','status','method','ref'].map(k=>[k,arg(k)||'All'])),generatedAt:new Date().toISOString()};
@@ -71,8 +74,8 @@ export async function reportBytes(report,format) {
   const columns=['Billed INR','Verified INR','Pending INR','Due INR'];
   const amounts=r=>[r.total,r.paid,r.pending,r.due].map(n=>n/100);
   const filters=Object.entries(report.criteria).map(([k,v])=>k+' = '+v).join('   ');
-  const header=['Invoice','Order','Issued (UTC)',...columns];
-  const rows=[...report.rows.map(r=>[r.number,r.reference,new Date(r.issued_at),...amounts(r)]),['Total','','',...amounts(report.totals)]];
+  const header=['Invoice','Order / items','Issued (UTC)',...columns];
+  const rows=[...report.rows.map(r=>[r.number,r.reference+' · '+r.items,new Date(r.issued_at),...amounts(r)]),['Total','','',...amounts(report.totals)]];
   return format==='xlsx'?workbook([['Invoice report',new Date(report.generatedAt)],[filters],header,...rows]):
     pdfTable('ACCADIO · Invoice report',['Generated '+report.generatedAt,filters],header,rows);
 }

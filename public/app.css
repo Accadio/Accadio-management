@@ -1088,3 +1088,7 @@ body:has(#ezzu-widget:popover-open) #notice { right:135px; }
 #control-preview-form,.control-health { max-width:920px; }
 #control-preview-form .preview-rider { max-width:420px; }
 .preview-rider[hidden] { display:none; }
+@media (max-width: 600px) {
+  .document-actions { flex-wrap: wrap; }
+  .document-actions .btn { min-height: 44px; white-space: normal; }
+}

@@ -1,3 +1,8 @@
+import invoiceLogo from '../public/invoice-logo.png';
+import invoiceLogoMono from '../public/invoice-logo-mono.png';
+import { operationsPdf } from './operations-report.js';
+import { premiumInvoiceMarkup } from './invoice-layout.js';
+import invoiceStyles from '../public/invoice.css';
 import { shopBrand } from './shops.js';
 import { controlAudit, controlRoute } from './control.js';
 import { providerConfig } from './ezzu-provider.js';
@@ -29,7 +34,7 @@ import { changeOrder, createOrder, detail, findOrder, reportOrders, workspace } 
 import { bugScreenshot, createBugReport, listBugReports, updateBugStatus } from './bug-reports.js';
 import { askEzzu } from './ezzu.js';
 import { ezzuSupport } from './ezzu-support.js';
-import { documentHtml, documentModel, getDocument, recordCopy } from './order-documents.js';
+import { documentHtml, documentModel, getDocument, invoiceDocument, recordCopy } from './order-documents.js';
 import { documentPdf } from './document-pdf.js';
 import { printDimensions, printFormat, printSettings } from './printing-settings.js';
 import printMalayalam from './fonts/NotoSansMalayalam-Regular.ttf';
@@ -39,6 +44,8 @@ import { body, businessDate, ensure, HttpError, limitedBytes, output, query, tex
 import { PDFDocument } from 'pdf-lib';
 
 const assets = new Map([
+  ['/invoice-logo.png',[invoiceLogo,'image/png']],
+  ['/invoice-logo-mono.png',[invoiceLogoMono,'image/png']],
   ['/manifest.webmanifest',[JSON.stringify({id:'/',name:'ACCADIO Bakery Operations',short_name:'ACCADIO',start_url:'/',scope:'/',display:'standalone',theme_color:'#14392e',background_color:'#fafaf7',
     icons:[192,512].map(size=>({src:'/icon-'+size+'.png',sizes:size+'x'+size,type:'image/png'}))}),'application/manifest+json']],
   ['/sw.js',[pwaWorker,'application/javascript']],
@@ -52,6 +59,7 @@ const assets = new Map([
   ['/print-ml.ttf',[printMalayalam,'font/ttf']],
   ['/', [page, 'text/html; charset=utf-8']],
   ['/app.css', [styles, 'text/css; charset=utf-8']],
+  ['/invoice.css',[invoiceStyles,'text/css; charset=utf-8']],
   ['/app.js', [script, 'application/javascript; charset=utf-8']],
   ['/ezzu-chat.js', [ezzuScript, 'application/javascript; charset=utf-8']],
   ['/tv.js', [tvScript, 'application/javascript; charset=utf-8']],
@@ -121,7 +129,7 @@ async function handle(request, env) {
     const shared=['/api/me','/api/workspace','/api/account/password','/api/staff-access','/api/business-settings',
       '/api/assistant-name','/api/printing','/api/business-logo','/api/location-defaults','/api/ezzu','/api/ezzu/feedback','/api/ezzu/support','/api/bug-reports','/api/alerts/ack'];
     ensure(shared.includes(path) || /^\/api\/bug-reports\/[a-f0-9-]{36}\/(?:status|screenshot)$/.test(path)
-      || /^\/print\/test-page\/(?:invoice|production|packing)$/.test(path),'This action is outside Control Centre.',403);
+      || /^\/print\/test-page\/(?:invoice|production|packing|delivery)$/.test(path),'This action is outside Control Centre.',403);
   }
   if (path==='/api/ezzu' && method==='POST') return askEzzu(request,env,user,validImage);
   if (path==='/api/ezzu/support' && ['GET','POST'].includes(method) || path==='/api/ezzu/feedback' && method==='POST')
@@ -162,7 +170,7 @@ async function handle(request, env) {
     await controlAudit(env.DB,user,'Thermal printing settings',JSON.stringify(prefs)).run();
     return output(prefs);
   }
-  const testPrint=/^\/print\/test-page\/(invoice|production|packing)$/.exec(path);
+  const testPrint=/^\/print\/test-page\/(invoice|production|packing|delivery)$/.exec(path);
   if(testPrint && ['GET','HEAD'].includes(method)){
     ensure(['admin','controller'].includes(user.role),'Admin access required.',403);
     if(method==='HEAD')return new Response(null,{headers:securityHeaders});
@@ -326,10 +334,17 @@ async function handle(request, env) {
   const draftPath=/^\/api\/drafts\/([\w-]+)$/.exec(path);
   if(draftPath && method==='GET') return output(await drafts(env.DB,user,draftPath[1]));
   const docPath=/^\/api\/invoices\/([\w-]+?)(\.pdf)?$/.exec(path);
-  if(method==='GET' && docPath && !docPath[2])return output(await invoice(env.DB,user,docPath[1],url.searchParams.get('revision')));
-  const pdfRoute=/^\/api\/order-documents\/([\w-]+)\/(invoice|production|packing)\.pdf$/.exec(path);
+  if(method==='GET' && docPath && !docPath[2]){
+    const data=await invoice(env.DB,user,docPath[1],url.searchParams.get('revision'));
+    return output({...data,previewHtml:premiumInvoiceMarkup(invoiceDocument(data))});
+  }
+  const pdfRoute=/^\/api\/order-documents\/([\w-]+)\/(invoice|production|packing|delivery)\.pdf$/.exec(path);
   if(method==='GET' && (pdfRoute || docPath?.[2])){
     return await serveOrderDocument(request,env,user,url,pdfRoute?.[1]||docPath[1],pdfRoute?.[2]||'invoice',true);
+  }
+  if(method==='GET' && ['/api/todays-orders.pdf','/api/daily-owner.pdf'].includes(path)) {
+    const owner=path==='/api/daily-owner.pdf';
+    return download(await operationsPdf(env.DB,user,url.searchParams,owner),'pdf',owner?'daily-owner':'todays-orders');
   }
   if(method==='GET' && path==='/api/invoice-report') {
     const report=await invoiceReport(env.DB,user,url.searchParams);
@@ -337,7 +352,7 @@ async function handle(request, env) {
     if (['xlsx','pdf'].includes(format)) return download(await reportBytes(report,format),format,'invoices-'+report.generatedAt.replace(/[:.]/g,'-'));
     return output(report);
   }
-  const print=/^\/print\/([\w-]+)\/(invoice|production|packing)$/.exec(path);
+  const print=/^\/print\/([\w-]+)\/(invoice|production|packing|delivery)$/.exec(path);
   if(print && ['GET','HEAD','POST'].includes(method))
     return await serveOrderDocument(request,env,user,url,print[1],print[2],false);
   throw new HttpError(404, 'Page not found.');
@@ -354,7 +369,7 @@ async function serveOrderDocument(request,env,user,url,id,kind,pdf) {
   const doc=await getDocument(env.DB,user,id,kind,revision);
   if(request.method==='HEAD')return new Response(null,{headers:securityHeaders});
   const dim=printFormat(await printSettings(env.DB,user),format);
-  const version=await digest(JSON.stringify([doc.blocks,doc.logoId,doc.issuerName,dim]));
+  const version=await digest(JSON.stringify([doc.blocks,doc.invoice,doc.logoId,doc.issuerName,dim]));
   const label=dim.a4?'A4':dim.paper+' mm';
   if(request.method==='POST'){
     ensure(request.headers.get('X-Document-Version')===version,'This document changed. Reopen the updated preview.',409);

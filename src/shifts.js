@@ -2,6 +2,18 @@ import { businessDate, ensure, query, textField } from './shared.js';
 
 const scope = 'branch_id IN (SELECT branch_id FROM staff_scopes WHERE staff_id=?)';
 const openDeliveries = "status IN ('assigned','picked_up','out','arrived','failed','return_pending')";
+export const sopChecks = ['phoneUsable','vehicleSelected','boxClean','vehicleFuelChecked','handoversReviewed'];
+export const pickupChecks = ['pickupSlip','pickupItems','pickupAddress','pickupAmount'];
+const savedSop = "(SELECT e.details FROM shift_events e WHERE e.shift_id=s.id AND e.actor=s.rider_id AND e.action IN ('start','sop') ORDER BY e.at DESC,e.rowid DESC LIMIT 1)";
+export async function shiftSopComplete(db,id) {
+  const row=await query(db,`SELECT ${savedSop} AS details FROM rider_shifts s WHERE s.id=?`,id).first();
+  const checks=JSON.parse(row?.details||'{}').sop;
+  return sopChecks.every(key=>checks?.[key]===true);
+}
+function sopDetails(data,user,at) {
+  return Object.fromEntries([...sopChecks.map(key=>[key,data[key]===true]),
+    ['issue',textField(data.issue,400)],['checkedBy',user.name],['checkedAt',at]]);
+}
 export async function shifts(db, user) {
   if (user.role === 'production') return null;
   if (user.role === 'packing') {
@@ -12,7 +24,7 @@ export async function shifts(db, user) {
   const [assets, records, cash, orders] = await db.batch([
     query(db,`SELECT a.*,EXISTS(SELECT 1 FROM rider_shifts s WHERE s.ended_at IS NULL AND a.id IN(s.phone_id,s.vehicle_id)) AS busy
       FROM shift_assets a WHERE active=1 AND ${scope} ORDER BY kind,label`,user.id),
-    query(db,`SELECT s.*,p.label AS phone,v.label AS vehicle,u.name AS rider FROM rider_shifts s
+    query(db,`SELECT s.*,p.label AS phone,v.label AS vehicle,u.name AS rider,${savedSop} AS checklist FROM rider_shifts s
       JOIN shift_assets p ON p.id=s.phone_id JOIN shift_assets v ON v.id=s.vehicle_id JOIN staff u ON u.id=s.rider_id
       WHERE s.${scope} AND (?=0 OR s.rider_id=?) ORDER BY s.ended_at IS NULL DESC,s.started_at DESC LIMIT 100`,user.id,Number(own),user.id),
     query(db,`SELECT p.rider_id,o.branch_id,SUM(CASE p.kind WHEN 'handover' THEN -p.amount ELSE p.amount END) AS held
@@ -23,7 +35,7 @@ export async function shifts(db, user) {
       AND EXISTS (SELECT 1 FROM staff_scopes x WHERE x.staff_id=? AND x.brand_id=orders.brand_id AND x.branch_id=orders.branch_id)
       AND (?=0 OR rider_id=?) GROUP BY rider_id,branch_id`,user.id,Number(own),user.id)
   ]);
-  return {assets:assets.results,records:records.results,cash:cash.results,orders:orders.results};
+  return {assets:assets.results,records:records.results.map(({checklist,...record})=>({...record,sop:JSON.parse(checklist||'{}').sop||null})),cash:cash.results,orders:orders.results};
 }
 
 export async function changeShift(db,user,data) {
@@ -57,7 +69,7 @@ export async function changeShift(db,user,data) {
       action==='rename'?label:asset.label,Number(action==='rename'),assetId,branch,asset.label,assetId);
     }
   } else {
-    ensure(['start','swap','end'].includes(action),'Unknown shift action.');
+    ensure(['start','swap','end','sop'].includes(action),'Unknown shift action.');
     shiftId=action==='start'?id:textField(data.shiftId,80,true);
     const current=action==='start'?null:await query(db,'SELECT * FROM rider_shifts WHERE id=? AND rider_id=? AND branch_id=? AND ended_at IS NULL',shiftId,user.id,branch).first();
     if (action!=='start') ensure(current && current.version===data.version,'Your shift changed. Review it again.',409);
@@ -67,11 +79,15 @@ export async function changeShift(db,user,data) {
         AND (?<>'' OR NOT EXISTS (SELECT 1 FROM active_orders WHERE rider_id=? AND branch_id=? AND ${openDeliveries}))`,
       at,note,shiftId,current.version,note,user.id,branch);
       details={note,phone:current.phone_id,vehicle:current.vehicle_id};
+    } else if(action==='sop') {
+      details={sop:sopDetails(data,user,at)};
+      mutation=query(db,'UPDATE rider_shifts SET version=version+1 WHERE id=? AND version=? AND ended_at IS NULL',shiftId,current.version);
     } else {
       const phone=textField(data.phoneId,80,true), vehicle=textField(data.vehicleId,80,true);
       const eligible=`EXISTS (SELECT 1 FROM shift_assets WHERE id=? AND kind='phone' AND active=1 AND branch_id=?)
         AND EXISTS (SELECT 1 FROM shift_assets WHERE id=? AND kind='vehicle' AND active=1 AND branch_id=?)`;
       details={phone,vehicle};
+      if(action==='start') details.sop=sopDetails(data,user,at);
       if (action==='start') mutation=query(db,`INSERT INTO rider_shifts(id,rider_id,branch_id,day,started_at,phone_id,vehicle_id)
         SELECT ?,?,?,?,?,?,? WHERE ${eligible}`,shiftId,user.id,branch,businessDate(new Date(at)),at,phone,vehicle,phone,branch,vehicle,branch);
       else {

@@ -127,7 +127,7 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     assert.ok(rider.orders.length > 0 && rider.orders.every(item => item.rider_id === users.rider1.id));
     assert.equal(JSON.stringify(verify(await request('/api/workspace','packing'))).includes('coordinates'), false);
     verify(await request('/api/orders/demo-1046','rider2'), 404);
-    assert.match(verify(await request('/print/demo-1046/packing','rider1')),/Packing &amp; Delivery Slip/);
+    assert.match(verify(await request('/print/demo-1046/delivery','rider1')),/Delivery Slip/);
     verify(await request('/api/orders','production',draft('Forbidden')), 403);
     verify(await request('/api/sign-in','',{username:'packing.demo',password:demoPassword},'application/json','https://unrelated.example'),403);
     verify(await request('/api/orders','packing',draft('Outside scope',{brand:'accadio',bookingBranch:'lavanya'})),403);
@@ -530,7 +530,7 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     assert.equal(packingCopy.document.invoice_number,order.invoice_number);
     assert.ok(printPacking.includes(order.packing_number) && printPacking.includes('Happy birthday!') && printPacking.includes('TEST-BATCH'));
     assert.ok(!printInvoice.includes('TEST-BATCH') && printInvoice.includes('Happy birthday!') && !printInvoice.includes('Staff handover QR code'));
-    assert.ok(printPacking.includes('Staff handover QR code'));
+    assert.doesNotMatch(printPacking,/Staff handover QR code|Fictional two-line customer|Still to collect/);
     verify(await request('/api/orders/'+order.id,'rider2'),404);
     const lot=verify(await request('/api/ready-stock','maker',{requestId:makeId(),brandId:order.brand_id,branchId:order.branch_id,
       flavour:order.state.lines[0].flavour,weight:order.state.lines[0].weight,batch:'HANDOFF-TEST',quantity:5,
@@ -561,8 +561,15 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     const requestId = makeId();
     verify(await action('rider1',order,'accept_pickup'),409);
     verify(await request('/api/shifts','rider1',{action:'start',branchId:'central',phoneId:'demo-phone-1',vehicleId:'demo-vehicle-1',requestId:makeId()}));
-    const pickup = await act('rider1',order,'accept_pickup',{requestId});
-    verify(await action('rider1',order,'accept_pickup',{requestId}));
+    verify(await action('rider1',order,'accept_pickup'),409);
+    const shift=verify(await request('/api/workspace','rider1')).shifts.records.find(shift=>!shift.ended_at);
+    verify(await request('/api/shifts','rider1',{action:'sop',branchId:shift.branch_id,shiftId:shift.id,version:shift.version,requestId:makeId(),
+      phoneUsable:true,vehicleSelected:true,boxClean:true,vehicleFuelChecked:true,handoversReviewed:true}));
+    verify(await action('rider1',order,'accept_pickup'),400);
+    const checks={requestId,pickupSlip:true,pickupItems:true,pickupAddress:true,pickupAmount:true};
+    const pickup = await act('rider1',order,'accept_pickup',checks);
+    verify(await action('rider1',order,'accept_pickup',checks));
+    assert.match(verify(await request('/print/'+order.id+'/delivery','rider1')),/Staff handover QR code/);
     const consumed=verify(await request('/api/ready-stock','packing')).lots.find(row=>row.id===lot.id);
     assert.deepEqual([consumed.available,consumed.reserved,consumed.consumed],[4,0,1]);
     assert.equal((await read('packing',order.id)).events.filter(event => event.action === 'accept_pickup').length,1);
@@ -589,7 +596,7 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
   });
   await t.test('D: failed delivery and inspected return', async () => {
     let failed = await read('rider1','demo-1046');
-    failed = await act('rider1',failed,'accept_pickup');
+    failed = await act('rider1',failed,'accept_pickup',{pickupSlip:true,pickupItems:true,pickupAddress:true,pickupAmount:true});
     failed = await act('rider1',failed,'out');
     failed = await act('rider1',failed,'fail',{reason:'No receiver at fictional address'});
     failed = await act('rider1',failed,'return_pending',{reason:'Returned to Central Kitchen'});
@@ -1353,11 +1360,22 @@ test('ACCADIO core workflow against a fresh D1 and private R2', async t => {
     o=await act('packing',o,'verify',{checked:true});
     const params={confirmed:true,checks:true,vehicle:'Thermal verification',collectionMethod:'cash'};
     o=await act('packing',o,'assign',{...params,staffId:'rider-1'});
-    assert.match(verify(await request(docPath+'packing','rider1')),/Delivery CA29/);
+    assert.match(verify(await request(docPath+'delivery','rider1')),/Delivery CA29/);
+    verify(await request(docPath+'packing','rider1'),403);
+    assert.match(submitted.previewHtml,/invoice-banner/);
+    for(const [kind,actor] of [['invoice','owner'],['production','production'],['packing','packing'],['delivery','rider1']]){
+      const pdf=await downloadPdf(kind,'76',actor);
+      assert.ok(Math.abs(pdf.getPage(0).getWidth()-76*72/25.4)<.1);
+    }
     await downloadPdf('packing','80','packing');
     o=await act('packing',o,'reassign',{...params,staffId:'rider-2',reason:'Change rider before pickup'});
-    verify(await request(docPath+'packing','rider1'),404);
-    const handoff=verify(await request(docPath+'packing','rider2'));
+    verify(await request(docPath+'delivery','rider1'),404);
+    const handoff=verify(await request(docPath+'delivery','rider2'));
+    for(const [path,account,status] of [['todays-orders','packing',200],['todays-orders','production',200],['daily-owner','owner',200],['daily-owner','packing',403]]) {
+      const report=await runtime.dispatchFetch('http://localhost/api/'+path+'.pdf',{headers:{cookie:cookies[account]}});
+      assert.equal(report.status,status,status===200&&!report.ok?await report.text():undefined);
+      if(report.ok)assert.ok((await PDFDocument.load(await report.arrayBuffer())).getPageCount()>=1);
+    }
     assert.match(handoff,/Delivery AC69/);assert.match(handoff,/Reprint/);assert.match(handoff,/Still to collect/);
   });
   await t.test('Session revocation and a disabled demo mode', async () => {
