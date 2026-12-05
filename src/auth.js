@@ -1,5 +1,5 @@
 import { ensure, query, output, textField, body } from './shared.js';
-import { demoUsers, demoPassword, prepareDemo } from './demo.js';
+import { isDemoLogin, demoPassword, prepareDemo } from './demo.js';
 
 const encoder = new TextEncoder();
 const sessionKey = 'accadio_session';
@@ -31,10 +31,11 @@ function requestToken(request) {
 export async function currentUser(request, env) {
   const token = requestToken(request);
   if (!token) return null;
-  return query(env.DB, `SELECT staff.id, staff.name, staff.username, staff.role, staff.is_owner, staff_tv_modes.lock_id AS tv_lock_id
+  return query(env.DB, `SELECT staff.demo, staff.id, staff.name, staff.username, CASE WHEN wc.staff_id IS NOT NULL THEN 'controller' ELSE staff.role END AS role, staff.is_owner, staff_tv_modes.lock_id AS tv_lock_id
     FROM sessions JOIN staff ON staff.id=sessions.staff_id
+    LEFT JOIN web_controller_access wc ON wc.staff_id=staff.id AND wc.demo=staff.demo
     LEFT JOIN staff_tv_modes ON staff_tv_modes.staff_id=staff.id
-    WHERE sessions.id_hash=? AND sessions.expires_at>? AND staff.active=1 AND (staff.demo=0 OR ?=1)`,
+    WHERE sessions.id_hash=? AND sessions.expires_at>? AND staff.active=1 AND staff.demo=? AND NOT EXISTS(SELECT 1 FROM staff other WHERE other.demo<>staff.demo)`,
   await digest(token), new Date().toISOString(), Number(env.DEMO_MODE === '1')).first();
 }
 async function tryLogin(db, key) {
@@ -52,18 +53,37 @@ async function authenticate(request, env) {
   const password = textField(data.password, 160, true);
   const attemptKey = await digest(username + ':' + (request.headers.get('cf-connecting-ip') ?? 'local'));
   await tryLogin(db, attemptKey);
-  if (env.DEMO_MODE === '1' && demoUsers.some(user => user.username === username)) {
+  if (env.DEMO_MODE === '1' && isDemoLogin(username)) {
+    ensure(!await query(db,'SELECT 1 FROM staff WHERE demo=0 LIMIT 1').first(),'Development samples require a separate database.',409);
     const demoHash = await hashPassword(demoPassword, 'accadio-fictional-demo');
     await prepareDemo(db, demoHash);
   }
-  const user = await query(db, 'SELECT * FROM staff WHERE username=? AND active=1 AND (demo=0 OR ?=1)',
+  const user = await query(db, `SELECT staff.*, CASE WHEN wc.staff_id IS NOT NULL THEN 'controller' ELSE staff.role END AS effective_role FROM staff
+    LEFT JOIN web_controller_access wc ON wc.staff_id=staff.id AND wc.demo=staff.demo
+    WHERE username=? AND active=1 AND staff.demo=? AND NOT EXISTS(SELECT 1 FROM staff other WHERE other.demo<>staff.demo)`,
     username, Number(env.DEMO_MODE === '1')).first();
   const computed = await hashPassword(password, user?.password_hash.split('.')[0] ?? 'missing-account');
   ensure(user && matches(computed, user.password_hash), 'The username or password is incorrect.', 401);
-  return { user, attemptKey };
+  return { user:{...user,role:user.effective_role}, attemptKey };
 }
 const newToken = () => hex(crypto.getRandomValues(new Uint8Array(32)));
 const sessionExpiry = () => new Date(Date.now() + duration * 1000).toISOString();
+export async function confirmCurrentPassword(request, db, user, password) {
+  const key = await digest('confirm:'+user.id);
+  await tryLogin(db,key);
+  const account = await query(db,'SELECT password_hash FROM staff WHERE id=? AND active=1',user.id).first();
+  const candidate = await hashPassword(textField(password,160,true),account?.password_hash.split('.')[0] ?? 'missing-account');
+  if (!account || !matches(candidate,account.password_hash)) {
+    return null;
+  }
+  await query(db,'DELETE FROM login_attempts WHERE attempt_key=?',key).run();
+  return account.password_hash;
+}
+export async function revokeOtherSessions(request, db, staffId, passwordHash) {
+  return query(db,`DELETE FROM sessions WHERE staff_id=? AND id_hash<>? AND
+    EXISTS(SELECT 1 FROM staff WHERE id=? AND password_hash=?)`,
+  staffId,await digest(requestToken(request) ?? ''),staffId,passwordHash);
+}
 export function identity({ id, name, role, is_owner }) {
   return { id, name, role, is_owner };
 }
@@ -73,12 +93,14 @@ export async function signIn(request, env) {
   const token = newToken();
   const at = new Date().toISOString();
   const oldToken = requestToken(request);
-  const [, , , lock] = await db.batch([
+  const [, , session, lock] = await db.batch([
     query(db, 'DELETE FROM sessions WHERE expires_at<=? OR id_hash=?', at, oldToken ? await digest(oldToken) : ''),
     query(db, 'DELETE FROM login_attempts WHERE attempt_key=? OR resets_at<=?', attemptKey, Date.now()),
-    query(db, 'INSERT INTO sessions VALUES (?,?,?)', await digest(token), user.id, sessionExpiry()),
+    query(db, `INSERT INTO sessions SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM staff WHERE id=? AND active=1 AND password_hash=? AND account_version=?)
+      RETURNING id_hash`,await digest(token),user.id,sessionExpiry(),user.id,user.password_hash,user.account_version),
     query(db, 'SELECT 1 FROM staff_tv_modes WHERE staff_id=?', user.id)
   ]);
+  ensure(session.results.length,'Account changed during sign-in. Try again.',409);
   return output(lock.results.length ? { mode: 'tv' } : identity(user), 200, { 'Set-Cookie': cookie(request, token, duration) });
 }
 export async function unlockTv(request, env, locked) {
@@ -86,7 +108,9 @@ export async function unlockTv(request, env, locked) {
   ensure(user.id === locked.id && user.role === 'admin', 'Sign in as the administrator who opened this display.', 403);
   const token = newToken();
   const [lock] = await env.DB.batch([
-    query(env.DB, 'DELETE FROM staff_tv_modes WHERE staff_id=? AND lock_id=?', user.id, locked.tv_lock_id),
+    query(env.DB,`DELETE FROM staff_tv_modes WHERE staff_id=? AND lock_id=?
+      AND EXISTS(SELECT 1 FROM staff WHERE id=? AND active=1 AND password_hash=? AND account_version=?)`,
+    user.id,locked.tv_lock_id,user.id,user.password_hash,user.account_version),
     query(env.DB, 'DELETE FROM sessions WHERE staff_id=? AND changes()=1', user.id),
     query(env.DB, 'INSERT INTO sessions SELECT ?,?,? WHERE changes()>0', await digest(token), user.id, sessionExpiry()),
     query(env.DB, 'DELETE FROM login_attempts WHERE attempt_key=?', attemptKey)

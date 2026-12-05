@@ -10,9 +10,9 @@ export async function changeFund(db,user,data) {
   const id=textField(data.id,80,true);
   const at=new Date().toISOString();
   if(data.action==='verify'){
-    const r=await query(db,`UPDATE customer_funds SET verified_by=?,verified_at=? WHERE id=? AND verified_by IS NULL AND reported_by<>?
-      AND EXISTS(SELECT 1 FROM staff_scopes s WHERE s.staff_id=? AND s.brand_id=customer_funds.brand_id AND s.branch_id=customer_funds.branch_id)`,user.id,at,id,user.id,user.id).run();
-    if(!r.meta.changes)ensure((await listFunds(db,user)).some(f=>f.id===id&&f.verified_by===user.id),'An independent authorised person must verify this advance.',403);
+    const r=await query(db,`UPDATE customer_funds SET verified_by=?,verified_at=? WHERE id=? AND verified_by IS NULL
+      AND EXISTS(SELECT 1 FROM staff_scopes s WHERE s.staff_id=? AND s.brand_id=customer_funds.brand_id AND s.branch_id=customer_funds.branch_id)`,user.id,at,id,user.id).run();
+    if(!r.meta.changes)ensure((await listFunds(db,user)).some(f=>f.id===id&&f.verified_by===user.id),'Advance unavailable or already verified.',403);
     return {ok:true};
   }
   ensure(data.action==='report'&&/^[\w-]{8,80}$/.test(id),'Invalid advance.');

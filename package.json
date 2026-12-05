@@ -5,6 +5,8 @@
   "scripts": {
     "test": "npm run build && node --test",
     "dev": "node scripts/dev.mjs",
+    "predev:demo": "wrangler d1 migrations apply accadio-demo --local --persist-to .wrangler/development-demo",
+    "dev:demo": "node scripts/dev.mjs --local --var DEMO_MODE:1 --persist-to .wrangler/development-demo",
     "build": "node scripts/build.mjs",
     "db:local": "wrangler d1 migrations apply accadio-demo --local"
   },
@@ -30,6 +32,7 @@
     "@pdf-lib/fontkit": "^1.1.1",
     "fflate": "^0.8.3",
     "pdf-lib": "^1.17.1",
-    "qrcode-generator": "^2.0.4"
+    "qrcode-generator": "^2.0.4",
+    "regenerator-runtime": "^0.14.1"
   }
 }

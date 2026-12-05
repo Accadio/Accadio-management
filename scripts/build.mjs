@@ -12,11 +12,11 @@ await build({
   format: 'esm',
   platform: 'browser',
   target: 'es2022',
-  loader: { '.ttf': 'binary', '.html': 'text', '.css': 'text' },
+  loader: { '.png':'binary','.woff2':'binary','.ttf': 'binary', '.html': 'text', '.css': 'text' },
   plugins: [{
     name: 'embed-browser-script',
     setup(builder) {
-      builder.onLoad({ filter: /[\\/]public[\\/](app|tv|print-guard)\.js$/ }, async ({ path }) => {
+      builder.onLoad({ filter: /[\\/]public[\\/](app|tv|print-guard|pwa-worker|ezzu-chat)\.js$/ }, async ({ path }) => {
         const { readFile } = await import('node:fs/promises');
         return { contents: await readFile(path, 'utf8'), loader: 'text' };
       });

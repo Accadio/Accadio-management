@@ -48,3 +48,31 @@ window.addEventListener('pageshow',() => { cover(); void check(); });
 document.addEventListener('visibilitychange',() => { cover(); if (!document.hidden) void check(); });
 setInterval(check,5000);
 void check();
+
+const printButton=document.querySelector('#test-print');
+printButton?.addEventListener('click',async()=>{
+  if(sheet.inert || scrubbed || printButton.disabled)return;
+  printButton.disabled=true;
+  const message=document.querySelector('#print-error');
+  if(message)message.textContent='';
+  try {
+    if(printButton.dataset.logCopy){
+      const response=await fetch(location.href,{method:'POST',headers:{'X-Document-Version':printButton.dataset.logCopy}});
+      if(response.status===409){location.reload();return;}
+      if(!response.ok)throw new Error('Could not confirm print access. Try again.');
+      const {reprint}=await response.json();
+      sheet.querySelector('.print-copy').hidden=!reprint;
+    }
+    await document.fonts.ready;
+    const page=[...document.querySelector('style[nonce]').sheet.cssRules].find(rule=>rule instanceof CSSPageRule);
+    const rule=page.style.getPropertyValue('size').split(/\s+/);
+    if(rule[0]!=='210mm'){
+      const margin=parseFloat(page.style.margin)||0;
+      const height=Math.ceil(sheet.getBoundingClientRect().height*25.4/96+2*margin+2);
+      page.style.setProperty('size',rule[0]+' '+height+'mm');
+    }
+    if(!sheet.inert)window.print();
+  } catch(error) {
+    if(message)message.textContent=error.message;
+  } finally {printButton.disabled=false;}
+});
