@@ -1,4 +1,4 @@
-export const roles = { admin: 'Admin/Owner', packing: 'Packing', production: 'Production', rider: 'Delivery Rider' };
+export const roles = { admin: 'Admin', packing: 'Packing', production: 'Production', rider: 'Delivery Riders', controller: 'Web Controller' };
 export const rolesIn = (...allowed) => ({ role }) => allowed.includes(role);
 
 export class HttpError extends Error {

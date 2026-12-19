@@ -111,8 +111,9 @@ export async function readTv(env, user) {
     SELECT 1 FROM staff_scopes s WHERE s.staff_id=? AND s.brand_id=o.brand_id AND s.branch_id=o.booking_branch
   ) AND EXISTS (SELECT 1 FROM staff_tv_modes t WHERE t.staff_id=? AND t.lock_id=?)`;
   const scopeArgs = [branch.id, user.id, user.id, user.id, user.tv_lock_id];
-  const totals=await query(db,`SELECT o.status,count(*) AS total FROM orders o WHERE ${scope}
-    AND substr(o.due_at,1,10)=? AND o.status<>'draft' GROUP BY o.status`,...scopeArgs,day).all();
+  const totals=await query(db,`SELECT o.status,count(*) AS total FROM active_orders o WHERE ${scope}
+    AND substr(o.due_at,1,10)=? AND o.status<>'draft' AND json_extract(o.state,'$.cancellation') IS NULL
+    GROUP BY o.status`,...scopeArgs,day).all();
   const counts=Object.fromEntries(totals.results.map(row=>[row.status,row.total]));
   return output({branch:branch.name,day,generatedAt,counts:{
     today:totals.results.reduce((sum,row)=>sum+row.total,0),preparing:counts.preparing??0,

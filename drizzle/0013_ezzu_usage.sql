@@ -1,0 +1,5 @@
+CREATE TABLE ezzu_usage (
+  staff_id TEXT PRIMARY KEY REFERENCES staff(id) ON DELETE CASCADE,
+  minute INTEGER NOT NULL,
+  requests INTEGER NOT NULL CHECK (requests BETWEEN 1 AND 8)
+);
