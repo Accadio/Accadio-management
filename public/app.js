@@ -256,7 +256,7 @@ function toast(message) {
 }
 function showLogin() {
   if (tv.isActive() || tvPending) return;
-  app.innerHTML = `<div class="login"><div class="login-brand">${brand()}<div><h1>Bakery operations.</h1><p>Manage cake orders across production, packing and delivery.</p></div></div>
+  app.innerHTML = `<div class="login"><div class="login-brand">${brand()}<div><h1>Bakery<br>operations.</h1><p>Orders, production, packing and delivery</p></div></div>
     <main id="content" class="login-content"><section class="login-card"><h2>Staff sign in</h2>
       <p>Enter your ACCADIO account details.</p>
       <form id="login-form">
@@ -385,10 +385,21 @@ function hero(kicker, title, description, action = '') {
 }
 function metric(symbol, label, value, note, target) {
   const tag = target ? 'button' : 'div';
-  return `<${tag} class="metric"${target ? ' type="button" data-click="' + target + '"' : ''}><div class="metric-top"><span class="metric-icon">${icon(symbol)}</span><h2>${label}</h2></div><strong>${value}</strong><small>${note}</small></${tag}>`;
+  return `<${tag} class="metric"${target ? ' type="button" data-click="' + target + '"' : ''}><div class="metric-top"><span class="metric-icon">${icon(symbol)}</span><h2>${label}</h2>${target?icon('chevron'):''}</div><strong>${value}</strong><small>${note}</small></${tag}>`;
 }
 function explicitTotals(rows) {
   return rows.reduce((sum, order) => sum + (order.money?.due ?? 0), 0);
+}
+function nextOrderPanel(orders) {
+  const order=orders[0];
+  if(!order)return '';
+  const [team,task]=orderHandoff(order);
+  return `<section class="queue-focus">
+    <div class="focus-time">${icon('clock')}<div><small>Next due</small><strong>${esc(fmtTime(order.due_at))}</strong></div></div>
+    <div class="focus-order"><strong>${esc(order.number)} · ${esc(order.due_at.startsWith(context.today)?'Today':fmtDate(order.due_at.slice(0,10)))}</strong>
+    <span>${esc([team,task].filter(Boolean).join(' · ')||statusNames[order.status])}</span></div>
+    ${button('Open Order','order:'+esc(order.id),'secondary','chevron')}
+  </section>`;
 }
 function home() {
   const orders = allOrders();
@@ -406,7 +417,7 @@ function home() {
   const alertPanel = `<section class="panel"><div class="panel-head"><div><h2>Needs attention</h2><p>Open workflow alerts</p></div></div><div class="panel-body">${alertsList(visibleAlerts().slice(0, 4), false)}</div></section>`;
   if (user.role === 'rider') {
     const todo = orders.filter(order => ['assigned','picked_up','out','arrived','failed','return_pending'].includes(order.status));
-    return shiftView() + `
+    return shiftView() + nextOrderPanel(todo.slice().sort(byDue)) + `
       <div class="page-title"><h2>My active deliveries</h2></div>${riderCards(todo.sort((a,b)=>a.due_at.localeCompare(b.due_at)))}`;
   }
   if (user.role === 'production') {
@@ -414,7 +425,7 @@ function home() {
     const sheet=today.slice().sort((a,b)=>rank(a)-rank(b)||a.due_at.localeCompare(b.due_at));
     const queued = orders.filter(order => ['submitted','preparing','hold'].includes(order.status) &&
       !order.due_at.startsWith(context.today)).sort(byDue);
-    return headings('Today’s production sheet','')+listPart('Due-time sheet',sheet,{production:true,extra:button('+ Add Ready Stock','stock-new','primary')})+
+    return headings('Today’s production sheet','')+nextOrderPanel([...sheet,...queued].filter(o=>['submitted','preparing','hold'].includes(o.status)&&o.state.lines.some(l=>!l.ready||l.hold)).sort(byDue))+listPart('Due-time sheet',sheet,{production:true,extra:button('+ Add Ready Stock','stock-new','primary')})+
       (queued.length ? listPart('Open work from other dates',queued,{production:true}) : '');
 
   }
@@ -425,7 +436,7 @@ function home() {
       (awaitingRider.map(order => `<div class="dispatch-row"><div>${orderLink(order)}<small class="row-secondary">${esc(order.branch_name)} · ${esc(fmtStamp(order.due_at))}</small></div>
         ${button('Assign Rider','dispatch-order:'+esc(order.id),'secondary','truck')}</div>`).join('') || empty('All verified deliveries have a rider.'))+'</div></section>';
     const readyPanel = listPart('Ready to Pack', ready, { empty: 'No cake orders are ready to pack.', readyActions:true });
-    return hero('Packing', 'Packing desk', 'Book orders, check prepared cakes and coordinate dispatch.', button('New order','new','light','plus')) +
+    return hero('Packing', 'Packing desk', 'Book orders, check prepared cakes and coordinate dispatch.', button('New order','new','light','plus')) + nextOrderPanel([...ready,...awaitingRider].sort(byDue)) +
       `<div class="metrics">${count('board','Today’s orders',today,'All due orders','nav:orders')}
       ${count('cake','Ready to Pack',ready,'Prepared by Production','filter:ready:all')}
       ${count('truck','In delivery',assigned,'With an assigned rider','nav:dispatch')}
@@ -467,6 +478,7 @@ function home() {
     ${count('cake','In preparation',preparing,'In the kitchen','filter:preparing')}
     ${count('truck','In delivery',assigned,'Assigned to riders','nav:delivery')}
     ${metric('money','Payment due',money(explicitTotals(due)),'Delivered orders','nav:cash')}</div>
+    ${nextOrderPanel(priorities)}
     <div class="operations-charts home-charts"><section class="panel panel-body"><h2>Order volume</h2><p>Orders by due date · last seven days</p>
     <svg class="volume-chart" viewBox="0 0 512 143" role="img" aria-label="${days.map(d=>d.day+' '+d.value+' orders').join(', ')}">
     <path d="M10 111 H502 M10 68 H502 M10 25 H502" fill="none" stroke="#dae5dc" stroke-dasharray="3 4"/>
@@ -474,7 +486,7 @@ function home() {
     ${days.map(({label,value},i) => {
       const height = value / peak * 76, x = 23 + i * 72;
       const isToday = i === days.length - 1;
-      return `<rect x="${x}" y="${111-height}" width="33" height="${height}" rx="6" fill="${isToday ? '#185a3b' : 'url(#order-volume)'}"/>
+      return `<rect x="${x}" y="35" width="33" height="76" rx="6" fill="#eaf2ed"/><rect x="${x}" y="${111-height}" width="33" height="${height}" rx="6" fill="${isToday ? '#185a3b' : 'url(#order-volume)'}"/>
         <text class="day-total" x="${x+16.5}" y="${102-height}" text-anchor="middle">${value}</text>
         <text class="${isToday ? 'today-label' : ''}" x="${x+16.5}" y="134" text-anchor="middle">${label}</text>`;
     }).join('')}</svg></section>

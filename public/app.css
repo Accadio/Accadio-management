@@ -1092,3 +1092,76 @@ body:has(#ezzu-widget:popover-open) #notice { right:135px; }
   .document-actions { flex-wrap: wrap; }
   .document-actions .btn { min-height: 44px; white-space: normal; }
 }
+
+/* Staff sign-in and the daily queue */
+@media screen {
+  .login {background:#f4f7f3;gap:0;padding:16px}
+  .login-brand {
+    border-radius:24px;padding:clamp(30px,4vw,68px);
+    background:linear-gradient(180deg,#04261fc9,transparent 39%,#04261f55 57%,#042b20fa 100%),url('/bakery.jpg') 55% 43%/cover;
+  }
+  .login-brand::after {display:none}
+  .login-brand h1 {font:500 clamp(3.8rem,6.4vw,7.5rem)/.98 Georgia,serif;letter-spacing:-.054em;margin-bottom:20px}
+  .login-brand p {font-size:1rem;max-width:none;color:#f2fff9}
+  .login-content {padding:clamp(16px,3vw,52px)}
+  .login .login-card {border:none;background:transparent;box-shadow:none;padding:0;max-width:510px}
+  .login-card h2 {font-size:clamp(1.85rem,3vw,2.45rem);letter-spacing:-.055em;color:#0c3528}
+  .login-card :is(input,.primary) {min-height:48px;border-radius:12px}
+  .login-card .account {min-height:62px;border-radius:13px;background:white;padding:10px;gap:9px}
+  .login-card .account:is(:hover,:focus-visible) {background:#e6f5ec;border-color:#378561}
+  .login-card .account strong {line-height:1.3}
+  .shell {background:#f5f8f5;font-family:Inter,system-ui,sans-serif}
+  .shell .sidebar {background:linear-gradient(155deg,#082a20 0%,#154c32 60%,#44753e);gap:18px}
+  .sidebar .nav {border-radius:11px;min-height:41px;gap:12px}
+  .sidebar .nav.active {background:#def5e6;color:#103c2c;box-shadow:0 2px 9px #041e1826}
+  .sidebar .side-workspace {background:#ffffff0e;border-color:#ffffff29}
+  .shell .mast {background:#fff;border-bottom:1px solid #dce7df;box-shadow:none}
+  .shell .page-title h1 {font-family:Manrope,Inter,sans-serif;letter-spacing:-.05em;line-height:1.18;color:#102e23}
+  .shell .panel,.shell .metrics .metric {border-radius:18px;border-color:#dce7df;box-shadow:0 3px 8px #15372604,0 10px 24px -20px #15372629}
+  .shell .metric-top>.icon {margin-left:auto;width:16px;opacity:.7;transform:rotate(-45deg)}
+  .shell .metrics .metric strong {font-family:Manrope,sans-serif;letter-spacing:-.045em;font-variant-numeric:tabular-nums}
+  .shell .home-charts>.panel:last-child {background:linear-gradient(140deg,#fff,#ebf5ec)}
+  .queue-focus {display:flex;align-items:center;gap:22px;background:linear-gradient(110deg,#e1f2e5,#f3faf3);border:1px solid #c6dfce;border-radius:17px;padding:16px 20px;margin-block:16px;color:#123f2d}
+  .focus-time,.focus-order {display:flex;gap:12px;align-items:center}
+  .focus-time>.icon {width:22px;height:22px}
+  .focus-time div,.focus-order {display:grid;gap:4px}
+  .focus-time strong {font:700 1.21rem/1.2 Manrope,sans-serif;white-space:nowrap}
+  .focus-order {flex:1;min-width:0;border-left:1px solid #bfd8c7;padding-left:22px;overflow-wrap:anywhere}
+  .focus-order span,.focus-time small {color:#375c4b;font-size:.85rem}
+  .queue-focus .btn {background:#fff;flex-direction:row-reverse;min-height:44px}
+  .order-records th {background:#f1f6f2;color:#476253;font-weight:600}
+  .order-records tbody tr:hover {background:#f5faf6}
+  .order-records .order-link {font-weight:700}
+  .next-step {background:#ebf6ef;border-color:#cce3d3;border-inline-start-color:#176040;border-radius:16px}
+}
+@media screen and (max-width:900px) {
+  .login {grid-template-columns:1fr;grid-template-rows:auto 1fr;padding:10px}
+  .login-brand {min-height:155px;padding:20px 24px;display:flex;align-items:center;justify-content:space-between;background-position:50% 53%;background-image:linear-gradient(90deg,#03281fee,#052a2060 60%,#052a2090),url('/bakery.jpg')}
+  .login-brand .wordmark {width:110px}
+  .login-brand h1 {font-size:clamp(1.85rem,6vw,3.1rem);margin:0}
+  .login-brand p {display:none}
+  .login-content {align-content:start;padding:26px 12px}
+}
+@media screen and (max-width:650px) {
+  .queue-focus {display:grid;grid-template-columns:auto minmax(0,1fr);gap:12px;padding:14px}
+  .focus-time>.icon {display:none}
+  .focus-order {padding-left:12px;font-size:.9rem}
+  .queue-focus .btn {grid-column:1/-1}
+  .shell .metric-top>.icon {display:none}
+  .shell .sidebar .nav {min-height:45px}
+  .shell .order-records tbody tr {border:1px solid #dce7df;border-radius:14px;background:white}
+  .shell .order-records .order-link {min-height:40px}
+}
+@media screen {
+  .shell .main .hero p {color:#f0fff6}
+}
+@media screen and (max-width:600px) {
+  .shell .mast:has(#home-search) {display:grid;grid-template-columns:minmax(0,1fr) auto auto auto;gap:7px}
+  .mast-actions:has(#home-search) {display:contents}
+  .mast:has(#home-search) .crumb {display:none}
+  .mast:has(#home-search) .menu-button {grid-row:1;grid-column:1;justify-self:start}
+  .mast:has(#home-search) .primary {grid-row:1;grid-column:2/-1;justify-self:end}
+  .mast:has(#home-search) #connection-status:not(:empty) {grid-column:1/-1}
+  .mast #home-search {min-width:0}
+  .mast #home-query {min-width:0}
+}

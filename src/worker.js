@@ -1,3 +1,4 @@
+import bakery from '../public/bakery.jpg';
 import invoiceLogo from '../public/invoice-logo.png';
 import invoiceLogoMono from '../public/invoice-logo-mono.png';
 import { operationsPdf } from './operations-report.js';
@@ -44,6 +45,7 @@ import { body, businessDate, ensure, HttpError, limitedBytes, output, query, tex
 import { PDFDocument } from 'pdf-lib';
 
 const assets = new Map([
+  ['/bakery.jpg',[bakery,'image/jpeg']],
   ['/invoice-logo.png',[invoiceLogo,'image/png']],
   ['/invoice-logo-mono.png',[invoiceLogoMono,'image/png']],
   ['/manifest.webmanifest',[JSON.stringify({id:'/',name:'ACCADIO Bakery Operations',short_name:'ACCADIO',start_url:'/',scope:'/',display:'standalone',theme_color:'#14392e',background_color:'#fafaf7',
