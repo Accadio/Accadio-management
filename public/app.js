@@ -256,7 +256,7 @@ function toast(message) {
 }
 function showLogin() {
   if (tv.isActive() || tvPending) return;
-  app.innerHTML = `<div class="login"><div class="login-brand">${brand()}<div><h1>Bakery<br>operations.</h1><p>Orders, production, packing and delivery</p></div></div>
+  app.innerHTML = `<div class="login"><div class="login-brand">${brand()}<div><h1>Bakery operations.</h1><p>Manage cake orders across production, packing and delivery.</p></div></div>
     <main id="content" class="login-content"><section class="login-card"><h2>Staff sign in</h2>
       <p>Enter your ACCADIO account details.</p>
       <form id="login-form">
@@ -276,17 +276,86 @@ function revealWorkspace() {
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   const main = app.querySelector('.main');
   if (!main) return;
-  const groups = main.querySelectorAll(':scope > :not(.context,.metrics,.operations-charts), :scope > .metrics > .metric, :scope > .operations-charts > .panel');
-  let index = 0;
-  for (const group of groups) {
-    const rect = group.getBoundingClientRect();
-    if (!rect.height || rect.bottom < 0 || rect.top >= innerHeight) continue;
-    group.animate(
-      [{opacity: .65, transform: 'translateY(8px)'}, {opacity: 1, transform: 'none'}],
-      {...motion.entry, delay: Math.min(index++, 5) * 32, fill: 'backwards'}
-    );
+  const groups=main.querySelectorAll(':scope > .page-title h1, .daily-cover h1, .daily-cover .btn, :scope > .metrics, :scope > .panel, :scope > .operations-charts, :scope > .queue-focus');
+  const cta=app.querySelector('.mast-actions .primary');
+  if(cta)cta.animate([{opacity:.55,scale:'.96'},{opacity:1,scale:'1'}],{...motion.entry,delay:135,fill:'backwards'});
+  const heading=main.querySelector('h1');
+  const photo=main.querySelector('.cover-photo');
+  if(photo)photo.animate([{clipPath:'inset(0 0 0 80%)'},{clipPath:'inset(0)'}],{...motion.entry,duration:820});
+  let index=0;
+  for(const node of groups){
+    if(node.getBoundingClientRect().top>=innerHeight)continue;
+    const frames=node===heading
+      ? [{clipPath:'inset(0 0 100%)',transform:'translate3d(0,12px,0)'},{clipPath:'inset(-10%)',transform:'none'}]
+      : [{opacity:.45,transform:'translate3d(0,10px,0)'},{opacity:1,transform:'none'}];
+    node.animate(frames,{...motion.entry,delay:Math.min(index++,5)*54,fill:'backwards'});
   }
 }
+
+const reducedWorkspaceMotion=matchMedia('(prefers-reduced-motion: reduce)');
+const finePointer=matchMedia('(hover:hover) and (pointer:fine)');
+let cover,scrollFrame,sectionObserver;
+function moveCover(){
+  if(!cover?.isConnected||scrollFrame||reducedWorkspaceMotion.matches)return;
+  scrollFrame=requestAnimationFrame(()=>{
+    scrollFrame=0;
+    if(!cover?.isConnected||reducedWorkspaceMotion.matches)return;
+    const offset=Math.min(1,scrollY/360);
+    cover.style.setProperty('--drift',offset*24+'px');
+  });
+}
+function observeWorkspace(preserve){
+  sectionObserver?.disconnect();
+  cover=app.querySelector('.daily-cover');
+  if(reducedWorkspaceMotion.matches)return;
+  moveCover();
+  if(preserve||!window.IntersectionObserver)return;
+  sectionObserver=new IntersectionObserver(entries=>{
+    for(const entry of entries){
+      if(!entry.isIntersecting)continue;
+      sectionObserver.unobserve(entry.target);
+      if(!reducedWorkspaceMotion.matches)entry.target.animate(
+        [{opacity:.6,transform:'translate3d(0,15px,0)'},{opacity:1,transform:'none'}],motion.entry);
+    }
+  });
+  for(const panel of app.querySelectorAll('.main > .panel,.dashboard-grid .panel,.main > .operations-charts')){
+    if(panel.getBoundingClientRect().top>=innerHeight)sectionObserver.observe(panel);
+  }
+}
+window.addEventListener('scroll',moveCover,{passive:true});
+let hovered,hoverFrame;
+function resetHover(){
+  if(!hovered)return;
+  hovered.style.removeProperty('--pointer-x');
+  hovered.style.removeProperty('--pointer-y');
+  hovered=null;
+}
+app.addEventListener('pointermove',event=>{
+  if(!finePointer.matches||reducedWorkspaceMotion.matches)return;
+  const target=event.target.closest('.shell .primary,.shell .daily-cover .light,.shell .metric[data-click],.daily-cover');
+  if(hovered!==target)resetHover();
+  hovered=target;
+  if(!target||hoverFrame)return;
+  hoverFrame=requestAnimationFrame(()=>{
+    hoverFrame=0;
+    if(!hovered?.isConnected||reducedWorkspaceMotion.matches)return;
+    const rect=hovered.getBoundingClientRect();
+    hovered.style.setProperty('--pointer-x',String((event.clientX-rect.left)/rect.width-.5));
+    hovered.style.setProperty('--pointer-y',String((event.clientY-rect.top)/rect.height-.5));
+  });
+},{passive:true});
+app.addEventListener('pointerleave',resetHover);
+reducedWorkspaceMotion.addEventListener('change',()=>{
+  resetHover();
+  if(reducedWorkspaceMotion.matches){
+    cover?.style.removeProperty('--drift');
+    for(const animation of app.querySelector('.shell')?.getAnimations({subtree:true})||[]){
+      if(!animation.animationName&&animation.effect?.getTiming().iterations===1)animation.cancel();
+    }
+  }
+  observeWorkspace(true);
+});
+
 function logInForm(event) {
   event.preventDefault();
   const form = event.target;
@@ -367,6 +436,7 @@ function render({ preserve = false, slide = false } = {}) {
   if (saved) restoreView(saved);
   mountEzzu();
   ezzu.updateContext();
+  observeWorkspace(preserve);
   const indicator = app.querySelector('.nav.active .nav-indicator');
   if (slide && indicator && previousNav != null && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
     const offset = previousNav - indicator.closest('.nav').getBoundingClientRect().top;
@@ -401,6 +471,12 @@ function nextOrderPanel(orders) {
     ${button('Open Order','order:'+esc(order.id),'secondary','chevron')}
   </section>`;
 }
+function dailyCover(title,description='',action='') {
+  return `<section class="daily-cover">
+    <div class="cover-photo" aria-hidden="true"></div>
+    <div class="cover-copy"><h1>${esc(title)}</h1>${description?'<p>'+esc(description)+'</p>':''}${action}</div>
+  </section>`;
+}
 function home() {
   const orders = allOrders();
   const today = orders.filter(order => order.due_at.startsWith(context.today) && !['draft','cancelled'].includes(order.status));
@@ -425,7 +501,7 @@ function home() {
     const sheet=today.slice().sort((a,b)=>rank(a)-rank(b)||a.due_at.localeCompare(b.due_at));
     const queued = orders.filter(order => ['submitted','preparing','hold'].includes(order.status) &&
       !order.due_at.startsWith(context.today)).sort(byDue);
-    return headings('Today’s production sheet','')+nextOrderPanel([...sheet,...queued].filter(o=>['submitted','preparing','hold'].includes(o.status)&&o.state.lines.some(l=>!l.ready||l.hold)).sort(byDue))+listPart('Due-time sheet',sheet,{production:true,extra:button('+ Add Ready Stock','stock-new','primary')})+
+    return dailyCover('Today’s production sheet')+nextOrderPanel([...sheet,...queued].filter(o=>['submitted','preparing','hold'].includes(o.status)&&o.state.lines.some(l=>!l.ready||l.hold)).sort(byDue))+listPart('Due-time sheet',sheet,{production:true,extra:button('+ Add Ready Stock','stock-new','primary')})+
       (queued.length ? listPart('Open work from other dates',queued,{production:true}) : '');
 
   }
@@ -436,7 +512,7 @@ function home() {
       (awaitingRider.map(order => `<div class="dispatch-row"><div>${orderLink(order)}<small class="row-secondary">${esc(order.branch_name)} · ${esc(fmtStamp(order.due_at))}</small></div>
         ${button('Assign Rider','dispatch-order:'+esc(order.id),'secondary','truck')}</div>`).join('') || empty('All verified deliveries have a rider.'))+'</div></section>';
     const readyPanel = listPart('Ready to Pack', ready, { empty: 'No cake orders are ready to pack.', readyActions:true });
-    return hero('Packing', 'Packing desk', 'Book orders, check prepared cakes and coordinate dispatch.', button('New order','new','light','plus')) + nextOrderPanel([...ready,...awaitingRider].sort(byDue)) +
+    return dailyCover('Packing desk', 'Book orders, check prepared cakes and coordinate dispatch.', button('New order','new','light','plus')) + nextOrderPanel([...ready,...awaitingRider].sort(byDue)) +
       `<div class="metrics">${count('board','Today’s orders',today,'All due orders','nav:orders')}
       ${count('cake','Ready to Pack',ready,'Prepared by Production','filter:ready:all')}
       ${count('truck','In delivery',assigned,'With an assigned rider','nav:dispatch')}
@@ -473,7 +549,7 @@ function home() {
     `<li><svg class="status-dot" viewBox="0 0 10 10" aria-hidden="true"><circle cx="5" cy="5" r="4" fill="${color}"/></svg>${label}<strong>${count}</strong></li>`
   ).join('') + '</ul>' : empty('No orders due today.');
   const priorities=orders.filter(o=>!['draft','delivered','completed','returned','cancelled'].includes(o.status)).sort((a,b)=>a.due_at.localeCompare(b.due_at));
-  return '<div class="page-title admin-title"><h1>Welcome, '+esc(user.name.split(' ')[0])+'</h1></div>'+
+  return dailyCover('Welcome, '+user.name.split(' ')[0])+
     `<div class="metrics">${count('board','Today’s orders',today,'Due today','nav:orders')}
     ${count('cake','In preparation',preparing,'In the kitchen','filter:preparing')}
     ${count('truck','In delivery',assigned,'Assigned to riders','nav:delivery')}
@@ -1044,6 +1120,7 @@ function openDialog(title, contents, layout = '') {
   dialog.scrollTop=0;
   mountEzzu();
   ezzu.updateContext();
+  observeWorkspace(preserve);
   chatFocus?.focus({preventScroll:true});
 }
 function problemForm(orderId='', description='', orderNumber='', sourceScreen=current, fromEzzu=false) {
@@ -2278,7 +2355,8 @@ function shiftView() {
   const held=s.cash.reduce((n,r)=>n+r.held,0);
   const outstanding=s.orders.reduce((n,r)=>n+r.outstanding,0);
   const delivered=context.orders.filter(o=>o.state.delivery?.at && new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata'}).format(new Date(o.state.delivery.at))===context.today).length;
-  return headings('My Shift',active?esc(active.phone)+' · '+esc(active.vehicle):'Choose your company phone and vehicle before starting.')+
+  const shiftDescription=active?active.phone+' · '+active.vehicle:'Choose your company phone and vehicle before starting.';
+  return (current==='home'?dailyCover('My Shift',shiftDescription):headings('My Shift',esc(shiftDescription)))+
     `<section class="panel"><div class="panel-head"><div><h2>${active?'On shift':'Off shift'}</h2>${active?'<p>Started '+fmtTime(active.started_at)+' IST · <span data-elapsed="'+esc(active.started_at)+'"></span></p>':''}</div>
     <div class="line-actions">${active?button(sopFields.every(([key])=>active.sop?.[key])?'Review shift checklist':'Complete shift checklist','shift:sop','secondary')+button('Swap assets','shift:swap')+button('End shift','shift:end','primary'):button('Start shift','shift:start','primary')}</div></div>
     <div class="panel-body detail-grid">${rowBox('Open deliveries',String(outstanding))}${rowBox('Delivered today',String(delivered))}${rowBox('Cash to hand over',money(held))}</div></section>
@@ -2926,6 +3004,7 @@ dialog.addEventListener('close', () => {
   }
   mountEzzu();
   ezzu.updateContext();
+  observeWorkspace(preserve);
   if (renderQueued && !tv.isActive() && !tvPending) { renderQueued = false; render({ preserve:true }); }
 });
 window.addEventListener('offline',()=>showConnection('Offline'));
